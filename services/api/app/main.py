@@ -19,6 +19,7 @@ from app.core.logging import configure_logging, get_logger
 from app.db.session import create_engine
 from app.knowledge.blobs import LocalBlobStore
 from app.knowledge.embeddings import build_embedder
+from app.knowledge.llm import llm_from_settings
 
 log = get_logger(__name__)
 
@@ -59,6 +60,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.embedder = build_embedder(
         settings.embedding_provider.value, settings.embedding_model, settings.model_cache_dir
     )
+    app.state.llm = llm_from_settings(settings)
 
     if settings.cors_allowed_origins:
         app.add_middleware(

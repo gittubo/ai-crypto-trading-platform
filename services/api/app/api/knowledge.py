@@ -15,9 +15,10 @@ from starlette.datastructures import UploadFile
 from app.auth.deps import OwnerPrincipal, get_engine, require_scope, utcnow
 from app.auth.service import Principal, Scope
 from app.core.logging import get_logger
-from app.knowledge import pipeline, sources
+from app.knowledge import claims, pipeline, sources
 from app.knowledge.blobs import BlobStore, BlobTooLargeError
 from app.knowledge.embeddings import Embedder
+from app.knowledge.llm import StructuredLLM
 from app.knowledge.sources import ContentInspector, RightsBasis, SourceMetadata
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
@@ -66,6 +67,48 @@ class SearchHit(ChunkOut):
     rank: float  # fused reciprocal-rank score; higher is better
     text_rank: int | None  # position among full-text matches, if it matched
     vector_rank: int | None  # position among semantic neighbours, if it matched
+
+
+class ClaimRunOut(BaseModel):
+    id: int
+    source_id: int
+    provider: str
+    requested_model: str
+    prompt_version: str
+    effort: str
+    input_sha256: str | None
+    status: str
+    batches: int
+    refused_batches: int
+    claims_accepted: int
+    claims_rejected: int
+    input_tokens: int
+    output_tokens: int
+    error: str | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class ClaimOut(BaseModel):
+    id: int
+    run_id: int
+    source_id: int
+    chunk_id: int
+    origin: str
+    kind: str
+    statement: str
+    quote: str
+    instruments: list[str]
+    timeframes: list[str]
+    served_model: str | None
+    prompt_version: str
+    review_status: str
+    created_at: datetime
+    # Citation anchors of the quoted chunk.
+    page_start: int | None
+    line_start: int
+    line_end: int
 
 
 class UploadOut(BaseModel):
@@ -248,3 +291,52 @@ async def delete_source(
     # After commit: a crash here leaves an orphan blob (harmless, reclaimable), never a
     # source row pointing at a missing file.
     await asyncio.to_thread(store.delete, sha)
+
+
+@router.post(
+    "/sources/{source_id}/claim-runs",
+    response_model=ClaimRunOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def start_claim_run(
+    source_id: int,
+    principal: OwnerPrincipal,
+    request: Request,
+    engine: Annotated[AsyncEngine, Depends(get_engine)],
+) -> dict[str, Any]:
+    llm: StructuredLLM | None = request.app.state.llm
+    if llm is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "no LLM provider is configured")
+    effort = request.app.state.settings.llm_effort.value
+    try:
+        async with engine.begin() as conn:
+            return await claims.request_run(conn, principal, source_id, llm, effort)
+    except LookupError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "source not found") from exc
+    except claims.ClaimRunRefusedError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+
+@router.get("/sources/{source_id}/claim-runs", response_model=list[ClaimRunOut])
+async def list_claim_runs(
+    source_id: int, _: KnowledgeReader, engine: Annotated[AsyncEngine, Depends(get_engine)]
+) -> list[dict[str, Any]]:
+    async with engine.connect() as conn:
+        if await sources.get_source(conn, source_id) is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "source not found")
+        return await claims.list_runs(conn, source_id)
+
+
+@router.get("/claims", response_model=list[ClaimOut])
+async def list_claims(
+    _: KnowledgeReader,
+    engine: Annotated[AsyncEngine, Depends(get_engine)],
+    source_id: int | None = None,
+    review_status: Literal["unreviewed", "accepted", "rejected", "corrected"] | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[dict[str, Any]]:
+    async with engine.connect() as conn:
+        return await claims.list_claims(
+            conn, source_id=source_id, review_status=review_status, limit=limit, offset=offset
+        )

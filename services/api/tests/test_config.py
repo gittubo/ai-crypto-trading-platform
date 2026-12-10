@@ -85,3 +85,21 @@ def test_production_valid_config_accepted(make_settings: Callable[..., Settings]
 def test_pool_size_bounds(make_settings: Callable[..., Settings], value: str) -> None:
     with pytest.raises(ValidationError):
         make_settings(db_pool_size=value)
+
+
+def test_llm_is_off_by_default_and_needs_model_and_key(
+    make_settings: Callable[..., Settings],
+) -> None:
+    from app.knowledge.llm import llm_from_settings
+
+    assert llm_from_settings(make_settings()) is None
+    with pytest.raises(ValidationError, match="ANTHROPIC_MODEL"):
+        make_settings(llm_provider="anthropic", anthropic_api_key="dummy-not-a-real-key")
+    with pytest.raises(ValidationError, match="ANTHROPIC_API_KEY"):
+        make_settings(llm_provider="anthropic", anthropic_model="m", anthropic_api_key="  ")
+    settings = make_settings(
+        llm_provider="anthropic", anthropic_model="m", anthropic_api_key="dummy-not-a-real-key"
+    )
+    assert "dummy-not-a-real-key" not in repr(settings)
+    llm = llm_from_settings(settings)
+    assert llm is not None and llm.model == "m" and llm.provider == "anthropic"

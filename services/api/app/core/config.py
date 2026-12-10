@@ -18,6 +18,17 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.core.safety import DEFAULT_TRADING_MODE, TradingMode, validate_trading_mode
 
 
+class LLMProvider(StrEnum):
+    NONE = "none"  # AI extraction disabled
+    ANTHROPIC = "anthropic"
+
+
+class LLMEffort(StrEnum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
 class EmbeddingProvider(StrEnum):
     NONE = "none"
     FASTEMBED = "fastembed"  # local ONNX model; text never leaves the machine
@@ -76,6 +87,14 @@ class Settings(BaseSettings):
     embedding_provider: EmbeddingProvider = EmbeddingProvider.NONE
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     model_cache_dir: Path = Path("data/models")
+    # AI claim extraction (ADR 0003 D5, ADR 0005 §5). Disabled unless configured. The model
+    # identifier is configuration, never a code constant; the key never leaves this object.
+    llm_provider: LLMProvider = LLMProvider.NONE
+    anthropic_model: str | None = None
+    anthropic_api_key: SecretStr | None = None
+    llm_effort: LLMEffort = LLMEffort.MEDIUM
+    # Spending cap per extraction run, in characters of source text sent (about 4 per token).
+    llm_max_input_chars_per_run: Annotated[int, Field(ge=1000, le=5_000_000)] = 400_000
 
     @field_validator("trading_mode")
     @classmethod
@@ -112,6 +131,16 @@ class Settings(BaseSettings):
         if len(value.get_secret_value()) < 43:  # >= 256 bits urlsafe
             raise ValueError("APP_SECRET_KEY must be at least 43 characters (32 random bytes)")
         return value
+
+    @model_validator(mode="after")
+    def _llm_complete(self) -> Settings:
+        if self.llm_provider is LLMProvider.ANTHROPIC:
+            if not self.anthropic_model:
+                raise ValueError("LLM_PROVIDER=anthropic requires ANTHROPIC_MODEL")
+            key = self.anthropic_api_key
+            if key is None or not key.get_secret_value().strip():
+                raise ValueError("LLM_PROVIDER=anthropic requires ANTHROPIC_API_KEY")
+        return self
 
     @model_validator(mode="after")
     def _production_guards(self) -> Settings:

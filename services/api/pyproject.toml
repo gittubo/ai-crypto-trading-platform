@@ -19,6 +19,7 @@ dependencies = [
     "python-multipart>=0.0.34",
     "pypdf>=6",
     "fastembed>=0.9",
+    "anthropic>=1",
 ]
 
 [dependency-groups]

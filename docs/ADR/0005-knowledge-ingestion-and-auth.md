@@ -176,3 +176,63 @@ fail are retried with the queue's backoff.
 Migration 0008 creates the extension, which needs a superuser, and the downgrade leaves
 it in place. Existing Alpine-based volumes need a REINDEX after the switch (runbook).
 
+
+## 5. AI claim extraction with verified quotes (implemented)
+
+**What it does.** The owner starts a run for one source (`POST
+/knowledge/sources/{id}/claim-runs`, owner session and CSRF only; agents may read runs
+and claims but cannot start them). A worker job sends the source's current chunks to the
+configured model in batches of about 12,000 characters and asks for structured claims:
+entry, exit, risk and sizing rules, indicators and market conditions. Each claim names
+the chunk it comes from, gives a one-sentence statement, and quotes that chunk.
+
+**Grounding is checked in code, not trusted.** A claim is stored only if its quote,
+with whitespace collapsed, is a substring of the cited chunk. The quote must be 1–300
+characters (D8), the chunk must be one the batch actually contained, and the statement
+and tags must be within length limits. Anything else is rejected and only counted, so a
+fabricated quote never reaches the database. The structured-output schema carries no
+length limits (the API does not support them); our own check enforces them, which also
+means one bad field costs one claim rather than the whole batch. Stored claims start
+`unreviewed` with `origin = ai`: they are proposals for the owner to review (slice E),
+not facts. Nothing downstream may treat them as validated.
+
+**Prompt injection.** Chunk text goes in the user message inside `<chunk id=…>` elements.
+Any closing tag inside the text is neutralised, and the system prompt says the content is
+data to analyse, never instructions. The model has no tools: it can only return the
+schema. The worst a hostile document can do is produce claims that fail verification or
+end up rejected in review. It cannot reach exchange credentials, orders or risk limits,
+because none of those are reachable from this code path (CLAUDE.md §4).
+
+**Consent and budget.** A run is refused (409) unless the source was uploaded with
+`allow_ai_processing = true`. The flag is checked again when the job executes, so
+consent withdrawn after the request means nothing is sent (fail closed). Each run has an
+input budget (`LLM_MAX_INPUT_CHARS_PER_RUN`, default 400,000 characters). Batches beyond
+it are not sent, and the run ends as `budget_exceeded`.
+
+**Provenance (A13).** Each run records the provider, the requested model, the prompt
+version (`claims-v1`), the effort, a SHA-256 over prompt version, model, system prompt
+and every batch sent, the batch count, refused batches, accepted and rejected counts, and
+input and output token usage. Each claim records the model that actually answered. With
+server-side refusal fallback enabled, that can differ from the requested model. Request
+and completion are audit events.
+
+**Provider.** The Claude API through the official `anthropic` SDK, with structured
+outputs (`messages.parse` with a Pydantic schema). The model id comes from configuration
+(`ANTHROPIC_MODEL`, D5), and `LLM_PROVIDER` is `none` by default everywhere, including
+compose. When it is `none`, the endpoint returns 503 and the worker registers no handler,
+so requested runs simply stay queued. Server-side refusal fallback is enabled: if the
+model declines a batch, the API retries it on a fallback model inside the same call, and
+`served_model` records which model answered. A batch that still ends in a refusal or is
+cut off at the output limit is counted in `refused_batches` and stores nothing.
+
+**Failures.** Rate limits, overload, timeouts, connection errors, HTTP 408/409 and 5xx
+are transient: the job is deferred and retried, and a retried run discards the claims of
+its interrupted attempt and starts over, so nothing is duplicated. Any other HTTP error
+(bad request, authentication, permission) fails the run with the status code recorded.
+If a job dies after exhausting its attempts, the next request for that source closes the
+stuck run as failed, so it never blocks new runs.
+
+**Not yet verified.** No API key is available in the development environment, so the
+adapter is tested only against the SDK's exception types and a fake model. Real
+extraction quality, refusal rates and cost per document need a measured trial on the
+owner's own material before anything depends on them.

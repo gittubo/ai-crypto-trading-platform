@@ -28,7 +28,9 @@ from app.db.session import create_engine
 from app.jobs import queue
 from app.jobs.worker import Worker
 from app.knowledge.blobs import LocalBlobStore
+from app.knowledge.claims import ClaimExtractor
 from app.knowledge.embeddings import Embedder, build_embedder
+from app.knowledge.llm import llm_from_settings
 from app.knowledge.pipeline import (
     KnowledgePipeline,
     enqueue_extraction,
@@ -280,9 +282,15 @@ async def _run(args: argparse.Namespace) -> int:
                 knowledge = KnowledgePipeline(
                     LocalBlobStore(settings.blob_storage_dir), _embedder(settings)
                 )
+                handlers = {**ingestor.handlers(), **knowledge.handlers()}
+                llm = llm_from_settings(settings)
+                if llm is not None:  # claim runs stay queued until a model is configured
+                    handlers |= ClaimExtractor(
+                        llm, max_input_chars=settings.llm_max_input_chars_per_run
+                    ).handlers()
                 worker = Worker(
                     engine,
-                    {**ingestor.handlers(), **knowledge.handlers()},
+                    handlers,
                     worker_id=f"{socket.gethostname()}:{id(engine)}",
                 )
                 stop = asyncio.Event()
