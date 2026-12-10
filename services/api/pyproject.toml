@@ -17,6 +17,7 @@ dependencies = [
     "pyotp>=2.12.4",
     "cryptography>=51.0.1",
     "python-multipart>=0.0.34",
+    "pypdf>=6",
 ]
 
 [dependency-groups]

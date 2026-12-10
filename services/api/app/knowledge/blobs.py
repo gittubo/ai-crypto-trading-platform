@@ -33,6 +33,10 @@ class StoredBlob:
 class BlobStore(Protocol):
     async def put(self, chunks: AsyncIterator[bytes], *, max_bytes: int) -> StoredBlob: ...
 
+    def read(self, sha256: str) -> bytes:
+        """Blocking: call from a worker thread. FileNotFoundError if absent."""
+        ...
+
     def delete(self, sha256: str) -> bool: ...
 
 
@@ -70,6 +74,9 @@ class LocalBlobStore:
         tmp_dir = self.root / "tmp"
         tmp_dir.mkdir(parents=True, exist_ok=True)
         return tempfile.mkstemp(dir=tmp_dir)
+
+    def read(self, sha256: str) -> bytes:
+        return self.path(sha256).read_bytes()
 
     def delete(self, sha256: str) -> bool:
         target = self.path(sha256)

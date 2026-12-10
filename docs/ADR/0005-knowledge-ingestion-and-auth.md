@@ -1,6 +1,6 @@
 # ADR 0005: Milestone 2: authentication and knowledge ingestion
 
-- Status: Accepted (sections 1–2 implemented; later sections land with their slices)
+- Status: Accepted (sections 1–3 implemented; later sections land with their slices)
 - Date: 2026-12-10
 - Context: M2 adds the first state-changing endpoints (uploads, corrections). ADR 0003
   D10 requires authentication before any such endpoint, D8 fixes storage and retention,
@@ -102,3 +102,37 @@ a missing file.
 
 **Backup.** The database holds only hashes, so the store is backed up separately
 (`scripts/blob-backup.sh`, which first runs `scripts/blob-verify.sh`). See the runbook.
+
+## 3. Text extraction, chunks and full-text retrieval (implemented)
+
+**Flow.** An upload enqueues a `knowledge.extract` job in the same transaction as its
+source row. The job queue is the M1 Postgres queue, and the compose `worker` runs it. The
+source moves `uploaded → extracting → extracted`, or to `failed` with a reason.
+`python -m app.cli knowledge-extract` enqueues any source still at `uploaded`.
+
+**Extractors.** PDFs use `pypdf` (text layer only), and `.txt`/`.md` are decoded as UTF-8.
+Text is normalised to NFC with `\n` line endings and no NULs or trailing spaces. Limits:
+3000 pages and 20 M characters. The following end in `failed` once, and are not retried:
+- an encrypted PDF;
+- a corrupt file;
+- a file with no text layer (a scanned PDF; OCR is not supported);
+- a missing stored file.
+
+Unexpected errors are retried with the queue's backoff.
+
+**Chunks** are the citation unit. They hold whole lines, close at a paragraph break after
+about 1200 characters, are never longer than 2000, never overlap, and never span a page.
+Each stores its page, first and last line (1-based, within the page for PDFs) and
+character offsets, with `full_text[char_start:char_end] == text`. Tests check this
+invariant on random input. Chunks are immutable (an update trigger) so that a citation
+keeps its meaning. A new extractor version writes a new `knowledge_extractions` row, and
+retrieval reads only the newest one. Deleting a source cascades to its extractions and
+chunks (D8).
+
+**Retrieval.** `GET /knowledge/search?q=` (scope `knowledge:read`) uses Postgres
+full-text search: a stored English `tsvector` with a GIN index, `websearch_to_tsquery`
+and `ts_rank_cd`. It returns chunks with their source title and citation anchors.
+`GET /knowledge/sources/{id}/chunks` lists a source's chunks in order. Vector embeddings
+(pgvector) add semantic recall in the next slice. Full-text search stays as the exact-term
+half of a hybrid ranking.
+

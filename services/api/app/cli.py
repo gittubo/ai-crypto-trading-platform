@@ -17,6 +17,7 @@ import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.auth import service as auth
@@ -26,6 +27,8 @@ from app.core.logging import configure_logging, get_logger
 from app.db.session import create_engine
 from app.jobs import queue
 from app.jobs.worker import Worker
+from app.knowledge.blobs import LocalBlobStore
+from app.knowledge.pipeline import KnowledgePipeline, enqueue_extraction
 from app.market_data import repository as repo
 from app.market_data.contract import run_contract_check
 from app.market_data.ingest import (
@@ -60,6 +63,9 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument("--no-schedule", action="store_true", help="only run queued jobs")
 
     sub.add_parser("sync-instruments", help="enqueue a trading-rules sync")
+    sub.add_parser(
+        "knowledge-extract", help="enqueue text extraction for sources not yet extracted"
+    )
 
     backfill = sub.add_parser("backfill", help="enqueue historical backfill jobs")
     backfill.add_argument(
@@ -156,6 +162,17 @@ async def _run(args: argparse.Namespace) -> int:
             print(json.dumps({"revoked": revoked}))
             return 0 if revoked else 1
 
+        if args.command == "knowledge-extract":
+            async with engine.begin() as conn:
+                ids = (
+                    await conn.execute(
+                        text("SELECT id FROM knowledge_sources WHERE status = 'uploaded'")
+                    )
+                ).scalars()
+                enqueued = [i for i in ids if await enqueue_extraction(conn, i)]
+            print(json.dumps({"enqueued": len(enqueued)}))
+            return 0
+
         if args.command == "jobs":
             async with engine.connect() as conn:
                 print(json.dumps(await queue.status_counts(conn), indent=2))
@@ -243,8 +260,11 @@ async def _run(args: argparse.Namespace) -> int:
         if args.command == "worker":
             async with CoinbaseExchangeClient() as client:
                 ingestor = Ingestor(client)
+                knowledge = KnowledgePipeline(LocalBlobStore(settings.blob_storage_dir))
                 worker = Worker(
-                    engine, ingestor.handlers(), worker_id=f"{socket.gethostname()}:{id(engine)}"
+                    engine,
+                    {**ingestor.handlers(), **knowledge.handlers()},
+                    worker_id=f"{socket.gethostname()}:{id(engine)}",
                 )
                 stop = asyncio.Event()
                 loop = asyncio.get_running_loop()

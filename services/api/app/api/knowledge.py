@@ -15,8 +15,8 @@ from starlette.datastructures import UploadFile
 from app.auth.deps import OwnerPrincipal, get_engine, require_scope, utcnow
 from app.auth.service import Principal, Scope
 from app.core.logging import get_logger
-from app.knowledge import sources
-from app.knowledge.blobs import BlobTooLargeError, LocalBlobStore
+from app.knowledge import pipeline, sources
+from app.knowledge.blobs import BlobStore, BlobTooLargeError
 from app.knowledge.sources import ContentInspector, RightsBasis, SourceMetadata
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
@@ -46,6 +46,25 @@ class SourceOut(BaseModel):
     created_at: datetime
 
 
+class ChunkOut(BaseModel):
+    id: int
+    source_id: int
+    ordinal: int
+    text: str
+    char_start: int
+    char_end: int
+    page_start: int | None
+    page_end: int | None
+    line_start: int
+    line_end: int
+    extractor: str
+
+
+class SearchHit(ChunkOut):
+    source_title: str
+    rank: float
+
+
 class UploadOut(BaseModel):
     source: SourceOut
     duplicate: bool
@@ -61,8 +80,8 @@ class UploadForm(BaseModel):
     acquired_from: str | None = Field(default=None, max_length=500)
 
 
-def get_blob_store(request: Request) -> LocalBlobStore:
-    store: LocalBlobStore = request.app.state.blob_store
+def get_blob_store(request: Request) -> BlobStore:
+    store: BlobStore = request.app.state.blob_store
     return store
 
 
@@ -77,7 +96,7 @@ async def upload_source(
     request: Request,
     response: Response,
     engine: Annotated[AsyncEngine, Depends(get_engine)],
-    store: Annotated[LocalBlobStore, Depends(get_blob_store)],
+    store: Annotated[BlobStore, Depends(get_blob_store)],
 ) -> UploadOut:
     # The body is parsed only here, after authentication and size checks: anonymous or
     # oversized requests never reach the multipart parser.
@@ -144,6 +163,8 @@ async def upload_source(
             sha256=blob.sha256,
             size=blob.size,
         )
+        # Same transaction: a committed source always has its extraction job.
+        await pipeline.enqueue_extraction(conn, row["id"])
     log.info("knowledge.source_uploaded", source_id=row["id"], kind=kind.value)
     return UploadOut(source=SourceOut.model_validate(row), duplicate=False)
 
@@ -170,12 +191,37 @@ async def get_source(
     return row
 
 
+@router.get("/sources/{source_id}/chunks", response_model=list[ChunkOut])
+async def list_source_chunks(
+    source_id: int,
+    _: KnowledgeReader,
+    engine: Annotated[AsyncEngine, Depends(get_engine)],
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[dict[str, Any]]:
+    async with engine.connect() as conn:
+        if await sources.get_source(conn, source_id) is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "source not found")
+        return await pipeline.list_chunks(conn, source_id, limit=limit, offset=offset)
+
+
+@router.get("/search", response_model=list[SearchHit])
+async def search_chunks(
+    _: KnowledgeReader,
+    engine: Annotated[AsyncEngine, Depends(get_engine)],
+    q: Annotated[str, Query(min_length=1, max_length=500)],
+    limit: Annotated[int, Query(ge=1, le=50)] = 10,
+) -> list[dict[str, Any]]:
+    async with engine.connect() as conn:
+        return await pipeline.search(conn, q, limit=limit)
+
+
 @router.delete("/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_source(
     source_id: int,
     principal: OwnerPrincipal,
     engine: Annotated[AsyncEngine, Depends(get_engine)],
-    store: Annotated[LocalBlobStore, Depends(get_blob_store)],
+    store: Annotated[BlobStore, Depends(get_blob_store)],
 ) -> None:
     async with engine.begin() as conn:
         sha = await sources.delete_source(conn, principal, source_id, now=utcnow())
