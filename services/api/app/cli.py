@@ -16,11 +16,14 @@ import sys
 from collections.abc import Sequence
 from datetime import datetime
 
+from sqlalchemy.ext.asyncio import AsyncConnection
+
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import create_engine
 from app.jobs import queue
 from app.jobs.worker import Worker
+from app.market_data import repository as repo
 from app.market_data.contract import run_contract_check
 from app.market_data.ingest import (
     DEFAULT_INSTRUMENTS,
@@ -32,7 +35,9 @@ from app.market_data.ingest import (
     plan_backfill,
 )
 from app.market_data.providers.coinbase import CoinbaseExchangeClient
-from app.market_data.types import Interval
+from app.market_data.quality import gap_report, record_gap_report
+from app.market_data.snapshots import create_snapshot, get_snapshot, load_snapshot_candles
+from app.market_data.types import Interval, floor_to_interval
 
 log = get_logger("app.cli")
 
@@ -63,6 +68,27 @@ def build_parser() -> argparse.ArgumentParser:
     backfill.add_argument("--start", type=_parse_time, default=HISTORY_START)
     backfill.add_argument("--end", type=_parse_time, default=None)
 
+    symbols = [s.symbol for s in DEFAULT_INSTRUMENTS]
+    intervals = [i.value for i in Interval]
+
+    quality = sub.add_parser("quality-report", help="record a gap report for a stored range")
+    quality.add_argument("--symbol", required=True, choices=symbols)
+    quality.add_argument("--interval", required=True, choices=intervals)
+    quality.add_argument("--start", type=_parse_time, default=HISTORY_START)
+    quality.add_argument("--end", type=_parse_time, default=None)
+
+    snap = sub.add_parser("snapshot", help="create or verify a reproducible dataset snapshot")
+    snap_sub = snap.add_subparsers(dest="snapshot_command", required=True)
+    create = snap_sub.add_parser("create")
+    create.add_argument("--name", required=True)
+    create.add_argument("--symbol", required=True, choices=symbols)
+    create.add_argument("--interval", required=True, choices=intervals)
+    create.add_argument("--start", type=_parse_time, required=True)
+    create.add_argument("--end", type=_parse_time, required=True)
+    create.add_argument("--as-of", type=_parse_time, default=None)
+    verify = snap_sub.add_parser("verify")
+    verify.add_argument("--name", required=True)
+
     sub.add_parser("jobs", help="show job counts by kind and status")
     sub.add_parser("contract-check", help="verify the live provider contract (read-only)")
     return parser
@@ -83,6 +109,65 @@ async def _run(args: argparse.Namespace) -> int:
         if args.command == "jobs":
             async with engine.connect() as conn:
                 print(json.dumps(await queue.status_counts(conn), indent=2))
+            return 0
+
+        if args.command == "quality-report":
+            interval = Interval(args.interval)
+            end = args.end or floor_to_interval(datetime.now().astimezone(), interval)
+            async with engine.begin() as conn:
+                iid = await _instrument_id(conn, args.symbol)
+                report = await gap_report(conn, iid, interval, args.start, end)
+                report_id = await record_gap_report(conn, iid, report)
+            print(
+                json.dumps(
+                    {
+                        "report_id": report_id,
+                        "expected": report.expected,
+                        "present": report.present,
+                        "missing": report.missing,
+                        "missing_runs": len(report.missing_runs),
+                        "largest_runs": [
+                            [s.isoformat(), e.isoformat()]
+                            for s, e in sorted(
+                                report.missing_runs, key=lambda r: r[1] - r[0], reverse=True
+                            )[:5]
+                        ],
+                    }
+                )
+            )
+            return 0
+
+        if args.command == "snapshot" and args.snapshot_command == "create":
+            async with engine.begin() as conn:
+                snapshot = await create_snapshot(
+                    conn,
+                    name=args.name,
+                    instrument_id=await _instrument_id(conn, args.symbol),
+                    interval=Interval(args.interval),
+                    start=args.start,
+                    end=args.end,
+                    as_of=args.as_of,
+                )
+            print(
+                json.dumps(
+                    {
+                        "name": snapshot.name,
+                        "as_of": snapshot.as_of.isoformat(),
+                        "rows": snapshot.row_count,
+                        "sha256": snapshot.content_sha256,
+                    }
+                )
+            )
+            return 0
+
+        if args.command == "snapshot" and args.snapshot_command == "verify":
+            async with engine.connect() as conn:
+                found = await get_snapshot(conn, args.name)
+                if found is None:
+                    print(json.dumps({"name": args.name, "ok": False, "error": "not found"}))
+                    return 1
+                await load_snapshot_candles(conn, found)  # raises on mismatch
+            print(json.dumps({"name": args.name, "ok": True, "sha256": found.content_sha256}))
             return 0
 
         if args.command == "sync-instruments":
@@ -125,6 +210,13 @@ async def _run(args: argparse.Namespace) -> int:
     finally:
         await engine.dispose()
     raise AssertionError(f"unhandled command {args.command}")  # pragma: no cover
+
+
+async def _instrument_id(conn: AsyncConnection, symbol: str) -> int:
+    iid = await repo.get_instrument_id(conn, provider=PROVIDER, symbol=symbol)
+    if iid is None:
+        raise SystemExit(f"instrument {symbol} unknown: run sync-instruments and the worker")
+    return iid
 
 
 def main(argv: Sequence[str] | None = None) -> int:
