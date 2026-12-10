@@ -62,11 +62,29 @@ Delivered as planned, details in [ADR 0004](ADR/0004-market-data-ingestion.md):
 - Not done: scheduled nightly backups are an operator cron entry, not automated here;
   the provider contract was measured from the development network only.
 
-### M2: Knowledge ingestion
-Auth plus principals **(+A1, A2)**, upload pipeline (PDF/text first, audio/video
-transcription second), provenance, permission metadata, chunking, pgvector retrieval,
-schema-validated extraction with LLM provenance **(+A13)**, review/correction UI.
-Retention policy decided first **(+A15)**.
+### M2: Knowledge ingestion ✅
+Delivered as planned, details in [ADR 0005](ADR/0005-knowledge-ingestion-and-auth.md):
+- Owner login with argon2id password plus TOTP (each code accepted once), server-side
+  sessions, CSRF tokens, lockout; separate `agent` principals with scoped, expiring
+  tokens that can read but never review or change anything owner-only **(+A1, A2)**.
+- Uploads with mandatory rights basis and explicit AI consent, type sniffed from content,
+  stored content-addressed; deletion cascades to everything derived **(+A15, D8)**.
+- Extraction of PDF, text and markdown into immutable chunks with page, line and
+  character anchors; local transcription of audio and video into chunks with time spans.
+- Hybrid retrieval: Postgres full-text plus local pgvector embeddings.
+- AI claim extraction (consented sources only) with schema-validated output, quotes
+  verified verbatim against the chunk, a per-run input budget, and provider, model,
+  prompt version and input hash on every run **(+A13)**.
+- Append-only owner review (accept, reject, correct; the AI original is kept) and a web
+  UI behind a same-origin proxy that exposes only auth and knowledge endpoints.
+- Acceptance evidence: 256 API tests (with Postgres) and web unit tests green in CI;
+  negative gates showed each key safeguard's test fails without it; a browser run
+  covered login → upload → claims → review; the Docker images were built and the
+  Compose stack was run end to end (login through the web proxy, extraction, embedding
+  and transcription in the worker container).
+- Not done: real LLM calls are untested (no API key in development), and so is
+  transcription accuracy on real speech; no Content-Security-Policy yet; client IPs in
+  audit records are the web proxy's.
 
 ### M3: Strategy registry and specification
 `packages/strategy-spec` (DSL plus JSON Schema), immutable versions, lifecycle state machine

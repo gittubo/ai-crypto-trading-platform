@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from dataclasses import asdict
+from datetime import timedelta
 from typing import Any, Final
 
 from sqlalchemy import text
@@ -19,13 +20,18 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.logging import get_logger
 from app.jobs import queue
-from app.jobs.worker import Handler
+from app.jobs.worker import Handler, RetryLaterError
 from app.knowledge.blobs import BlobStore
 from app.knowledge.embeddings import Embedder, to_pgvector
 from app.knowledge.extract import EXTRACTOR_VERSION, Extraction, ExtractionError, extract
 from app.knowledge.sources import SourceKind
-from app.knowledge.transcribe import Transcriber, transcript_extraction
+from app.knowledge.transcribe import (
+    Transcriber,
+    TranscriberUnavailableError,
+    transcript_extraction,
+)
 
+MODEL_RETRY_DELAY: Final = timedelta(minutes=10)
 MEDIA_KINDS: Final = frozenset({SourceKind.AUDIO, SourceKind.VIDEO})
 
 KIND_EXTRACT: Final = "knowledge.extract"
@@ -135,6 +141,12 @@ class KnowledgePipeline:
 
         try:
             result = await self._extract(SourceKind(source.source_kind), source.blob_sha256)
+        except TranscriberUnavailableError as exc:
+            # The model, not the recording, is the problem: show it, then retry the job.
+            reason = f"transcription model unavailable, will retry: {exc}"
+            async with engine.begin() as conn:
+                await _set_status(conn, source_id, "failed", reason)
+            raise RetryLaterError(reason, delay=MODEL_RETRY_DELAY) from exc
         except (ExtractionError, FileNotFoundError, ValueError) as exc:
             reason = "stored file is missing" if isinstance(exc, FileNotFoundError) else str(exc)
             async with engine.begin() as conn:

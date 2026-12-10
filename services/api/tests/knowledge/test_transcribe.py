@@ -24,6 +24,7 @@ from app.knowledge.transcribe import (
     FasterWhisperTranscriber,
     Segment,
     Transcriber,
+    TranscriberUnavailableError,
     Transcript,
     TranscriptionConfigError,
     build_transcriber,
@@ -148,6 +149,21 @@ def test_probe_duration_reads_the_container_and_rejects_non_media(tmp_path: Path
         probe_duration(junk)
 
 
+def test_model_load_failure_is_not_blamed_on_the_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wav = tmp_path / "a.wav"
+    wav.write_bytes(make_wav(0.5))
+    transcriber = FasterWhisperTranscriber("tiny", tmp_path)
+
+    def offline() -> None:
+        raise OSError("network unreachable")
+
+    monkeypatch.setattr(transcriber, "_load", offline)
+    with pytest.raises(TranscriberUnavailableError, match="network unreachable"):
+        transcriber.transcribe(wav)
+
+
 def test_video_without_audio_track_is_rejected(tmp_path: Path) -> None:
     import av
     import numpy as np
@@ -171,13 +187,18 @@ def test_video_without_audio_track_is_rejected(tmp_path: Path) -> None:
 class FakeTranscriber:
     model_id = "fake-whisper"
 
-    def __init__(self, *segments: Segment, error: str | None = None) -> None:
+    def __init__(
+        self, *segments: Segment, error: str | None = None, unavailable: bool = False
+    ) -> None:
         self.segments = segments
         self.error = error
+        self.unavailable = unavailable
         self.calls: list[Path] = []
 
     def transcribe(self, path: Path) -> Transcript:
         self.calls.append(path)
+        if self.unavailable:
+            raise TranscriberUnavailableError("OSError: model download failed")
         if self.error is not None:
             raise ExtractionError(self.error)
         return Transcript(self.model_id, "en", 3.0, self.segments)
@@ -267,6 +288,24 @@ def test_unusable_recording_fails_without_retry_storm(
     detail = kenv.client.get(f"/knowledge/sources/{wav_source['id']}").json()
     assert (detail["status"], detail["status_detail"]) == ("failed", "the file has no audio track")
     assert kenv.sql("SELECT status FROM jobs").scalar_one() == "succeeded"
+
+
+@db
+def test_unavailable_model_defers_the_job_and_the_source_recovers(
+    kenv: KEnv, wav_source: dict[str, Any]
+) -> None:
+    assert run_media_jobs(kenv, FakeTranscriber(unavailable=True)) == 1
+    detail = kenv.client.get(f"/knowledge/sources/{wav_source['id']}").json()
+    assert detail["status"] == "failed"
+    assert detail["status_detail"].startswith("transcription model unavailable, will retry")
+    job = kenv.sql("SELECT status, run_after > now() AS later FROM jobs").one()
+    assert (job.status, job.later) == ("queued", True)  # deferred, not given up
+
+    kenv.sql("UPDATE jobs SET run_after = now()")
+    assert run_media_jobs(kenv, FakeTranscriber(Segment(0, 800, "Back online."))) == 1
+    assert kenv.client.get(f"/knowledge/sources/{wav_source['id']}").json()["status"] == (
+        "extracted"
+    )
 
 
 @db

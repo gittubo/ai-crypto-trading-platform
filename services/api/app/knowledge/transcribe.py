@@ -39,6 +39,11 @@ class TranscriptionConfigError(ValueError):
     """The configured transcription model cannot be used."""
 
 
+class TranscriberUnavailableError(Exception):
+    """The model could not be loaded (download, disk, network). Transient: says nothing
+    about the recording, so the source must not be failed for good because of it."""
+
+
 @dataclass(frozen=True, slots=True)
 class Segment:
     start_ms: int
@@ -132,7 +137,11 @@ class FasterWhisperTranscriber:
                 f"{MAX_MEDIA_SECONDS / 3600:.0f} h"
             )
         try:
-            segments, info = self._load().transcribe(
+            model = self._load()
+        except Exception as exc:  # any load failure is about the model, not the file
+            raise TranscriberUnavailableError(f"{type(exc).__name__}: {exc}") from exc
+        try:
+            segments, info = model.transcribe(
                 str(path),
                 beam_size=5,
                 # Skip silence and do not feed earlier text back in: both reduce the

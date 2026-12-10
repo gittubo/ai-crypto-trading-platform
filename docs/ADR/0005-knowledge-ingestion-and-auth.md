@@ -1,6 +1,6 @@
 # ADR 0005: Milestone 2: authentication and knowledge ingestion
 
-- Status: Accepted (sections 1–4 implemented; later sections land with their slices)
+- Status: Accepted (sections 1–7 implemented)
 - Date: 2026-12-10
 - Context: M2 adds the first state-changing endpoints (uploads, corrections). ADR 0003
   D10 requires authentication before any such endpoint, D8 fixes storage and retention,
@@ -308,6 +308,14 @@ therefore renews its job lease in the background, at a third of the lease, while
 handler runs. Before this, another worker could reclaim a long job and run it twice.
 If the lease cannot be renewed because the job was taken over, that is logged.
 
+**Model unavailable.** If the model cannot be loaded (no network for the first
+download, a full disk), that says nothing about the recording. The source shows
+"transcription model unavailable, will retry" and the job is deferred 10 minutes instead
+of failing the source for good. In the image, Hugging Face's cache, locks and logs live
+under `HF_HOME=/data/models/huggingface` on the model volume, because the non-root user
+has no home directory. Without it, the first model download failed in the container,
+for embeddings as well as transcription.
+
 **Enabling later.** A recording uploaded while transcription is off fails with a hint.
 After enabling it, `knowledge-extract --retry-failed` sets every failed source back to
 uploaded and re-runs the source's existing extraction job (same idempotency key)
@@ -315,10 +323,11 @@ rather than adding a second one.
 
 Known limitations:
 
-- Only the tiny model was exercised for real in development, on a pure tone, which it
-  correctly reported as having no speech. No real speech recording has been
-  transcribed in this environment (no speech sample or TTS was available), so accuracy
-  on course audio is unmeasured. Pipeline behaviour is tested with a fake transcriber.
+- Only the tiny model was exercised for real in development, locally and in the worker
+  container, on a pure tone, which it correctly reported as having no speech. No real
+  speech recording has been transcribed in this environment (no speech sample or TTS
+  was available), so accuracy on course audio is unmeasured. Pipeline behaviour is
+  tested with a fake transcriber.
 - faster-whisper 1.2 calls a PyAV option that PyAV 19 removed, so PyAV is held below 19
   until faster-whisper is updated.
 - Uploads go through the web proxy with a 120-second timeout and the 50 MiB default

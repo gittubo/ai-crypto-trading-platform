@@ -23,7 +23,10 @@ RUN useradd --system --uid 10001 --no-create-home app \
     && chown app:app /data/blobs /data/models && chmod 0700 /data/blobs /data/models
 USER app
 
-ENV PATH="/opt/venv/bin:$PATH"
+# The app user has no home directory. Hugging Face downloads (embedding and transcription
+# models) keep their cache, locks and logs under HF_HOME, on the writable model volume.
+ENV PATH="/opt/venv/bin:$PATH" \
+    HF_HOME=/data/models/huggingface
 EXPOSE 8000
 
 HEALTHCHECK --interval=15s --timeout=3s --retries=3 \
