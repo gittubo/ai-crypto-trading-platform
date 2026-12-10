@@ -1,0 +1,91 @@
+"""FastAPI application factory."""
+
+from __future__ import annotations
+
+import time
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+
+import structlog
+from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.health import router as health_router
+from app.core.config import AppEnv, Settings, get_settings
+from app.core.logging import configure_logging, get_logger
+from app.db.session import create_engine
+
+log = get_logger(__name__)
+
+REQUEST_ID_HEADER = "X-Request-ID"
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    # Settings are validated here, before anything else runs: an unsafe configuration
+    # (e.g. a live trading mode) stops the process at startup.
+    settings = settings or get_settings()
+    configure_logging(settings.log_level, settings.log_format)
+    is_production = settings.app_env is AppEnv.PRODUCTION
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.engine = create_engine(settings)
+        log.info(
+            "app.startup",
+            app_env=settings.app_env.value,
+            trading_mode=settings.trading_mode.value,
+        )
+        try:
+            yield
+        finally:
+            await app.state.engine.dispose()
+            log.info("app.shutdown")
+
+    app = FastAPI(
+        title=settings.app_name,
+        lifespan=lifespan,
+        # Interactive docs are useful locally but are an unnecessary surface in production.
+        docs_url=None if is_production else "/docs",
+        redoc_url=None,
+        openapi_url=None if is_production else "/openapi.json",
+    )
+    app.state.settings = settings
+
+    if settings.cors_allowed_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors_allowed_origins,
+            allow_methods=["GET"],
+            allow_headers=[REQUEST_ID_HEADER],
+        )
+
+    @app.middleware("http")
+    async def request_context(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        incoming = request.headers.get(REQUEST_ID_HEADER, "")
+        # Accept a caller's id only if it is short and plain; otherwise mint one.
+        request_id = (
+            incoming
+            if 0 < len(incoming) <= 64 and incoming.isascii() and incoming.isprintable()
+            else str(uuid.uuid4())
+        )
+        structlog.contextvars.bind_contextvars(request_id=request_id)
+        start = time.perf_counter()
+        try:
+            response = await call_next(request)
+            log.info(
+                "http.request",
+                method=request.method,
+                path=request.url.path,
+                status_code=response.status_code,
+                duration_ms=round((time.perf_counter() - start) * 1000, 2),
+            )
+        finally:
+            structlog.contextvars.unbind_contextvars("request_id")
+        response.headers[REQUEST_ID_HEADER] = request_id
+        return response
+
+    app.include_router(health_router)
+    return app

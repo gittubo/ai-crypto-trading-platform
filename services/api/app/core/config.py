@@ -1,0 +1,99 @@
+"""Validated application configuration.
+
+All settings come from environment variables (optionally a local ``.env`` file).
+Invalid or unsafe configuration fails at startup: the process does not run with a
+guessed value.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from functools import lru_cache
+from typing import Annotated
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.safety import DEFAULT_TRADING_MODE, TradingMode, validate_trading_mode
+
+
+class AppEnv(StrEnum):
+    LOCAL = "local"
+    TEST = "test"
+    STAGING = "staging"
+    PRODUCTION = "production"
+
+
+class LogFormat(StrEnum):
+    JSON = "json"
+    CONSOLE = "console"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        # The shared .env also holds non-API keys (POSTGRES_*, API_BASE_URL): ignore them.
+        # Unknown keys can never enable anything: live trading is gated in code.
+        extra="ignore",
+        frozen=True,
+        case_sensitive=False,
+    )
+
+    app_env: AppEnv = AppEnv.LOCAL
+    app_name: str = "trading-platform-api"
+
+    trading_mode: TradingMode = DEFAULT_TRADING_MODE
+
+    # Contains credentials: kept as SecretStr so it never appears in repr() or logs.
+    database_url: SecretStr = Field(
+        description="SQLAlchemy URL, e.g. postgresql+psycopg://user:pass@host:5432/db",
+    )
+    db_pool_size: Annotated[int, Field(ge=1, le=50)] = 5
+    db_connect_timeout_seconds: Annotated[float, Field(gt=0, le=30)] = 3.0
+    readiness_timeout_seconds: Annotated[float, Field(gt=0, le=30)] = 2.0
+
+    log_level: str = "INFO"
+    log_format: LogFormat = LogFormat.JSON
+
+    cors_allowed_origins: list[str] = Field(default_factory=list)
+
+    @field_validator("trading_mode")
+    @classmethod
+    def _trading_mode_must_be_permitted(cls, value: TradingMode) -> TradingMode:
+        # Raising here (inside validation) makes settings construction fail, so the
+        # application cannot start in a live mode.
+        try:
+            return validate_trading_mode(value)
+        except RuntimeError as exc:
+            raise ValueError(str(exc)) from exc
+
+    @field_validator("log_level")
+    @classmethod
+    def _log_level_known(cls, value: str) -> str:
+        upper = value.upper()
+        if upper not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            raise ValueError(f"unknown log level {value!r}")
+        return upper
+
+    @field_validator("database_url")
+    @classmethod
+    def _database_url_is_postgres(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().startswith("postgresql+psycopg://"):
+            raise ValueError("DATABASE_URL must use the 'postgresql+psycopg://' scheme")
+        return value
+
+    @model_validator(mode="after")
+    def _production_guards(self) -> Settings:
+        if self.app_env is AppEnv.PRODUCTION:
+            if self.log_format is not LogFormat.JSON:
+                raise ValueError("production requires LOG_FORMAT=json")
+            if any(origin == "*" for origin in self.cors_allowed_origins):
+                raise ValueError("wildcard CORS origin is not allowed in production")
+        return self
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Process-wide settings, read once from the environment."""
+    return Settings()  # required fields (DATABASE_URL) come from the environment

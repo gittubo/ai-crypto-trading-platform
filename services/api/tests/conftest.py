@@ -1,0 +1,49 @@
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import pytest
+
+from app.core.config import Settings, get_settings
+
+# Port 1 on loopback refuses connections immediately: a deterministic "database down".
+UNREACHABLE_DATABASE_URL = "postgresql+psycopg://tester:not-a-real-pw@127.0.0.1:1/unreachable"
+
+_SETTINGS_ENV_VARS = (
+    "APP_ENV",
+    "APP_NAME",
+    "TRADING_MODE",
+    "DATABASE_URL",
+    "DB_POOL_SIZE",
+    "DB_CONNECT_TIMEOUT_SECONDS",
+    "READINESS_TIMEOUT_SECONDS",
+    "LOG_LEVEL",
+    "LOG_FORMAT",
+    "CORS_ALLOWED_ORIGINS",
+)
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Keep the developer's shell, .env file and settings cache out of every test."""
+    for name in _SETTINGS_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def make_settings() -> Callable[..., Settings]:
+    def _make(**overrides: Any) -> Settings:
+        values: dict[str, Any] = {
+            "database_url": UNREACHABLE_DATABASE_URL,
+            "app_env": "test",
+            "readiness_timeout_seconds": 1.0,
+        }
+        values.update(overrides)
+        return Settings(**values)
+
+    return _make
