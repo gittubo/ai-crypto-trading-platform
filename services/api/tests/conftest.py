@@ -1,11 +1,44 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
+from alembic import command
+from alembic.config import Config
 
 from app.core.config import Settings, get_settings
+
+# Integration tests run only against a DISPOSABLE database: they migrate it to empty.
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
+requires_db = [
+    pytest.mark.db,
+    pytest.mark.skipif(not TEST_DATABASE_URL, reason="TEST_DATABASE_URL not set"),
+]
+ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
+
+
+def alembic_config(url: str) -> Config:
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.attributes["database_url"] = url
+    cfg.attributes["configure_logger"] = False
+    return cfg
+
+
+@pytest.fixture
+def migrated_db_url() -> Iterator[str]:
+    """A freshly migrated empty schema for one test, torn down afterwards."""
+    assert TEST_DATABASE_URL is not None
+    cfg = alembic_config(TEST_DATABASE_URL)
+    command.downgrade(cfg, "base")
+    command.upgrade(cfg, "head")
+    try:
+        yield TEST_DATABASE_URL
+    finally:
+        command.downgrade(cfg, "base")
+
 
 # Port 1 on loopback refuses connections immediately: a deterministic "database down".
 UNREACHABLE_DATABASE_URL = "postgresql+psycopg://tester:not-a-real-pw@127.0.0.1:1/unreachable"

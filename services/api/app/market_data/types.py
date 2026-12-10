@@ -63,6 +63,17 @@ class Candle:
         return self.open_time + self.interval.delta
 
 
+@dataclass(frozen=True, slots=True)
+class InstrumentRules:
+    """Venue trading rules for one instrument at one point in time."""
+
+    price_increment: Decimal
+    size_increment: Decimal
+    min_notional: Decimal | None
+    status: str
+    trading_enabled: bool
+
+
 def ensure_utc(value: datetime) -> datetime:
     """Reject naive or non-UTC datetimes instead of guessing a timezone."""
     if value.tzinfo is None or value.utcoffset() != timedelta(0):

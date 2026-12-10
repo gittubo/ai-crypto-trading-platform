@@ -6,49 +6,28 @@ it at a database whose contents matter.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Iterator
-from pathlib import Path
 
 import pytest
 from alembic import command
-from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine, inspect, text
 from sqlalchemy.exc import DBAPIError
 
 from app.core.config import Settings
 from app.main import create_app
+from tests.conftest import TEST_DATABASE_URL, alembic_config, requires_db
 
-TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
-
-pytestmark = [
-    pytest.mark.db,
-    pytest.mark.skipif(not TEST_DATABASE_URL, reason="TEST_DATABASE_URL not set"),
-]
-
-ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
-
-
-def _alembic_config(url: str) -> Config:
-    cfg = Config(str(ALEMBIC_INI))
-    cfg.attributes["database_url"] = url
-    cfg.attributes["configure_logger"] = False
-    return cfg
+pytestmark = requires_db
 
 
 @pytest.fixture
-def migrated_engine() -> Iterator[Engine]:
-    assert TEST_DATABASE_URL is not None
-    cfg = _alembic_config(TEST_DATABASE_URL)
-    command.downgrade(cfg, "base")
-    command.upgrade(cfg, "head")
-    engine = create_engine(TEST_DATABASE_URL)
+def migrated_engine(migrated_db_url: str) -> Iterator[Engine]:
+    engine = create_engine(migrated_db_url)
     try:
         yield engine
     finally:
         engine.dispose()
-        command.downgrade(cfg, "base")
 
 
 def test_upgrade_creates_audit_events(migrated_engine: Engine) -> None:
@@ -57,7 +36,7 @@ def test_upgrade_creates_audit_events(migrated_engine: Engine) -> None:
 
 def test_migrations_are_reversible_and_repeatable(migrated_engine: Engine) -> None:
     assert TEST_DATABASE_URL is not None
-    cfg = _alembic_config(TEST_DATABASE_URL)
+    cfg = alembic_config(TEST_DATABASE_URL)
     command.downgrade(cfg, "base")
     assert "audit_events" not in inspect(migrated_engine).get_table_names()
     command.upgrade(cfg, "head")
