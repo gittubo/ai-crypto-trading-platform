@@ -78,6 +78,7 @@ type = "layers"
 layers = [
     "app.main | app.cli",
     "app.api",
+    "app.research",
     "app.knowledge | app.market_data",
     "app.strategies",
     "app.jobs | app.auth | app.db",

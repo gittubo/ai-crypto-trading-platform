@@ -1,6 +1,6 @@
 # ADR 0006: Milestone 3: strategy specification and registry
 
-- Status: Accepted (sections 1–3 implemented; 4–6 planned for M3 slices C–F)
+- Status: Accepted (sections 1–5 implemented; 6 planned for M3 slices D–F)
 - Date: 2026-12-10
 - Context: M3 gives strategies a precise, machine-checkable form before any backtest (M4)
   or trade intent (M5) exists. CLAUDE.md requires deterministic strategy definitions,
@@ -92,29 +92,81 @@ Negative gates: a `lag` that reads forward fails property 1, an off-by-one ATR l
 fails property 2, a `not` that fires on unknown fails the warm-up test, and an injected
 SQLAlchemy import breaks the purity contract.
 
-## 4. Registry and immutable versions (planned, slice C)
+## 4. Registry and immutable versions (implemented)
 
-- A strategy has many versions. A version stores the canonical spec, its hash, its parent
-  version, a rationale and its author (owner, agent or system).
-- Once published, a version is never updated: a change is a new version whose diff
-  against its parent is stored.
-- The database enforces immutability. Updates to published version rows are refused, so
-  a code bug cannot rewrite history.
+- **Every version is immutable from creation.** There is no editable draft: an agent
+  iterating on a draft simply creates versions, which keeps the full provenance of how a
+  candidate came about.
+- **What a version stores:** the canonical spec, its hash, its parent, a rationale, its
+  author (owner, agent or system), and a leaf-level diff against the parent. Versions are
+  numbered 1, 2, 3… within their strategy. A new version's parent is the latest version
+  unless the request names one, so branches are possible.
+- **No empty versions.** A spec identical to an existing version of the same strategy is
+  refused (409). This compares the canonical hash, so respelling a number or reordering
+  keys does not count as a change.
+- **Integrity on read.** When a stored spec is read, it is re-validated and its hash
+  re-checked. A mismatch raises rather than being served.
+- **Enforcement in the database (migration 0012):**
+  - Updating a version's content is refused.
+  - A version's state can change only when the latest transition row for that version
+    records exactly that change.
+  - Strategies and transitions are never updated, and no registry row is ever deleted.
 
-## 5. Lifecycle state machine (planned, slice C)
+  These rules hold for raw SQL too, and tests check each of them.
+- **API (`/strategies`):** create a strategy with its first version, add versions, read
+  strategies and versions, make transitions, read transition history, and read the
+  published lifecycle table.
+  - Reads need the `strategies:read` scope and writes `strategies:write`; the owner holds
+    both implicitly.
+  - Every creation and transition writes an audit event.
+  - Refused transitions are audited too. The refusal is committed before the error
+    response is sent.
+
+## 5. Lifecycle state machine (implemented)
+
+`app/research/lifecycle.py` holds one table of allowed transitions. Each row names who may
+take the step and what must be true first. Any transition not in the table is refused.
 
 The states are those in CLAUDE.md §5: `DRAFT → RESEARCH → BACKTESTING → OUT_OF_SAMPLE →
 WALK_FORWARD → PAPER_TRADING → ELIGIBLE_FOR_REVIEW → APPROVED_FOR_LIVE → LIVE`, plus
 `PAUSED` and `RETIRED`.
 
-- Every allowed transition is a row in one table that names who may take it and what
-  evidence it requires. Each transition writes an append-only audit event.
-- Agents may move a version only between DRAFT and RESEARCH.
-- A transition whose required evidence does not exist yet fails closed. That covers
-  backtest results (M4), paper results (M7), and anything else M3 cannot produce.
-- `APPROVED_FOR_LIVE` is owner-only, with re-authentication.
-- `LIVE` is refused outright until M9's readiness review.
-- A version with open questions cannot leave RESEARCH.
+**Who may move a version:**
+- Agents work only between DRAFT and RESEARCH.
+- Moves from RESEARCH towards paper trading are for the owner or the quant pipeline (the
+  "system" kind).
+- Approval for live is owner-only and needs re-authentication.
+- LIVE also needs `LIVE_TRADING_SUPPORTED`, the code constant from ADR 0002.
+
+**What each promotion needs:** every promotion past DRAFT needs an executable spec, with
+no open questions. Beyond that, each stage needs the previous stage's evidence: a backtest
+for out-of-sample, an out-of-sample result for walk-forward, a walk-forward result for
+paper trading, and paper results for review.
+
+**Reducing exposure is never blocked.** Moving a version back to research, pausing it,
+revoking an approval, or retiring it needs no evidence. Retiring is owner-only and final.
+
+**Fail closed until the producing milestone exists.** In M3, no evidence and no owner
+re-authentication can be satisfied. Evidence arrives with the backtester (M4) and the paper
+engine (M7). Re-authentication will be built in M8, the first milestone in which a version
+can reach ELIGIBLE_FOR_REVIEW. So today nothing gets past BACKTESTING, and a version forced
+to ELIGIBLE_FOR_REVIEW with SQL still cannot be approved (tested).
+
+**Tests pin the table's invariants:**
+- agents stay in DRAFT and RESEARCH;
+- only the owner approves or goes live, and only with re-authentication;
+- each promotion requires its evidence;
+- reductions need nothing;
+- RETIRED is final;
+- LIVE is unreachable for every actor even with all evidence present;
+- the policy decision matches the table for every combination of states and actor.
+
+**Negative gates:**
+- letting the database change a state without a matching transition row;
+- having the registry claim evidence that does not exist;
+- granting agents the move from RESEARCH to BACKTESTING.
+
+Each makes tests fail.
 
 ## 6. Hypotheses, evidence and the experiment ledger (planned, slices D–F)
 

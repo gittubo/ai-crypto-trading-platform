@@ -97,7 +97,9 @@ In progress, details in [ADR 0006](ADR/0006-strategy-spec-and-registry.md):
   with a drift test, and a pure reference evaluator. Property tests cover no look-ahead
   and exact warm-up. A contract keeps `app.strategies` free of DB, network and model
   clients.
-- **C** Registry, immutable versions, audited lifecycle state machine.
+- **C ✅** Registry with immutable versions (enforced by the database), diffs, and an
+  audited lifecycle state machine. Agents stay in DRAFT and RESEARCH, promotions without
+  evidence fail closed, and LIVE is unreachable.
 - **D** Hypotheses, evidence records, experiment ledger with trial budgets.
 - **E** LLM drafts of specs from reviewed claims (DRAFT, with open questions).
 - **F** Research reports and web views.

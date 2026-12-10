@@ -1,0 +1,415 @@
+"""Strategy registry: strategies, immutable versions and audited transitions (ADR 0006 §4-5).
+
+A version is created once and never changed; any edit is a new version with its parent and
+a stored diff. Its lifecycle state moves only through ``lifecycle.decide`` and every move
+writes a transition row and an audit event in the same transaction. The database refuses
+anything else (migration 0012), so this module is not the only line of defence.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Final
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.auth.service import Principal, audit
+from app.core.safety import LIVE_TRADING_SUPPORTED
+from app.research.lifecycle import Decision, Requirement, State, decide
+from app.strategies.spec import StrategySpec
+
+MAX_RATIONALE: Final = 4000
+MAX_REASON: Final = 2000
+
+
+class RegistryError(Exception):
+    pass
+
+
+class NotFoundError(RegistryError):
+    pass
+
+
+class ConflictError(RegistryError):
+    pass
+
+
+class CorruptVersionError(RuntimeError):
+    """A stored spec no longer matches its hash. Never expected; fail closed if it happens."""
+
+
+@dataclass(frozen=True, slots=True)
+class Version:
+    id: int
+    strategy_id: int
+    number: int
+    parent_number: int | None
+    spec: StrategySpec
+    spec_hash: str
+    rationale: str
+    diff: list[dict[str, Any]]
+    state: State
+    state_changed_at: datetime
+    created_by: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class StrategySummary:
+    id: int
+    name: str
+    created_by: str
+    created_at: datetime
+    latest_number: int
+    latest_state: State
+
+
+@dataclass(frozen=True, slots=True)
+class Transition:
+    from_state: State
+    to_state: State
+    reason: str
+    created_by: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class TransitionOutcome:
+    decision: Decision
+    version: Version
+
+
+def spec_diff(old: Any, new: Any, path: str = "") -> list[dict[str, Any]]:
+    """Leaf-level differences between two JSON values, in a stable order."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        out: list[dict[str, Any]] = []
+        for key in sorted(old.keys() | new.keys()):
+            at = f"{path}.{key}" if path else key
+            if key not in new:
+                out.append({"path": at, "op": "removed", "old": old[key]})
+            elif key not in old:
+                out.append({"path": at, "op": "added", "new": new[key]})
+            else:
+                out += spec_diff(old[key], new[key], at)
+        return out
+    if isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
+        out = []
+        for i, (a, b) in enumerate(zip(old, new, strict=True)):
+            out += spec_diff(a, b, f"{path}[{i}]")
+        return out
+    if old == new:
+        return []
+    return [{"path": path or "$", "op": "changed", "old": old, "new": new}]
+
+
+def satisfied_requirements(spec: StrategySpec) -> frozenset[Requirement]:
+    """What is true of a version now. Evidence cannot exist before the backtester (M4)
+    and paper engine (M7), and owner re-authentication is built with the step that first
+    needs it (M8), so those stay unmet: the transitions that need them fail closed."""
+    have: set[Requirement] = set()
+    if spec.is_executable:
+        have.add(Requirement.EXECUTABLE)
+    if LIVE_TRADING_SUPPORTED:
+        have.add(Requirement.LIVE_TRADING_SUPPORTED)
+    return frozenset(have)
+
+
+_VERSION_SELECT: Final = """
+    SELECT v.id, v.strategy_id, v.number, p.number AS parent_number, v.spec, v.spec_hash,
+           v.rationale, v.diff, v.state, v.state_changed_at, pr.name AS created_by,
+           v.created_at
+    FROM strategy_versions v
+    JOIN principals pr ON pr.id = v.created_by
+    LEFT JOIN strategy_versions p ON p.id = v.parent_id
+"""
+
+
+def _version(row: Any) -> Version:
+    spec = StrategySpec.model_validate(row.spec)
+    if spec.content_hash() != row.spec_hash:
+        raise CorruptVersionError(f"strategy version {row.id} does not match its hash")
+    return Version(
+        id=row.id,
+        strategy_id=row.strategy_id,
+        number=row.number,
+        parent_number=row.parent_number,
+        spec=spec,
+        spec_hash=row.spec_hash,
+        rationale=row.rationale,
+        diff=row.diff,
+        state=State(row.state),
+        state_changed_at=row.state_changed_at,
+        created_by=row.created_by,
+        created_at=row.created_at,
+    )
+
+
+def _text(value: str, field: str, limit: int) -> str:
+    value = value.strip()
+    if not 1 <= len(value) <= limit:
+        raise ValueError(f"{field} must be 1 to {limit} characters")
+    return value
+
+
+async def create_strategy(
+    conn: AsyncConnection, principal: Principal, *, name: str, spec: StrategySpec, rationale: str
+) -> Version:
+    name = _text(name, "name", 120)
+    strategy_id = (
+        await conn.execute(
+            text(
+                "INSERT INTO strategies (name, created_by) VALUES (:n, :p) "
+                "ON CONFLICT ON CONSTRAINT uq_strategies_name DO NOTHING RETURNING id"
+            ),
+            {"n": name, "p": principal.id},
+        )
+    ).scalar_one_or_none()
+    if strategy_id is None:
+        raise ConflictError(f"a strategy named {name!r} already exists")
+    await audit(
+        conn,
+        actor=principal.name,
+        action="strategy.created",
+        payload={"strategy_id": strategy_id, "name": name},
+    )
+    return await create_version(
+        conn, principal, strategy_id=strategy_id, spec=spec, rationale=rationale
+    )
+
+
+async def create_version(
+    conn: AsyncConnection,
+    principal: Principal,
+    *,
+    strategy_id: int,
+    spec: StrategySpec,
+    rationale: str,
+    parent_number: int | None = None,
+) -> Version:
+    rationale = _text(rationale, "rationale", MAX_RATIONALE)
+    # Lock the strategy so concurrent creators get consecutive numbers.
+    locked = (
+        await conn.execute(
+            text("SELECT id FROM strategies WHERE id = :s FOR UPDATE"), {"s": strategy_id}
+        )
+    ).scalar_one_or_none()
+    if locked is None:
+        raise NotFoundError("strategy not found")
+    existing = (
+        await conn.execute(
+            text("SELECT number FROM strategy_versions WHERE strategy_id = :s AND spec_hash = :h"),
+            {"s": strategy_id, "h": spec.content_hash()},
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise ConflictError(f"version {existing} already has exactly this spec")
+
+    latest = (
+        await conn.execute(
+            text("SELECT max(number) FROM strategy_versions WHERE strategy_id = :s"),
+            {"s": strategy_id},
+        )
+    ).scalar_one()
+    parent: Any = None
+    if latest is not None:
+        wanted = latest if parent_number is None else parent_number
+        parent = (
+            await conn.execute(
+                text(
+                    "SELECT id, number, spec FROM strategy_versions "
+                    "WHERE strategy_id = :s AND number = :n"
+                ),
+                {"s": strategy_id, "n": wanted},
+            )
+        ).one_or_none()
+        if parent is None:
+            raise NotFoundError(f"parent version {wanted} not found")
+    elif parent_number is not None:
+        raise NotFoundError(f"parent version {parent_number} not found")
+
+    dumped = spec.model_dump(mode="json")
+    diff = spec_diff(parent.spec, dumped) if parent is not None else []
+    version_id = (
+        await conn.execute(
+            text(
+                """
+                INSERT INTO strategy_versions
+                    (strategy_id, number, parent_id, spec_version, spec, spec_hash,
+                     rationale, diff, created_by)
+                VALUES (:s, :n, :parent, :sv, CAST(:spec AS jsonb), :h, :r,
+                        CAST(:diff AS jsonb), :p)
+                RETURNING id
+                """
+            ),
+            {
+                "s": strategy_id,
+                "n": (latest or 0) + 1,
+                "parent": parent.id if parent is not None else None,
+                "sv": spec.spec_version,
+                "spec": spec.canonical_json(),
+                "h": spec.content_hash(),
+                "r": rationale,
+                "diff": json.dumps(diff),
+                "p": principal.id,
+            },
+        )
+    ).scalar_one()
+    await audit(
+        conn,
+        actor=principal.name,
+        action="strategy.version_created",
+        payload={
+            "strategy_id": strategy_id,
+            "version_id": version_id,
+            "number": (latest or 0) + 1,
+            "parent_number": parent.number if parent is not None else None,
+            "spec_hash": spec.content_hash(),
+            "executable": spec.is_executable,
+            "changed_paths": [d["path"] for d in diff],
+        },
+    )
+    return await get_version(conn, strategy_id, (latest or 0) + 1)
+
+
+async def list_strategies(conn: AsyncConnection) -> list[StrategySummary]:
+    rows = await conn.execute(
+        text(
+            """
+            SELECT s.id, s.name, pr.name AS created_by, s.created_at,
+                   v.number AS latest_number, v.state AS latest_state
+            FROM strategies s
+            JOIN principals pr ON pr.id = s.created_by
+            JOIN LATERAL (
+                SELECT number, state FROM strategy_versions
+                WHERE strategy_id = s.id ORDER BY number DESC LIMIT 1
+            ) v ON true
+            ORDER BY s.id
+            """
+        )
+    )
+    return [
+        StrategySummary(
+            id=r.id,
+            name=r.name,
+            created_by=r.created_by,
+            created_at=r.created_at,
+            latest_number=r.latest_number,
+            latest_state=State(r.latest_state),
+        )
+        for r in rows
+    ]
+
+
+async def get_strategy(conn: AsyncConnection, strategy_id: int) -> StrategySummary:
+    for summary in await list_strategies(conn):
+        if summary.id == strategy_id:
+            return summary
+    raise NotFoundError("strategy not found")
+
+
+async def list_versions(conn: AsyncConnection, strategy_id: int) -> list[Version]:
+    rows = await conn.execute(
+        text(_VERSION_SELECT + " WHERE v.strategy_id = :s ORDER BY v.number"),
+        {"s": strategy_id},
+    )
+    return [_version(r) for r in rows]
+
+
+async def get_version(
+    conn: AsyncConnection, strategy_id: int, number: int, *, for_update: bool = False
+) -> Version:
+    row = (
+        await conn.execute(
+            text(
+                _VERSION_SELECT
+                + " WHERE v.strategy_id = :s AND v.number = :n"
+                + (" FOR UPDATE OF v" if for_update else "")
+            ),
+            {"s": strategy_id, "n": number},
+        )
+    ).one_or_none()
+    if row is None:
+        raise NotFoundError("strategy version not found")
+    return _version(row)
+
+
+async def transition(
+    conn: AsyncConnection,
+    principal: Principal,
+    *,
+    strategy_id: int,
+    number: int,
+    from_state: State,
+    to_state: State,
+    reason: str,
+) -> TransitionOutcome:
+    """Move a version if the policy allows it. A refusal is returned, not raised, so the
+    caller commits the audit event that records it."""
+    reason = _text(reason, "reason", MAX_REASON)
+    version = await get_version(conn, strategy_id, number, for_update=True)
+    if version.state is not from_state:
+        raise ConflictError(f"version is {version.state.value}, not {from_state.value}")
+    decision = decide(from_state, to_state, principal.kind, satisfied_requirements(version.spec))
+    payload = {
+        "strategy_id": strategy_id,
+        "version_id": version.id,
+        "number": number,
+        "from": from_state.value,
+        "to": to_state.value,
+        "reason": reason,
+    }
+    if not decision.allowed:
+        await audit(
+            conn,
+            actor=principal.name,
+            action="strategy.transition_refused",
+            payload={
+                **payload,
+                "refusal": decision.reason,
+                "unmet": [r.value for r in decision.unmet],
+            },
+        )
+        return TransitionOutcome(decision, version)
+
+    await conn.execute(
+        text(
+            "INSERT INTO strategy_transitions (version_id, from_state, to_state, reason, "
+            "created_by) VALUES (:v, :f, :t, :r, :p)"
+        ),
+        {
+            "v": version.id,
+            "f": from_state.value,
+            "t": to_state.value,
+            "r": reason,
+            "p": principal.id,
+        },
+    )
+    await conn.execute(
+        text("UPDATE strategy_versions SET state = :t, state_changed_at = now() WHERE id = :v"),
+        {"t": to_state.value, "v": version.id},
+    )
+    await audit(conn, actor=principal.name, action="strategy.transitioned", payload=payload)
+    return TransitionOutcome(decision, await get_version(conn, strategy_id, number))
+
+
+async def list_transitions(
+    conn: AsyncConnection, strategy_id: int, number: int
+) -> list[Transition]:
+    version = await get_version(conn, strategy_id, number)
+    rows = await conn.execute(
+        text(
+            """
+            SELECT t.from_state, t.to_state, t.reason, pr.name AS created_by, t.created_at
+            FROM strategy_transitions t JOIN principals pr ON pr.id = t.created_by
+            WHERE t.version_id = :v ORDER BY t.id
+            """
+        ),
+        {"v": version.id},
+    )
+    return [
+        Transition(State(r.from_state), State(r.to_state), r.reason, r.created_by, r.created_at)
+        for r in rows
+    ]
