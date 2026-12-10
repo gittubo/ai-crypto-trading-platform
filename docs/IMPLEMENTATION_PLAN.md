@@ -1,6 +1,6 @@
 # Implementation plan
 
-Status as of 2026-12-10: **Milestone 0 complete**, not yet reviewed by the owner. Nothing
+Status as of 2026-12-10: **Milestone 0 complete**; open decisions resolved in ADR 0003 (except D1b, D6). Nothing
 beyond M0 is implemented.
 
 This document records (1) gaps and risks found while reviewing the blueprint, (2) the
@@ -50,7 +50,10 @@ audit, secret scan). Live trading rejected at startup and at the order gate, pro
   **(+A10)**, `data_quality_reports`.
 - Historical BTC/ETH backfill for 5m, 15m, 1h, 4h and 1d; incremental polling updater.
 - Validation: gaps, duplicates, OHLC sanity, outliers, staleness; clock-skew check **(+A11)**.
-- Dataset snapshot manifests **(+A7)**. Redis and the worker framework introduced here.
+- Dataset snapshot manifests **(+A7)**. Postgres-backed job queue and worker process
+  (ADR 0003 D3; no Redis yet).
+- Provider: Coinbase Exchange public candles, 2018-01-01 onward; 4h derived from 1h
+  (ADR 0003 D1a, D2). First task: a recorded contract test for the provider's unknowns.
 - Backups plus a tested restore runbook **(+A14)**. Owner authentication **(+A1)** if any
   endpoint beyond health is added.
 - Acceptance: re-ingestion idempotent; symbol/timestamp mapping tested; stale data produces a
@@ -99,20 +102,22 @@ multi-condition gate described in ADR 0002.
 ### M10–M11
 As in the blueprint. Futures stays research/paper-only until its own review.
 
-## 3. Decisions needed from the owner
+## 3. Decisions
 
-None of these block M0. The ones that block M1 are marked.
+Resolved on the owner's request in [ADR 0003](ADR/0003-open-decisions-resolved.md), except
+the two that only the owner can make:
 
-| # | Decision | Blocks | Notes / recommendation |
-|---|---|---|---|
-| D1 | Initial exchange and data provider, given **your jurisdiction** | **M1** | M1 needs public market data only, so no account is required yet. Tell me your country of residence and I'll list candidates to verify. I will not assume availability. |
-| D2 | Historical depth for BTC/ETH | **M1** | Suggest 2019-01-01 onward for 1h/4h/1d; shorter for 5m/15m, depending on provider limits |
-| D3 | Worker framework | M1 | Recommend Arq (asyncio, Redis), with Postgres as the durable job record |
-| D4 | Hosting/production region | M7 | Local-only is fine until paper trading runs continuously |
-| D5 | LLM and transcription providers | M2 | Provider abstraction either way; affects cost and data-handling terms |
-| D6 | Initial risk limits and capital budget | M6 | Must come from you; never inferred |
-| D7 | Validation thresholds (sample size, drawdown, paper duration) | M4 | Declared before any final evaluation window |
-| D8 | Knowledge file storage and retention | M2 | Local disk/MinIO vs S3-compatible; retention period |
-| D9 | Live approval model (per-trade human vs policy-based) | M9 | Blueprint default: human-approved |
-| D10 | Auth method for the owner | M1/M2 | Recommend passkey (WebAuthn) or password plus TOTP; session cookies, CSRF protection |
-| D11 | Alert channel | M7 | Email, Telegram or ntfy |
+| # | Status | Needed by |
+|---|---|---|
+| D1a market-data source | Decided: Coinbase Exchange public candles | M1 |
+| **D1b trading venue** | **Open: needs the owner's country of residence** | M7 |
+| D2 history | Decided: 2018-01-01 onward; 4h derived from 1h | M1 |
+| D3 jobs | Decided: Postgres-backed queue, no Redis yet | M1 |
+| D4 hosting | Decided: local until M6, one VPS from M7 (region chosen with D1b) | M7 |
+| D5 AI/transcription | Decided: Claude via provider interface; local transcription | M2 |
+| **D6 risk limits and capital** | **Open: owner-only by rule; risk gateway refuses to start until set** | M6 |
+| D7 validation | Decided: minimum-floor policy | M4 |
+| D8 storage/retention | Decided: local content-addressed blobs; kept until owner deletes | M2 |
+| D9 live approval | Decided: `live_assisted` only, every order human-approved | M9 |
+| D10 auth | Decided: argon2id password + TOTP; scoped agent tokens | first non-health endpoint |
+| D11 alerts | Decided: Postgres alert records, then Telegram | M7 |

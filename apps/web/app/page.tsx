@@ -23,10 +23,28 @@ async function fetchReadiness(): Promise<Readiness | null> {
       signal: AbortSignal.timeout(3000),
     });
     // 503 still carries a valid body describing which dependency is down.
-    return (await res.json()) as Readiness;
+    if (!res.ok && res.status !== 503) return null;
+    const body: unknown = await res.json();
+    return isReadiness(body) ? body : null;
   } catch {
     return null;
   }
+}
+
+// Any reply that is not a well-formed readiness body is treated as "unknown",
+// never rendered as if it reported a safety state.
+function isReadiness(value: unknown): value is Readiness {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  const safety = v.safety as Record<string, unknown> | undefined;
+  return (
+    (v.status === "ready" || v.status === "not_ready") &&
+    Array.isArray(v.dependencies) &&
+    typeof safety === "object" &&
+    safety !== null &&
+    typeof safety.trading_mode === "string" &&
+    typeof safety.live_trading_permitted === "boolean"
+  );
 }
 
 export default async function StatusPage() {

@@ -1,6 +1,6 @@
 # ADR 0001: Modular monolith, repository layout and Milestone 0 stack
 
-- Status: Accepted
+- Status: Accepted (Redis/worker-framework deferral superseded by ADR 0003 D3)
 - Date: 2026-12-10
 
 ## Context
