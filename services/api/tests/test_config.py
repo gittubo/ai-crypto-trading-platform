@@ -57,8 +57,26 @@ def test_production_rejects_wildcard_cors(make_settings: Callable[..., Settings]
         make_settings(app_env="production", cors_allowed_origins=["*"])
 
 
+TEST_SECRET_KEY = "k" * 43
+
+
+def test_production_requires_secret_key(make_settings: Callable[..., Settings]) -> None:
+    with pytest.raises(ValidationError, match="APP_SECRET_KEY"):
+        make_settings(app_env="production")
+
+
+def test_short_secret_key_rejected(make_settings: Callable[..., Settings]) -> None:
+    with pytest.raises(ValidationError, match="at least 43"):
+        make_settings(app_secret_key="k" * 42)
+
+
+def test_example_placeholder_secret_key_rejected(make_settings: Callable[..., Settings]) -> None:
+    with pytest.raises(ValidationError, match="placeholder"):
+        make_settings(app_secret_key="replace-me-with-a-generated-value-of-at-least-43-chars")
+
+
 def test_production_valid_config_accepted(make_settings: Callable[..., Settings]) -> None:
-    settings = make_settings(app_env="production")
+    settings = make_settings(app_env="production", app_secret_key=TEST_SECRET_KEY)
     assert settings.app_env is AppEnv.PRODUCTION
     assert settings.log_format is LogFormat.JSON
 

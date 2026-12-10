@@ -58,6 +58,11 @@ class Settings(BaseSettings):
 
     cors_allowed_origins: list[str] = Field(default_factory=list)
 
+    # Root key for server-side secrets (TOTP encryption, CSRF tokens). Generate with
+    # `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Without it the
+    # auth endpoints refuse to work (fail closed); production requires it.
+    app_secret_key: SecretStr | None = None
+
     @field_validator("trading_mode")
     @classmethod
     def _trading_mode_must_be_permitted(cls, value: TradingMode) -> TradingMode:
@@ -83,6 +88,17 @@ class Settings(BaseSettings):
             raise ValueError("DATABASE_URL must use the 'postgresql+psycopg://' scheme")
         return value
 
+    @field_validator("app_secret_key")
+    @classmethod
+    def _secret_key_strong(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return value
+        if value.get_secret_value().startswith("replace-me"):
+            raise ValueError("APP_SECRET_KEY is still the .env.example placeholder")
+        if len(value.get_secret_value()) < 43:  # >= 256 bits urlsafe
+            raise ValueError("APP_SECRET_KEY must be at least 43 characters (32 random bytes)")
+        return value
+
     @model_validator(mode="after")
     def _production_guards(self) -> Settings:
         if self.app_env is AppEnv.PRODUCTION:
@@ -90,6 +106,8 @@ class Settings(BaseSettings):
                 raise ValueError("production requires LOG_FORMAT=json")
             if any(origin == "*" for origin in self.cors_allowed_origins):
                 raise ValueError("wildcard CORS origin is not allowed in production")
+            if self.app_secret_key is None:
+                raise ValueError("production requires APP_SECRET_KEY")
         return self
 
 

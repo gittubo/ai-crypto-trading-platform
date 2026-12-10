@@ -11,6 +11,7 @@ import structlog
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.auth import router as auth_router
 from app.api.health import router as health_router
 from app.core.config import AppEnv, Settings, get_settings
 from app.core.logging import configure_logging, get_logger
@@ -58,6 +59,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allow_origins=settings.cors_allowed_origins,
             allow_methods=["GET"],
             allow_headers=[REQUEST_ID_HEADER],
+            # Credentialed cross-origin calls are not supported: the web app reaches the
+            # API same-origin through its own proxy (ADR 0005).
+            allow_credentials=False,
         )
 
     @app.middleware("http")
@@ -88,4 +92,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return response
 
     app.include_router(health_router)
+    app.include_router(auth_router)
     return app

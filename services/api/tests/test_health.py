@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -54,15 +55,40 @@ def test_request_id_generated_when_absent(make_settings: Callable[..., Settings]
 
 
 def test_openapi_hidden_in_production(make_settings: Callable[..., Settings]) -> None:
-    with TestClient(create_app(make_settings(app_env="production"))) as client:
+    settings = make_settings(app_env="production", app_secret_key="k" * 43)
+    with TestClient(create_app(settings)) as client:
         assert client.get("/openapi.json").status_code == 404
         assert client.get("/docs").status_code == 404
 
 
-def test_no_mutating_routes_exist(make_settings: Callable[..., Settings]) -> None:
-    """Milestone 0 exposes read-only endpoints only: there is nothing to trade with."""
-    app = create_app(make_settings())
-    methods: set[str] = set()
-    for route in app.routes:
-        methods |= set(getattr(route, "methods", None) or set())
-    assert methods <= {"GET", "HEAD"}
+def _flatten(routes: Iterable[Any]) -> Iterator[Any]:
+    # FastAPI wraps included routers; walk into them so no route is missed.
+    for route in routes:
+        if hasattr(route, "original_router"):
+            yield from _flatten(route.original_router.routes)
+        else:
+            yield route
+
+
+# Mutating routes that are public by design. Everything else must demand credentials.
+PUBLIC_MUTATING_ROUTES = {("POST", "/auth/login")}
+
+
+def test_every_mutating_route_requires_authentication(
+    make_settings: Callable[..., Settings],
+) -> None:
+    app = create_app(make_settings(app_secret_key="k" * 43))
+    routes = list(_flatten(app.routes))
+    assert ("/health/live", "GET") in {
+        (r.path, m) for r in routes for m in getattr(r, "methods", None) or ()
+    }  # the walker really sees routes
+    mutating = {
+        (method, route.path)
+        for route in routes
+        for method in getattr(route, "methods", None) or ()
+        if method not in {"GET", "HEAD"}
+    }
+    assert mutating >= PUBLIC_MUTATING_ROUTES
+    with TestClient(app, base_url="https://testserver") as client:
+        for method, path in sorted(mutating - PUBLIC_MUTATING_ROUTES):
+            assert client.request(method, path).status_code == 401, (method, path)

@@ -9,16 +9,19 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import json
 import signal
 import socket
 import sys
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.core.config import get_settings
+from app.auth import service as auth
+from app.auth.service import AuthKeys, Scope
+from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import create_engine
 from app.jobs import queue
@@ -89,6 +92,17 @@ def build_parser() -> argparse.ArgumentParser:
     verify = snap_sub.add_parser("verify")
     verify.add_argument("--name", required=True)
 
+    owner = sub.add_parser("create-owner", help="create the single owner account (password+TOTP)")
+    owner.add_argument("--username", required=True)
+    mfa = sub.add_parser("reset-owner-mfa", help="issue a new TOTP secret, end all sessions")
+    mfa.add_argument("--username", required=True)
+    token = sub.add_parser("create-agent-token", help="issue a scoped, expiring agent token")
+    token.add_argument("--agent", required=True, help="agent principal name")
+    token.add_argument("--scope", action="append", required=True, choices=[s.value for s in Scope])
+    token.add_argument("--days", type=int, default=30)
+    revoke = sub.add_parser("revoke-agent-token")
+    revoke.add_argument("--prefix", required=True, help="the tpa_xxxxxxxx prefix")
+
     sub.add_parser("jobs", help="show job counts by kind and status")
     sub.add_parser("contract-check", help="verify the live provider contract (read-only)")
     return parser
@@ -105,6 +119,42 @@ async def _run(args: argparse.Namespace) -> int:
             for r in results:
                 print(json.dumps({"check": r.name, "ok": r.ok, "detail": r.detail}))
             return 0 if all(r.ok for r in results) else 1
+
+        if args.command in ("create-owner", "reset-owner-mfa"):
+            keys = _auth_keys(settings)
+            async with engine.begin() as conn:
+                if args.command == "create-owner":
+                    _, uri = await auth.create_owner(
+                        conn, keys, name=args.username, password=_read_new_password()
+                    )
+                else:
+                    uri = await auth.reset_owner_mfa(conn, keys, name=args.username)
+            print(
+                "Add this to your authenticator app now. It is shown once and contains "
+                "the TOTP secret: do not paste it into chats, tickets or logs.",
+                file=sys.stderr,
+            )
+            print(uri)
+            return 0
+
+        if args.command == "create-agent-token":
+            async with engine.begin() as conn:
+                token = await auth.create_agent_token(
+                    conn,
+                    agent_name=args.agent,
+                    scopes=frozenset(Scope(s) for s in args.scope),
+                    ttl=timedelta(days=args.days),
+                    now=datetime.now(UTC),
+                )
+            print("Shown once. Store it in the agent's secret store.", file=sys.stderr)
+            print(token)
+            return 0
+
+        if args.command == "revoke-agent-token":
+            async with engine.begin() as conn:
+                revoked = await auth.revoke_agent_token(conn, args.prefix, now=datetime.now(UTC))
+            print(json.dumps({"revoked": revoked}))
+            return 0 if revoked else 1
 
         if args.command == "jobs":
             async with engine.connect() as conn:
@@ -210,6 +260,26 @@ async def _run(args: argparse.Namespace) -> int:
     finally:
         await engine.dispose()
     raise AssertionError(f"unhandled command {args.command}")  # pragma: no cover
+
+
+def _auth_keys(settings: Settings) -> AuthKeys:
+    if settings.app_secret_key is None:
+        raise SystemExit("APP_SECRET_KEY is not set: refusing to create credentials")
+    return AuthKeys(settings.app_secret_key.get_secret_value())
+
+
+def _read_new_password() -> str:
+    if sys.stdin.isatty():
+        first = getpass.getpass("New owner password: ")
+        if getpass.getpass("Repeat password: ") != first:
+            raise SystemExit("passwords do not match")
+    else:  # scripted use: one line on stdin, never a command-line argument
+        first = sys.stdin.readline().rstrip("\n")
+    try:
+        auth.check_password_policy(first)
+    except auth.PasswordPolicyError as exc:
+        raise SystemExit(str(exc)) from exc
+    return first
 
 
 async def _instrument_id(conn: AsyncConnection, symbol: str) -> int:

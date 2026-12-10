@@ -54,6 +54,7 @@ _SETTINGS_ENV_VARS = (
     "LOG_LEVEL",
     "LOG_FORMAT",
     "CORS_ALLOWED_ORIGINS",
+    "APP_SECRET_KEY",
 )
 
 

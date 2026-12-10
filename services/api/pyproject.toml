@@ -13,6 +13,10 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "structlog>=24.1",
     "httpx2>=2.18.1",
+    "argon2-cffi>=25.1.0",
+    "pyotp>=2.12.4",
+    "cryptography>=51.0.1",
+    "python-multipart>=0.0.34",
 ]
 
 [dependency-groups]
