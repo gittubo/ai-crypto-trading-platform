@@ -4,15 +4,17 @@ Personal-first crypto **research and paper-trading** platform. See
 [`docs/PRODUCT_BLUEPRINT.md`](docs/PRODUCT_BLUEPRINT.md) for scope and
 [`CLAUDE.md`](CLAUDE.md) for engineering and safety rules.
 
-**Current state: Milestone 0 (foundation).** There is no market data, no strategy code
-and no exchange connectivity yet. See [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
+**Current state: Milestone 1 (market data).** Public BTC-USD and ETH-USD candles from
+Coinbase Exchange are ingested, validated and stored immutably. There is no strategy code
+and no trading connectivity. See [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
 
 ## Safety
 
 Live trading is **impossible in this build**. Setting `TRADING_MODE=live_assisted` or
 `live_autonomous` makes the API refuse to start. The switch is a code constant, not
 configuration (see [ADR 0002](docs/ADR/0002-live-trading-safety-baseline.md)). There are no
-exchange credential settings, and no endpoint can change state.
+exchange credential settings, and no endpoint can change state. The market-data client is
+read-only and unauthenticated; it has no order or credential methods (a test pins this).
 
 ## Layout
 
@@ -20,7 +22,8 @@ exchange credential settings, and no endpoint can change state.
 services/api/   FastAPI backend (app/, migrations/, tests/)
 apps/web/       Next.js status page
 infra/docker/   Dockerfiles (docker-compose.yml is at the repo root)
-docs/           Blueprint, ADRs, implementation plan
+scripts/        Database backup and restore
+docs/           Blueprint, ADRs, implementation plan, runbooks
 ```
 
 ## Run locally with Docker
@@ -40,8 +43,24 @@ docker compose up --build
 - API: http://127.0.0.1:8000/health/ready (OpenAPI docs at `/docs` outside production)
 - Web: http://127.0.0.1:3000
 
-Compose runs `alembic upgrade head` in a one-shot `migrate` service before starting the API.
-All ports bind to 127.0.0.1 only.
+Compose runs `alembic upgrade head` in a one-shot `migrate` service before starting the API
+and the market-data `worker`. All ports bind to 127.0.0.1 only.
+
+## Market data
+
+Operated through a CLI; see the [market-data runbook](docs/runbooks/market-data.md) and
+[ADR 0004](docs/ADR/0004-market-data-ingestion.md).
+
+```bash
+cd services/api
+uv run --env-file ../../.env python -m app.cli contract-check
+uv run --env-file ../../.env python -m app.cli sync-instruments
+uv run --env-file ../../.env python -m app.cli backfill
+uv run --env-file ../../.env python -m app.cli worker
+```
+
+Other commands: `jobs`, `quality-report`, `snapshot create|verify`. Backups:
+[backup and restore runbook](docs/runbooks/backup-restore.md).
 
 ## Run the backend without Docker
 

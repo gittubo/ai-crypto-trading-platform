@@ -69,6 +69,14 @@ answer" the blueprint forbids. It is not needed until M7, when paper trading sho
 the target venue's fee schedule, precision and minimum-order rules. **Input needed from
 the owner: country of residence.**
 
+**Update 2026-12-10:** the owner stated their jurisdiction is **Nigeria**. The venue is still
+not decided: before M7, research which venues lawfully serve Nigerian residents for spot
+crypto (current Nigerian SEC rules for digital-asset platforms, each venue's own regional
+terms, API availability, NGN funding rails) and record the result in a new ADR. M1 uses
+only public, unauthenticated market data, which this does not affect. One open risk: the
+Coinbase public API was verified from the development network, not from Nigeria; run
+`python -m app.cli contract-check` from the owner's network to confirm it is reachable.
+
 ## D2: Historical depth
 
 **Decision:** Backfill 2018-01-01T00:00Z to now for 5m, 15m, 1h and 1d, using native

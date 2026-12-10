@@ -27,3 +27,6 @@ next-env.d.ts
 .DS_Store
 .idea/
 .vscode/
+
+# Database backups (may contain account data)
+backups/

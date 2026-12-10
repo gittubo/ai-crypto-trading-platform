@@ -1,7 +1,7 @@
 # Implementation plan
 
-Status as of 2026-12-10: **Milestone 0 complete**; open decisions resolved in ADR 0003 (except D1b, D6). Nothing
-beyond M0 is implemented.
+Status as of 2026-12-10: **Milestones 0 and 1 complete**; open decisions resolved in ADR 0003 (except D1b, D6). Nothing
+beyond M1 is implemented.
 
 This document records (1) gaps and risks found while reviewing the blueprint, (2) the
 milestone plan with additions those gaps require, and (3) decisions the owner must make.
@@ -36,28 +36,31 @@ Ordered by how early they bite.
 Each milestone ends with: acceptance tests green in CI, a written report, and owner sign-off
 before the next one starts. Items marked **(+)** were added in response to §1.
 
-### M0: Foundation and safety baseline ✅ (this change)
+### M0: Foundation and safety baseline ✅
 Repository layout, FastAPI skeleton, validated config, structured redacted logging, request
 IDs, liveness vs readiness checks, Postgres plus Alembic with an append-only `audit_events`
 table, Next.js status page, Docker Compose, CI (lint, types, tests with Postgres, dependency
 audit, secret scan). Live trading rejected at startup and at the order gate, proven by tests.
 
-### M1: Market data foundation
-- `market_data` package: provider interface; one **public-data** adapter (no keys) for the
-  venue chosen in decision D1.
-- Tables: `market_instruments` (versioned rules **(+A6)**), `market_candles` (unique on
-  instrument, interval, open_time; event and ingestion timestamps), `ingestion_jobs`
-  **(+A10)**, `data_quality_reports`.
-- Historical BTC/ETH backfill for 5m, 15m, 1h, 4h and 1d; incremental polling updater.
-- Validation: gaps, duplicates, OHLC sanity, outliers, staleness; clock-skew check **(+A11)**.
-- Dataset snapshot manifests **(+A7)**. Postgres-backed job queue and worker process
-  (ADR 0003 D3; no Redis yet).
-- Provider: Coinbase Exchange public candles, 2018-01-01 onward; 4h derived from 1h
-  (ADR 0003 D1a, D2). First task: a recorded contract test for the provider's unknowns.
-- Backups plus a tested restore runbook **(+A14)**. Owner authentication **(+A1)** if any
-  endpoint beyond health is added.
-- Acceptance: re-ingestion idempotent; symbol/timestamp mapping tested; stale data produces a
-  `blocked` status consumable by later signal code; snapshot re-materialises byte-identically.
+### M1: Market data foundation ✅
+Delivered as planned, details in [ADR 0004](ADR/0004-market-data-ingestion.md):
+- `market_data` package: provider protocol and a read-only, unauthenticated Coinbase
+  Exchange adapter (no order or credential surface, pinned by a test); live
+  `contract-check` command.
+- Tables: `market_instruments`, versioned `instrument_rules` **(+A6)**, immutable
+  `market_candles` with `candle_revisions`, `jobs` **(+A10)**, `data_quality_reports`,
+  immutable `dataset_snapshots` **(+A7)**.
+- BTC-USD/ETH-USD backfill from 2018-01-01 for 5m, 15m, 1h and 1d; 4h derived from 1h
+  without filling gaps; settled-bucket polling; clock-skew gate **(+A11)**; freshness gate
+  raising `MarketDataBlockedError` for later signal code **(+A8 groundwork)**.
+- Postgres job queue and worker (compose `worker` service); operator CLI instead of HTTP
+  endpoints, so no authentication was needed yet **(A1 still due at the first endpoint)**.
+- Backup and restore scripts with a tested restore drill **(+A14)**.
+- Acceptance evidence: re-ingestion idempotent (tests); bucket-start labelling verified live
+  (1h == aggregate of 12×5m); stale data raises a blocking error (tests); snapshot
+  re-materialises byte-identically, including after a backup/restore (test plus drill).
+- Not done: scheduled nightly backups are an operator cron entry, not automated here;
+  the provider contract was measured from the development network only.
 
 ### M2: Knowledge ingestion
 Auth plus principals **(+A1, A2)**, upload pipeline (PDF/text first, audio/video
@@ -110,7 +113,7 @@ the two that only the owner can make:
 | # | Status | Needed by |
 |---|---|---|
 | D1a market-data source | Decided: Coinbase Exchange public candles | M1 |
-| **D1b trading venue** | **Open: needs the owner's country of residence** | M7 |
+| **D1b trading venue** | **Open. Owner's jurisdiction: Nigeria (stated 2026-12-10). Venue eligibility research due before M7; nothing assumed** | M7 |
 | D2 history | Decided: 2018-01-01 onward; 4h derived from 1h | M1 |
 | D3 jobs | Decided: Postgres-backed queue, no Redis yet | M1 |
 | D4 hosting | Decided: local until M6, one VPS from M7 (region chosen with D1b) | M7 |
