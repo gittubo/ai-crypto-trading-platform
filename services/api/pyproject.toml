@@ -12,6 +12,7 @@ dependencies = [
     "alembic>=1.13",
     "psycopg[binary]>=3.2",
     "structlog>=24.1",
+    "httpx2>=2.18.1",
 ]
 
 [dependency-groups]
