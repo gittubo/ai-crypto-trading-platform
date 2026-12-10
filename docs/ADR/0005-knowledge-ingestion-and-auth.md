@@ -237,7 +237,7 @@ adapter is tested only against the SDK's exception types and a fake model. Real
 extraction quality, refusal rates and cost per document need a measured trial on the
 owner's own material before anything depends on them.
 
-## 6. Owner review of claims (API implemented; UI pending)
+## 6. Owner review of claims (implemented)
 
 `POST /knowledge/claims/{id}/reviews` (owner session and CSRF only) records `accept`,
 `reject` or `correct`, with an optional note. A correction is stored beside the AI's
@@ -248,3 +248,26 @@ correction identical to the original, or a statement change outside a correction
 refused (422). Every review is appended to `knowledge_claim_reviews`, where a trigger
 rejects updates, and is also an audit event. Reviews cascade away with their source
 (D8). Agents can read claims and review history but cannot review.
+
+**Web UI.** The Next.js app has three client pages: `/login` (password and authenticator
+code), `/knowledge` (upload with an explicit rights basis and an explicit AI consent
+checkbox, library status, starting claim runs, deletion) and `/knowledge/claims` (filter
+by review state, accept, reject or correct, with the AI original shown beside any
+correction). The browser talks only to the web app. A route handler at `/api/*` forwards
+to the API under these rules (`lib/proxy.ts`, unit-tested with `npm test`):
+
+- Only `/auth/*` and `/knowledge/*` are reachable, and odd path segments are refused.
+- Only a short header allowlist goes upstream, plus the session cookie. An
+  `Authorization` header is never forwarded: agent tokens are for programs, not the
+  browser.
+- Only the session cookie comes back down, and responses are marked no-store.
+- State-changing requests must carry a same-origin `Origin` header. This is on top of
+  the API's CSRF token and the cookie's `SameSite=Strict`.
+
+The CSRF token is kept in memory only and re-read from `/auth/session` on each page load.
+
+Known limitations:
+
+- The API sees the web app, not the browser, as the client address, so client IPs in
+  audit records are the proxy's. Account lockout is per account, so it is unaffected.
+- There is no Content-Security-Policy yet.
