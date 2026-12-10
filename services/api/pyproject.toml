@@ -33,6 +33,7 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.11",
     "pip-audit>=2.7",
+    "import-linter>=2.1",
 ]
 
 [build-system]
@@ -62,6 +63,25 @@ files = ["app", "tests"]
 # faster-whisper ships no type information; it is used only inside app/knowledge/transcribe.py.
 module = ["faster_whisper", "faster_whisper.*"]
 ignore_missing_imports = true
+
+[tool.importlinter]
+# Domain boundaries (ADR 0001), checked in CI with `lint-imports`.
+root_package = "app"
+
+[[tool.importlinter.contracts]]
+name = "Layers: entry points > API > domains > shared services > core"
+type = "layers"
+layers = [
+    "app.main | app.cli",
+    "app.api",
+    "app.knowledge | app.market_data",
+    "app.jobs | app.auth | app.db",
+    "app.core",
+]
+ignore_imports = [
+    # Alembic's metadata registry imports every domain's ORM models so migrations see them.
+    "app.db.registry -> app.market_data.models",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

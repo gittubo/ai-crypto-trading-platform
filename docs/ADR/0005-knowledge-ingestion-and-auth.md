@@ -270,7 +270,12 @@ Known limitations:
 
 - The API sees the web app, not the browser, as the client address, so client IPs in
   audit records are the proxy's. Account lockout is per account, so it is unaffected.
-- There is no Content-Security-Policy yet.
+- Added in M3: every page carries a Content-Security-Policy with a fresh nonce per
+  request (`proxy.ts`, `lib/csp.ts`). Scripts run only with the nonce, the page may
+  connect only to its own origin, and it cannot be framed. Inline style attributes are
+  allowed because React renders them and they cannot run code. Pages are therefore
+  rendered per request. A browser check found no CSP violations, and dropping the nonce
+  stopped the pages from working, as it should.
 
 ## 7. Audio and video transcription (implemented)
 

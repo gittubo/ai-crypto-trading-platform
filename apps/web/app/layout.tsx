@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { connection } from "next/server";
 import type { ReactNode } from "react";
 
 export const metadata: Metadata = {
@@ -7,7 +8,9 @@ export const metadata: Metadata = {
   description: "Personal crypto research and paper-trading platform",
 };
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  // Render per request: the CSP nonce set in proxy.ts only exists at request time.
+  await connection();
   return (
     <html lang="en">
       <body style={{ fontFamily: "system-ui, sans-serif", margin: "2rem", maxWidth: 960 }}>

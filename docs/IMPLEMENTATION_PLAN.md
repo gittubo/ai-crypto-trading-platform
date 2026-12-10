@@ -63,7 +63,7 @@ Delivered as planned, details in [ADR 0004](ADR/0004-market-data-ingestion.md):
   the provider contract was measured from the development network only.
 
 ### M2: Knowledge ingestion ✅
-Delivered as planned, details in [ADR 0005](ADR/0005-knowledge-ingestion-and-auth.md):
+Signed off by the owner on 2026-12-10. Delivered as planned, details in [ADR 0005](ADR/0005-knowledge-ingestion-and-auth.md):
 - Owner login with argon2id password plus TOTP (each code accepted once), server-side
   sessions, CSRF tokens, lockout; separate `agent` principals with scoped, expiring
   tokens that can read but never review or change anything owner-only **(+A1, A2)**.
@@ -83,8 +83,8 @@ Delivered as planned, details in [ADR 0005](ADR/0005-knowledge-ingestion-and-aut
   Compose stack was run end to end (login through the web proxy, extraction, embedding
   and transcription in the worker container).
 - Not done: real LLM calls are untested (no API key in development), and so is
-  transcription accuracy on real speech; no Content-Security-Policy yet; client IPs in
-  audit records are the web proxy's.
+  transcription accuracy on real speech; client IPs in audit records are the web
+  proxy's. (The missing Content-Security-Policy was added in M3's first slice.)
 
 ### M3: Strategy registry and specification
 `packages/strategy-spec` (DSL plus JSON Schema), immutable versions, lifecycle state machine

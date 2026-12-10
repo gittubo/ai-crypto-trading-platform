@@ -35,6 +35,8 @@ jobs:
         run: uv run ruff check . && uv run ruff format --check .
       - name: Type check
         run: uv run mypy
+      - name: Domain boundaries (import-linter)
+        run: uv run lint-imports
       - name: Tests (including database integration tests)
         run: uv run pytest
       - name: Dependency audit
