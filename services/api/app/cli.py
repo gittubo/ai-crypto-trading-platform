@@ -28,7 +28,12 @@ from app.db.session import create_engine
 from app.jobs import queue
 from app.jobs.worker import Worker
 from app.knowledge.blobs import LocalBlobStore
-from app.knowledge.pipeline import KnowledgePipeline, enqueue_extraction
+from app.knowledge.embeddings import Embedder, build_embedder
+from app.knowledge.pipeline import (
+    KnowledgePipeline,
+    enqueue_extraction,
+    enqueue_missing_embeddings,
+)
 from app.market_data import repository as repo
 from app.market_data.contract import run_contract_check
 from app.market_data.ingest import (
@@ -65,6 +70,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("sync-instruments", help="enqueue a trading-rules sync")
     sub.add_parser(
         "knowledge-extract", help="enqueue text extraction for sources not yet extracted"
+    )
+    sub.add_parser(
+        "knowledge-embed", help="enqueue embedding for chunks without a current-model vector"
     )
 
     backfill = sub.add_parser("backfill", help="enqueue historical backfill jobs")
@@ -173,6 +181,15 @@ async def _run(args: argparse.Namespace) -> int:
             print(json.dumps({"enqueued": len(enqueued)}))
             return 0
 
+        if args.command == "knowledge-embed":
+            embedder = _embedder(settings)
+            if embedder is None:
+                raise SystemExit("EMBEDDING_PROVIDER is 'none': nothing to embed")
+            async with engine.begin() as conn:
+                count = await enqueue_missing_embeddings(conn, embedder.model_id)
+            print(json.dumps({"enqueued": count, "model": embedder.model_id}))
+            return 0
+
         if args.command == "jobs":
             async with engine.connect() as conn:
                 print(json.dumps(await queue.status_counts(conn), indent=2))
@@ -260,7 +277,9 @@ async def _run(args: argparse.Namespace) -> int:
         if args.command == "worker":
             async with CoinbaseExchangeClient() as client:
                 ingestor = Ingestor(client)
-                knowledge = KnowledgePipeline(LocalBlobStore(settings.blob_storage_dir))
+                knowledge = KnowledgePipeline(
+                    LocalBlobStore(settings.blob_storage_dir), _embedder(settings)
+                )
                 worker = Worker(
                     engine,
                     {**ingestor.handlers(), **knowledge.handlers()},
@@ -280,6 +299,12 @@ async def _run(args: argparse.Namespace) -> int:
     finally:
         await engine.dispose()
     raise AssertionError(f"unhandled command {args.command}")  # pragma: no cover
+
+
+def _embedder(settings: Settings) -> Embedder | None:
+    return build_embedder(
+        settings.embedding_provider.value, settings.embedding_model, settings.model_cache_dir
+    )
 
 
 def _auth_keys(settings: Settings) -> AuthKeys:

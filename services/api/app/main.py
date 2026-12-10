@@ -18,6 +18,7 @@ from app.core.config import AppEnv, Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import create_engine
 from app.knowledge.blobs import LocalBlobStore
+from app.knowledge.embeddings import build_embedder
 
 log = get_logger(__name__)
 
@@ -55,6 +56,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.blob_store = LocalBlobStore(settings.blob_storage_dir)
+    app.state.embedder = build_embedder(
+        settings.embedding_provider.value, settings.embedding_model, settings.model_cache_dir
+    )
 
     if settings.cors_allowed_origins:
         app.add_middleware(

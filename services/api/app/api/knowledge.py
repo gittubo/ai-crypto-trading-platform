@@ -17,6 +17,7 @@ from app.auth.service import Principal, Scope
 from app.core.logging import get_logger
 from app.knowledge import pipeline, sources
 from app.knowledge.blobs import BlobStore, BlobTooLargeError
+from app.knowledge.embeddings import Embedder
 from app.knowledge.sources import ContentInspector, RightsBasis, SourceMetadata
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
@@ -62,7 +63,9 @@ class ChunkOut(BaseModel):
 
 class SearchHit(ChunkOut):
     source_title: str
-    rank: float
+    rank: float  # fused reciprocal-rank score; higher is better
+    text_rank: int | None  # position among full-text matches, if it matched
+    vector_rank: int | None  # position among semantic neighbours, if it matched
 
 
 class UploadOut(BaseModel):
@@ -208,12 +211,27 @@ async def list_source_chunks(
 @router.get("/search", response_model=list[SearchHit])
 async def search_chunks(
     _: KnowledgeReader,
+    request: Request,
     engine: Annotated[AsyncEngine, Depends(get_engine)],
     q: Annotated[str, Query(min_length=1, max_length=500)],
     limit: Annotated[int, Query(ge=1, le=50)] = 10,
 ) -> list[dict[str, Any]]:
+    embedder: Embedder | None = request.app.state.embedder
+    vector: list[float] | None = None
+    if embedder is not None:
+        try:
+            vector = await asyncio.to_thread(embedder.embed_query, q)
+        except Exception as exc:  # model unavailable: degrade to full-text, say so in logs
+            log.warning("knowledge.query_embedding_failed", error=type(exc).__name__)
     async with engine.connect() as conn:
-        return await pipeline.search(conn, q, limit=limit)
+        return await pipeline.search(
+            conn,
+            q,
+            limit=limit,
+            query_vector=vector,
+            model_id=embedder.model_id if embedder else None,
+            max_distance=embedder.max_distance if embedder else 1.0,
+        )
 
 
 @router.delete("/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)

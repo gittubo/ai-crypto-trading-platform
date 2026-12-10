@@ -19,7 +19,8 @@ COPY services/api/ ./
 RUN uv sync --frozen --no-dev
 
 RUN useradd --system --uid 10001 --no-create-home app \
-    && mkdir -p /data/blobs && chown app:app /data/blobs && chmod 0700 /data/blobs
+    && mkdir -p /data/blobs /data/models \
+    && chown app:app /data/blobs /data/models && chmod 0700 /data/blobs /data/models
 USER app
 
 ENV PATH="/opt/venv/bin:$PATH"

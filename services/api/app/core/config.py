@@ -18,6 +18,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.core.safety import DEFAULT_TRADING_MODE, TradingMode, validate_trading_mode
 
 
+class EmbeddingProvider(StrEnum):
+    NONE = "none"
+    FASTEMBED = "fastembed"  # local ONNX model; text never leaves the machine
+
+
 class AppEnv(StrEnum):
     LOCAL = "local"
     TEST = "test"
@@ -67,6 +72,10 @@ class Settings(BaseSettings):
     # Knowledge uploads (ADR 0003 D8): local content-addressed storage.
     blob_storage_dir: Path = Path("data/blobs")
     max_upload_bytes: Annotated[int, Field(ge=1024, le=2 * 1024**3)] = 50 * 1024**2
+    # Semantic retrieval (ADR 0005 §4). "none" keeps search full-text only.
+    embedding_provider: EmbeddingProvider = EmbeddingProvider.NONE
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    model_cache_dir: Path = Path("data/models")
 
     @field_validator("trading_mode")
     @classmethod

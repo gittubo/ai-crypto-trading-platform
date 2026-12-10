@@ -1,6 +1,6 @@
 # ADR 0005: Milestone 2: authentication and knowledge ingestion
 
-- Status: Accepted (sections 1–3 implemented; later sections land with their slices)
+- Status: Accepted (sections 1–4 implemented; later sections land with their slices)
 - Date: 2026-12-10
 - Context: M2 adds the first state-changing endpoints (uploads, corrections). ADR 0003
   D10 requires authentication before any such endpoint, D8 fixes storage and retention,
@@ -132,7 +132,47 @@ chunks (D8).
 **Retrieval.** `GET /knowledge/search?q=` (scope `knowledge:read`) uses Postgres
 full-text search: a stored English `tsvector` with a GIN index, `websearch_to_tsquery`
 and `ts_rank_cd`. It returns chunks with their source title and citation anchors.
-`GET /knowledge/sources/{id}/chunks` lists a source's chunks in order. Vector embeddings
-(pgvector) add semantic recall in the next slice. Full-text search stays as the exact-term
-half of a hybrid ranking.
+`GET /knowledge/sources/{id}/chunks` lists a source's chunks in order. Section 4 adds
+semantic recall on top.
+
+## 4. Embeddings and hybrid retrieval (implemented)
+
+**Model.** `BAAI/bge-small-en-v1.5` (384 dimensions) runs locally through fastembed and
+ONNX Runtime. Chunk text never leaves the machine, so embeddings need no
+`allow_ai_processing` consent; the external LLM in slice D does. The model (about 65 MB)
+is downloaded once from Hugging Face into `MODEL_CACHE_DIR` (the compose `model-cache`
+volume) on first use, not at startup. `EMBEDDING_PROVIDER` is `none` by default (tests,
+minimal setups) and `fastembed` in compose. Everything sits behind an `Embedder`
+interface. A model whose width differs from the schema's `vector(384)` is refused when the
+embedder is built, so nothing mismatched is written.
+
+**Storage.** `knowledge_chunk_embeddings` holds one row per chunk and model, keyed by
+`(chunk_id, model)`. `model` records provider, library version and model name, so a
+model change adds rows and never silently mixes vector spaces. Search filters on the
+configured model. An HNSW index (`vector_cosine_ops`) serves nearest-neighbour queries.
+Vectors cascade away with their chunk and source (D8). The table is separate so that
+chunks stay immutable.
+
+**Jobs.** A successful extraction enqueues `knowledge.embed` in the same transaction,
+keyed by extraction and model. The handler embeds missing vectors in batches of 64, each
+committed on its own, so a crash resumes where it stopped. `python -m app.cli
+knowledge-embed` backfills after a model change or for chunks extracted while embeddings
+were off.
+
+**Ranking.** `GET /knowledge/search` takes up to 50 full-text matches and up to 50
+nearest neighbours. Neighbours count only within a cosine distance of 0.35, so a query
+about nothing in the library returns nothing instead of the least-bad chunks. The two
+lists are fused by reciprocal rank, `sum(1/(60 + rank))` (Cormack et al., 2009). Each hit
+reports `text_rank` and `vector_rank`, so the caller can see why it matched. The cutoff
+was chosen from a spot check: related passages scored cosine similarity about 0.8 and
+unrelated text about 0.4. It is a constant to revisit with a real evaluation set.
+
+**Failure behaviour.** If the query cannot be embedded (model not yet downloaded,
+offline), search falls back to full-text only and logs a warning. Retrieval is research
+tooling, not a safety gate, so degrading is preferable to refusing. Embedding jobs that
+fail are retried with the queue's backoff.
+
+**Database.** pgvector requires the `pgvector/pgvector:pg16` image (compose and CI).
+Migration 0008 creates the extension, which needs a superuser, and the downgrade leaves
+it in place. Existing Alpine-based volumes need a REINDEX after the switch (runbook).
 

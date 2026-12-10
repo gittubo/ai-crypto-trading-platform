@@ -75,6 +75,27 @@ mkdir restored-blobs && tar -xzf backups/blobs-<stamp>.tar.gz -C restored-blobs
 scripts/blob-verify.sh restored-blobs
 ```
 
+## Moving an existing database to the pgvector image
+
+Milestone 2 changes the compose database image from `postgres:16-alpine` to
+`pgvector/pgvector:pg16` (same PostgreSQL major version). The new image uses glibc, the
+old one musl, and the two sort text differently, so text indexes built under the old
+image can return wrong results. On an existing `db-data` volume:
+
+1. Take a backup first (see "Back up").
+2. `docker compose up -d db` with the new image.
+3. Rebuild the indexes and record the new collation version:
+
+```bash
+docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "REINDEX DATABASE \"$POSTGRES_DB\"" -c "ALTER DATABASE \"$POSTGRES_DB\" REFRESH COLLATION VERSION"'
+```
+
+4. Run the migrations (`docker compose up migrate`). Migration 0008 creates the `vector`
+   extension, which needs the superuser that compose already uses.
+
+A fresh volume needs none of this. A restore of a dump that contains embeddings also
+needs a superuser target, because the dump recreates the extension.
+
 ## Tested restore record
 
 | Date | Source | Result |

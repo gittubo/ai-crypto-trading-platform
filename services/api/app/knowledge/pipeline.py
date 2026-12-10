@@ -1,9 +1,10 @@
-"""Extraction job, chunk persistence and full-text retrieval.
+"""Extraction and embedding jobs, chunk persistence and hybrid retrieval.
 
 Upload enqueues one ``knowledge.extract`` job per source and extractor version, in the
 upload's own transaction. The handler is idempotent: an existing extraction for the same
 extractor is never rewritten, a deleted source is a no-op, and a file that cannot yield
-text marks the source ``failed`` once instead of retrying forever.
+text marks the source ``failed`` once instead of retrying forever. When an embedder is
+configured, a successful extraction enqueues ``knowledge.embed`` in the same transaction.
 """
 
 from __future__ import annotations
@@ -20,10 +21,15 @@ from app.core.logging import get_logger
 from app.jobs import queue
 from app.jobs.worker import Handler
 from app.knowledge.blobs import BlobStore
+from app.knowledge.embeddings import Embedder, to_pgvector
 from app.knowledge.extract import EXTRACTOR_VERSION, Extraction, ExtractionError, extract
 from app.knowledge.sources import SourceKind
 
 KIND_EXTRACT: Final = "knowledge.extract"
+KIND_EMBED: Final = "knowledge.embed"
+EMBED_BATCH: Final = 64
+RRF_K: Final = 60  # reciprocal rank fusion constant (Cormack et al., 2009)
+CANDIDATE_POOL: Final = 50
 MAX_STATUS_DETAIL: Final = 500
 
 log = get_logger(__name__)
@@ -38,12 +44,40 @@ async def enqueue_extraction(conn: AsyncConnection, source_id: int) -> bool:
     )
 
 
+async def enqueue_embedding(conn: AsyncConnection, extraction_id: int, model_id: str) -> bool:
+    return await queue.enqueue(
+        conn,
+        kind=KIND_EMBED,
+        key=f"{KIND_EMBED}:{extraction_id}:{model_id}",
+        payload={"extraction_id": extraction_id},
+    )
+
+
+async def enqueue_missing_embeddings(conn: AsyncConnection, model_id: str) -> int:
+    """Enqueue embedding for every current extraction with chunks lacking this model."""
+    ids = (
+        await conn.execute(
+            text(
+                f"SELECT DISTINCT c.extraction_id FROM knowledge_chunks c WHERE {_CURRENT} "  # noqa: S608
+                "AND NOT EXISTS (SELECT 1 FROM knowledge_chunk_embeddings ce "
+                "WHERE ce.chunk_id = c.id AND ce.model = :m)"
+            ),
+            {"m": model_id},
+        )
+    ).scalars()
+    return sum([await enqueue_embedding(conn, i, model_id) for i in ids])
+
+
 class KnowledgePipeline:
-    def __init__(self, store: BlobStore) -> None:
+    def __init__(self, store: BlobStore, embedder: Embedder | None = None) -> None:
         self.store = store
+        self.embedder = embedder
 
     def handlers(self) -> dict[str, Handler]:
-        return {KIND_EXTRACT: self.handle_extract}
+        handlers: dict[str, Handler] = {KIND_EXTRACT: self.handle_extract}
+        if self.embedder is not None:
+            handlers[KIND_EMBED] = self.handle_embed
+        return handlers
 
     async def handle_extract(self, engine: AsyncEngine, payload: Mapping[str, Any]) -> None:
         source_id = int(payload["source_id"])
@@ -79,6 +113,8 @@ class KnowledgePipeline:
             extraction_id = await _insert_extraction(conn, source_id, result)
             if extraction_id is not None:
                 await _insert_chunks(conn, source_id, extraction_id, result)
+                if self.embedder is not None:
+                    await enqueue_embedding(conn, extraction_id, self.embedder.model_id)
             await _set_status(conn, source_id, "extracted", None)
         bound.info(
             "knowledge.extracted",
@@ -86,6 +122,48 @@ class KnowledgePipeline:
             pages=result.page_count,
             chunks=len(result.chunks),
         )
+
+    async def handle_embed(self, engine: AsyncEngine, payload: Mapping[str, Any]) -> None:
+        """Embed the extraction's chunks that lack a vector for this model, in batches.
+
+        Each batch commits on its own, so a crash resumes where it stopped. A deleted
+        source leaves no chunks, which makes this a no-op.
+        """
+        embedder = self.embedder
+        assert embedder is not None  # noqa: S101 - handler is registered only with one
+        extraction_id = int(payload["extraction_id"])
+        total = 0
+        while True:
+            async with engine.connect() as conn:
+                rows = (
+                    await conn.execute(
+                        text(
+                            "SELECT c.id, c.text FROM knowledge_chunks c "
+                            "WHERE c.extraction_id = :e AND NOT EXISTS ("
+                            "  SELECT 1 FROM knowledge_chunk_embeddings ce "
+                            "  WHERE ce.chunk_id = c.id AND ce.model = :m) "
+                            "ORDER BY c.ordinal LIMIT :n"
+                        ),
+                        {"e": extraction_id, "m": embedder.model_id, "n": EMBED_BATCH},
+                    )
+                ).all()
+            if not rows:
+                break
+            vectors = await asyncio.to_thread(embedder.embed_documents, [r.text for r in rows])
+            async with engine.begin() as conn:
+                await conn.execute(
+                    text(
+                        "INSERT INTO knowledge_chunk_embeddings (chunk_id, model, embedding) "
+                        "VALUES (:chunk, :model, CAST(:vec AS vector)) "
+                        "ON CONFLICT (chunk_id, model) DO NOTHING"
+                    ),
+                    [
+                        {"chunk": r.id, "model": embedder.model_id, "vec": to_pgvector(v)}
+                        for r, v in zip(rows, vectors, strict=True)
+                    ],
+                )
+            total += len(rows)
+        log.info("knowledge.embedded", extraction_id=extraction_id, chunks=total)
 
 
 async def _set_status(
@@ -174,19 +252,65 @@ async def list_chunks(
     return [dict(r) for r in result.mappings()]
 
 
-async def search(conn: AsyncConnection, query: str, *, limit: int) -> list[dict[str, Any]]:
-    """Full-text search over current chunks, best match first (websearch syntax)."""
-    result = await conn.execute(
-        text(
-            f"SELECT {_CHUNK_COLUMNS}, s.title AS source_title, "  # noqa: S608 - constants
-            "ts_rank_cd(c.search, q) AS rank "
-            "FROM knowledge_chunks c "
-            "JOIN knowledge_extractions e ON e.id = c.extraction_id "
-            "JOIN knowledge_sources s ON s.id = c.source_id, "
-            "websearch_to_tsquery('english', :q) q "
-            f"WHERE c.search @@ q AND {_CURRENT} "
-            "ORDER BY rank DESC, c.id LIMIT :limit"
-        ),
-        {"q": query, "limit": limit},
+async def search(
+    conn: AsyncConnection,
+    query: str,
+    *,
+    limit: int,
+    query_vector: list[float] | None = None,
+    model_id: str | None = None,
+    max_distance: float = 1.0,
+) -> list[dict[str, Any]]:
+    """Hybrid retrieval over current chunks.
+
+    Full-text matches (websearch syntax, ``ts_rank_cd``) and, when a query vector is
+    given, nearest neighbours by cosine distance (only within ``max_distance``) are each
+    ranked, then fused by reciprocal rank: ``sum(1 / (60 + rank))``. ``text_rank`` and
+    ``vector_rank`` show which side matched; without a vector this is plain full-text
+    search ordered by text rank.
+    """
+    use_vector = query_vector is not None and model_id is not None
+    vector_cte = (
+        f"""
+        vec AS (
+            SELECT c.id, row_number() OVER (ORDER BY ce.embedding <=> v.q, c.id) AS r
+            FROM knowledge_chunk_embeddings ce
+            JOIN knowledge_chunks c ON c.id = ce.chunk_id,
+            (SELECT CAST(:v AS vector) AS q) v
+            WHERE ce.model = :model AND {_CURRENT}
+              AND (ce.embedding <=> v.q) <= :max_distance
+            ORDER BY ce.embedding <=> v.q LIMIT :pool
+        ),"""  # noqa: S608 - only constant fragments are interpolated
+        if use_vector
+        else "vec AS (SELECT NULL::bigint AS id, NULL::bigint AS r WHERE false),"
     )
+    sql = f"""
+        WITH tsq AS (SELECT websearch_to_tsquery('english', :q) AS q),
+        fts AS (
+            SELECT c.id, row_number() OVER (
+                ORDER BY ts_rank_cd(c.search, tsq.q) DESC, c.id) AS r
+            FROM knowledge_chunks c, tsq
+            WHERE c.search @@ tsq.q AND {_CURRENT}
+            ORDER BY r LIMIT :pool
+        ),
+        {vector_cte}
+        fused AS (
+            SELECT coalesce(fts.id, vec.id) AS id, fts.r AS text_rank, vec.r AS vector_rank,
+                coalesce(1.0 / (:k + fts.r), 0) + coalesce(1.0 / (:k + vec.r), 0) AS score
+            FROM fts FULL OUTER JOIN vec ON vec.id = fts.id
+        )
+        SELECT {_CHUNK_COLUMNS}, s.title AS source_title, f.score AS rank,
+            f.text_rank, f.vector_rank
+        FROM fused f
+        JOIN knowledge_chunks c ON c.id = f.id
+        JOIN knowledge_extractions e ON e.id = c.extraction_id
+        JOIN knowledge_sources s ON s.id = c.source_id
+        ORDER BY f.score DESC, c.id
+        LIMIT :limit
+    """  # noqa: S608 - only constant fragments are interpolated
+    params: dict[str, Any] = {"q": query, "limit": limit, "pool": CANDIDATE_POOL, "k": RRF_K}
+    if use_vector:
+        assert query_vector is not None  # noqa: S101 - narrowed above
+        params |= {"v": to_pgvector(query_vector), "model": model_id, "max_distance": max_distance}
+    result = await conn.execute(text(sql), params)
     return [dict(r) for r in result.mappings()]

@@ -4,7 +4,9 @@ name: trading-platform
 
 services:
   db:
-    image: postgres:16-alpine
+    # PostgreSQL 16 with pgvector. Switching an existing volume from postgres:16-alpine
+    # needs a REINDEX first (different C library): see docs/runbooks/backup-restore.md.
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-trading}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
@@ -31,6 +33,8 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-trading}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-trading}
       APP_SECRET_KEY: ${APP_SECRET_KEY:?Set APP_SECRET_KEY in .env}
       BLOB_STORAGE_DIR: /data/blobs
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-fastembed}
+      MODEL_CACHE_DIR: /data/models
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-52428800}
     command: ["alembic", "upgrade", "head"]
     depends_on:
@@ -46,6 +50,7 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - blob-data:/data/blobs
+      - model-cache:/data/models
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -59,6 +64,7 @@ services:
     command: ["python", "-m", "app.cli", "worker"]
     volumes:
       - blob-data:/data/blobs
+      - model-cache:/data/models
     # The image's HTTP healthcheck targets the API; the worker serves no HTTP. Its health
     # is visible via `python -m app.cli jobs` and structured logs.
     healthcheck:
@@ -81,3 +87,5 @@ services:
 volumes:
   db-data:
   blob-data:
+  # Downloaded embedding model (about 65 MB), fetched from Hugging Face on first use.
+  model-cache:
