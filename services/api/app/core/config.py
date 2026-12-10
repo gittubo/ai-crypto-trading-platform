@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -62,6 +63,10 @@ class Settings(BaseSettings):
     # `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Without it the
     # auth endpoints refuse to work (fail closed); production requires it.
     app_secret_key: SecretStr | None = None
+
+    # Knowledge uploads (ADR 0003 D8): local content-addressed storage.
+    blob_storage_dir: Path = Path("data/blobs")
+    max_upload_bytes: Annotated[int, Field(ge=1024, le=2 * 1024**3)] = 50 * 1024**2
 
     @field_validator("trading_mode")
     @classmethod

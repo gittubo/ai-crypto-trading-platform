@@ -30,3 +30,6 @@ next-env.d.ts
 
 # Database backups (may contain account data)
 backups/
+
+# Local knowledge blob storage (uploaded source files)
+data/

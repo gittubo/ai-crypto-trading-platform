@@ -1,0 +1,186 @@
+"""Knowledge source upload, listing and deletion."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from datetime import datetime
+from typing import Annotated, Any, Final, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.datastructures import UploadFile
+
+from app.auth.deps import OwnerPrincipal, get_engine, require_scope, utcnow
+from app.auth.service import Principal, Scope
+from app.core.logging import get_logger
+from app.knowledge import sources
+from app.knowledge.blobs import BlobTooLargeError, LocalBlobStore
+from app.knowledge.sources import ContentInspector, RightsBasis, SourceMetadata
+
+router = APIRouter(prefix="/knowledge", tags=["knowledge"])
+log = get_logger(__name__)
+
+READ_CHUNK: Final = 1024 * 1024
+MULTIPART_OVERHEAD: Final = 64 * 1024
+
+KnowledgeReader = Annotated[Principal, Depends(require_scope(Scope.KNOWLEDGE_READ))]
+
+
+class SourceOut(BaseModel):
+    id: int
+    title: str
+    source_kind: str
+    media_type: str
+    original_filename: str | None
+    blob_sha256: str
+    size_bytes: int
+    author: str | None
+    acquired_from: str | None
+    rights_basis: str
+    rights_note: str | None
+    allow_ai_processing: bool
+    status: str
+    status_detail: str | None
+    created_at: datetime
+
+
+class UploadOut(BaseModel):
+    source: SourceOut
+    duplicate: bool
+
+
+class UploadForm(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    rights_basis: RightsBasis
+    # Must be stated explicitly: no default, so nothing is sent to an LLM by accident.
+    allow_ai_processing: Literal["true", "false"]
+    rights_note: str | None = Field(default=None, max_length=2000)
+    author: str | None = Field(default=None, max_length=200)
+    acquired_from: str | None = Field(default=None, max_length=500)
+
+
+def get_blob_store(request: Request) -> LocalBlobStore:
+    store: LocalBlobStore = request.app.state.blob_store
+    return store
+
+
+async def _iter_upload(upload: UploadFile) -> AsyncIterator[bytes]:
+    while chunk := await upload.read(READ_CHUNK):
+        yield chunk
+
+
+@router.post("/sources", response_model=UploadOut, status_code=status.HTTP_201_CREATED)
+async def upload_source(
+    principal: OwnerPrincipal,
+    request: Request,
+    response: Response,
+    engine: Annotated[AsyncEngine, Depends(get_engine)],
+    store: Annotated[LocalBlobStore, Depends(get_blob_store)],
+) -> UploadOut:
+    # The body is parsed only here, after authentication and size checks: anonymous or
+    # oversized requests never reach the multipart parser.
+    limit: int = request.app.state.settings.max_upload_bytes
+    declared = request.headers.get("Content-Length")
+    if declared is None:
+        raise HTTPException(status.HTTP_411_LENGTH_REQUIRED, "Content-Length required")
+    if not declared.isdigit() or int(declared) > limit + MULTIPART_OVERHEAD:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, f"upload exceeds {limit} bytes")
+
+    form = await request.form(max_files=1, max_fields=10, max_part_size=16 * 1024)
+    try:
+        upload = form.get("file")
+        if not isinstance(upload, UploadFile):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "missing 'file' part")
+        fields = {k: v for k, v in form.items() if isinstance(v, str)}
+        try:
+            parsed = UploadForm.model_validate(fields)
+        except ValidationError as exc:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                [{"loc": e["loc"], "msg": e["msg"]} for e in exc.errors()],
+            ) from exc
+
+        inspector = ContentInspector()
+        try:
+            blob = await store.put(inspector.watch(_iter_upload(upload)), max_bytes=limit)
+        except BlobTooLargeError as exc:
+            raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, str(exc)) from exc
+        if blob.size == 0:
+            await asyncio.to_thread(store.delete, blob.sha256)
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "empty file")
+        filename = sources.clean_filename(upload.filename)
+    finally:
+        await form.close()
+
+    async with engine.begin() as conn:
+        existing = await sources.find_by_blob(conn, blob.sha256)
+        if existing is not None:
+            response.status_code = status.HTTP_200_OK
+            return UploadOut(source=SourceOut.model_validate(existing), duplicate=True)
+        try:
+            kind, media_type = inspector.classify(filename)
+        except sources.UnsupportedSourceError as exc:
+            # Nothing references the blob yet: fail safely and keep nothing.
+            await asyncio.to_thread(store.delete, blob.sha256)
+            log.info("knowledge.upload_rejected", reason=str(exc))
+            raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, str(exc)) from exc
+        meta = SourceMetadata(
+            title=parsed.title.strip(),
+            rights_basis=parsed.rights_basis,
+            allow_ai_processing=parsed.allow_ai_processing == "true",
+            rights_note=parsed.rights_note,
+            author=parsed.author,
+            acquired_from=parsed.acquired_from,
+        )
+        row = await sources.create_source(
+            conn,
+            principal,
+            meta,
+            kind=kind,
+            media_type=media_type,
+            filename=filename,
+            sha256=blob.sha256,
+            size=blob.size,
+        )
+    log.info("knowledge.source_uploaded", source_id=row["id"], kind=kind.value)
+    return UploadOut(source=SourceOut.model_validate(row), duplicate=False)
+
+
+@router.get("/sources", response_model=list[SourceOut])
+async def list_sources(
+    _: KnowledgeReader,
+    engine: Annotated[AsyncEngine, Depends(get_engine)],
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[dict[str, Any]]:
+    async with engine.connect() as conn:
+        return await sources.list_sources(conn, limit=limit, offset=offset)
+
+
+@router.get("/sources/{source_id}", response_model=SourceOut)
+async def get_source(
+    source_id: int, _: KnowledgeReader, engine: Annotated[AsyncEngine, Depends(get_engine)]
+) -> dict[str, Any]:
+    async with engine.connect() as conn:
+        row = await sources.get_source(conn, source_id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "source not found")
+    return row
+
+
+@router.delete("/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_source(
+    source_id: int,
+    principal: OwnerPrincipal,
+    engine: Annotated[AsyncEngine, Depends(get_engine)],
+    store: Annotated[LocalBlobStore, Depends(get_blob_store)],
+) -> None:
+    async with engine.begin() as conn:
+        sha = await sources.delete_source(conn, principal, source_id, now=utcnow())
+    if sha is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "source not found")
+    # After commit: a crash here leaves an orphan blob (harmless, reclaimable), never a
+    # source row pointing at a missing file.
+    await asyncio.to_thread(store.delete, sha)

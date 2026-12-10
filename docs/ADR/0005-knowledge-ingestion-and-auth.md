@@ -1,6 +1,6 @@
 # ADR 0005: Milestone 2: authentication and knowledge ingestion
 
-- Status: Accepted (section 1 implemented; later sections land with their slices)
+- Status: Accepted (sections 1–2 implemented; later sections land with their slices)
 - Date: 2026-12-10
 - Context: M2 adds the first state-changing endpoints (uploads, corrections). ADR 0003
   D10 requires authentication before any such endpoint, D8 fixes storage and retention,
@@ -57,3 +57,48 @@ credentialed requests disabled.
 **Deferred.** Re-authentication for sensitive actions (D10) lands with its first
 consumer, the risk policy in M6. Passkeys stay deferred (D10). Per-IP rate limiting is not
 needed while the API binds to 127.0.0.1; it is required before any public exposure (M7).
+
+## 2. Knowledge sources and upload (implemented)
+
+**Storage.** Files go to a content-addressed local store, `<root>/<aa>/<bb>/<sha256>` (D8).
+A write streams to a temporary file, fsyncs it and renames it into place, so a crash never
+leaves a partial file under a valid name. Stored files are read-only (0440). Names are
+validated hex digests, so no request can choose a path. File-system calls run in worker
+threads. In Docker the store is the `blob-data` volume at `/data/blobs`, shared by the API
+and the worker (text extraction, slice C).
+
+**Upload** (`POST /knowledge/sources`, owner only, CSRF-protected). In order:
+- authenticate;
+- require `Content-Length` (411), and refuse a declared size above the limit (413), before
+  the multipart body is parsed;
+- parse with at most one file, ten fields and 16 KiB per field;
+- stream the file into the store, hashing and counting as it goes. Passing
+  `MAX_UPLOAD_BYTES` (default 50 MiB) stops the stream (413).
+
+Types are decided by content, not by the client's `Content-Type`. A PDF must start with
+`%PDF-`. `.txt` and `.md` must be valid UTF-8 without NUL bytes. Anything else is refused
+(415), and an empty file gets 422. A refused or empty upload leaves no file behind.
+Filenames are kept for display only, stripped of path parts and control or bidi characters.
+Audio and video arrive with transcription (slice F).
+
+**Rights and AI permission.** Each source records `rights_basis`, the owner's attestation
+of why they may hold it: `own_work`, `licensed_personal_use`, `public_domain`,
+`open_license` or `permission_granted`. It also records optional author, origin and a
+note. `allow_ai_processing` has no default: the form must say `true` or `false`, so nothing
+reaches an LLM by omission. Slice D refuses AI extraction for sources where it is false.
+This is how CLAUDE.md rule 11 is applied: provenance and permission are stored, and the
+owner, not the system, attests to rights.
+
+**Duplicates.** The same bytes uploaded twice return the existing source (200,
+`duplicate: true`). They do not create a second row.
+
+**Access.** Listing and reading need the `knowledge:read` scope, so a research agent can
+read. Upload and delete are owner-only, whatever scopes an agent holds. Uploads and
+deletions write audit events.
+
+**Deletion** removes the row, commits, then removes the file. A crash in between leaves an
+orphan file. That is harmless and can be reclaimed, and it never leaves a row pointing at
+a missing file.
+
+**Backup.** The database holds only hashes, so the store is backed up separately
+(`scripts/blob-backup.sh`, which first runs `scripts/blob-verify.sh`). See the runbook.

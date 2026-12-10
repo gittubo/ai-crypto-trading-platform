@@ -13,9 +13,11 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.auth import router as auth_router
 from app.api.health import router as health_router
+from app.api.knowledge import router as knowledge_router
 from app.core.config import AppEnv, Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import create_engine
+from app.knowledge.blobs import LocalBlobStore
 
 log = get_logger(__name__)
 
@@ -52,6 +54,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url=None if is_production else "/openapi.json",
     )
     app.state.settings = settings
+    app.state.blob_store = LocalBlobStore(settings.blob_storage_dir)
 
     if settings.cors_allowed_origins:
         app.add_middleware(
@@ -93,4 +96,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(auth_router)
+    app.include_router(knowledge_router)
     return app

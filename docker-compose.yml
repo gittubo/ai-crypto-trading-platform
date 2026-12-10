@@ -30,6 +30,8 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-trading}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-trading}
       APP_SECRET_KEY: ${APP_SECRET_KEY:?Set APP_SECRET_KEY in .env}
+      BLOB_STORAGE_DIR: /data/blobs
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-52428800}
     command: ["alembic", "upgrade", "head"]
     depends_on:
       db:
@@ -42,6 +44,8 @@ services:
     environment: *api-env
     ports:
       - "127.0.0.1:8000:8000"
+    volumes:
+      - blob-data:/data/blobs
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -53,6 +57,8 @@ services:
       dockerfile: infra/docker/api.Dockerfile
     environment: *api-env
     command: ["python", "-m", "app.cli", "worker"]
+    volumes:
+      - blob-data:/data/blobs
     # The image's HTTP healthcheck targets the API; the worker serves no HTTP. Its health
     # is visible via `python -m app.cli jobs` and structured logs.
     healthcheck:
@@ -74,3 +80,4 @@ services:
 
 volumes:
   db-data:
+  blob-data:

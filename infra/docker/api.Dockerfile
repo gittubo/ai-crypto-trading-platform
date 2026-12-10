@@ -18,7 +18,8 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY services/api/ ./
 RUN uv sync --frozen --no-dev
 
-RUN useradd --system --uid 10001 --no-create-home app
+RUN useradd --system --uid 10001 --no-create-home app \
+    && mkdir -p /data/blobs && chown app:app /data/blobs && chmod 0700 /data/blobs
 USER app
 
 ENV PATH="/opt/venv/bin:$PATH"
