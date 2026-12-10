@@ -45,6 +45,21 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # Market-data ingestion: job worker + poll scheduler. Public data only, no exchange keys.
+  worker:
+    build:
+      context: .
+      dockerfile: infra/docker/api.Dockerfile
+    environment: *api-env
+    command: ["python", "-m", "app.cli", "worker"]
+    # The image's HTTP healthcheck targets the API; the worker serves no HTTP. Its health
+    # is visible via `python -m app.cli jobs` and structured logs.
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
   web:
     build:
       context: .

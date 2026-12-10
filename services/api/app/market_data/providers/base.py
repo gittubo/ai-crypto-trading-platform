@@ -37,9 +37,16 @@ class RulesSnapshot:
 
 
 class CandleProvider(Protocol):
-    name: str
-    native_intervals: frozenset[Interval]
-    settle_delay: timedelta
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def native_intervals(self) -> frozenset[Interval]: ...
+
+    @property
+    def settle_delay(self) -> timedelta:
+        """Minimum age after a bucket closes before its candle is treated as final."""
+        ...
 
     async def fetch_server_time(self) -> datetime: ...
 
