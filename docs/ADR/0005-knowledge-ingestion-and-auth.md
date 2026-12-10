@@ -236,3 +236,15 @@ stuck run as failed, so it never blocks new runs.
 adapter is tested only against the SDK's exception types and a fake model. Real
 extraction quality, refusal rates and cost per document need a measured trial on the
 owner's own material before anything depends on them.
+
+## 6. Owner review of claims (API implemented; UI pending)
+
+`POST /knowledge/claims/{id}/reviews` (owner session and CSRF only) records `accept`,
+`reject` or `correct`, with an optional note. A correction is stored beside the AI's
+original statement and kind (`corrected_statement`, `corrected_kind`). The original is
+never overwritten, so the owner can always see what the model said. The effective claim
+is the correction where one exists. Accepting a corrected claim keeps the correction. A
+correction identical to the original, or a statement change outside a correction, is
+refused (422). Every review is appended to `knowledge_claim_reviews`, where a trigger
+rejects updates, and is also an audit event. Reviews cascade away with their source
+(D8). Agents can read claims and review history but cannot review.

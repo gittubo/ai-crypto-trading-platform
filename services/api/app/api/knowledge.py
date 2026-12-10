@@ -104,11 +104,32 @@ class ClaimOut(BaseModel):
     served_model: str | None
     prompt_version: str
     review_status: str
+    corrected_statement: str | None
+    corrected_kind: str | None
+    reviewed_at: datetime | None
     created_at: datetime
     # Citation anchors of the quoted chunk.
     page_start: int | None
     line_start: int
     line_end: int
+
+
+class ReviewIn(BaseModel):
+    action: claims.ReviewAction
+    statement: str | None = Field(default=None, max_length=claims.MAX_STATEMENT_CHARS)
+    kind: claims.ClaimKind | None = None
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class ReviewOut(BaseModel):
+    id: int
+    claim_id: int
+    action: str
+    statement: str | None
+    kind: str | None
+    note: str | None
+    reviewed_by: str
+    created_at: datetime
 
 
 class UploadOut(BaseModel):
@@ -340,3 +361,37 @@ async def list_claims(
         return await claims.list_claims(
             conn, source_id=source_id, review_status=review_status, limit=limit, offset=offset
         )
+
+
+@router.post("/claims/{claim_id}/reviews", response_model=ClaimOut)
+async def review_claim(
+    claim_id: int,
+    body: ReviewIn,
+    principal: OwnerPrincipal,
+    engine: Annotated[AsyncEngine, Depends(get_engine)],
+) -> dict[str, Any]:
+    try:
+        async with engine.begin() as conn:
+            return await claims.review_claim(
+                conn,
+                principal,
+                claim_id,
+                action=body.action,
+                statement=body.statement,
+                kind=body.kind,
+                note=body.note,
+            )
+    except LookupError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "claim not found") from exc
+    except claims.ReviewRefusedError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+
+
+@router.get("/claims/{claim_id}/reviews", response_model=list[ReviewOut])
+async def list_claim_reviews(
+    claim_id: int, _: KnowledgeReader, engine: Annotated[AsyncEngine, Depends(get_engine)]
+) -> list[dict[str, Any]]:
+    async with engine.connect() as conn:
+        if await claims.get_claim(conn, claim_id) is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "claim not found")
+        return await claims.list_reviews(conn, claim_id)

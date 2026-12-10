@@ -171,6 +171,7 @@ _RUN_COLUMNS: Final = (
 _CLAIM_COLUMNS: Final = (
     "k.id, k.run_id, k.source_id, k.chunk_id, k.origin, k.kind, k.statement, k.quote, "
     "k.instruments, k.timeframes, k.served_model, k.review_status, k.created_at, "
+    "k.corrected_statement, k.corrected_kind, k.reviewed_at, "
     "c.page_start, c.line_start, c.line_end, r.prompt_version"
 )
 
@@ -284,6 +285,123 @@ async def list_claims(
             "ORDER BY k.source_id, c.ordinal, k.id LIMIT :limit OFFSET :offset"
         ),
         {"source": source_id, "review": review_status, "limit": limit, "offset": offset},
+    )
+    return [dict(r) for r in result.mappings()]
+
+
+class ReviewAction(StrEnum):
+    ACCEPT = "accept"
+    REJECT = "reject"
+    CORRECT = "correct"
+
+
+_REVIEW_STATUS: Final = {
+    ReviewAction.ACCEPT: "accepted",
+    ReviewAction.REJECT: "rejected",
+    ReviewAction.CORRECT: "corrected",
+}
+
+
+class ReviewRefusedError(Exception):
+    """The review is not valid for this claim (e.g. a correction that changes nothing)."""
+
+
+async def get_claim(conn: AsyncConnection, claim_id: int) -> dict[str, Any] | None:
+    row = (
+        (
+            await conn.execute(
+                text(
+                    f"SELECT {_CLAIM_COLUMNS} FROM knowledge_claims k "  # noqa: S608
+                    "JOIN knowledge_chunks c ON c.id = k.chunk_id "
+                    "JOIN knowledge_claim_runs r ON r.id = k.run_id WHERE k.id = :id"
+                ),
+                {"id": claim_id},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    return dict(row) if row is not None else None
+
+
+async def review_claim(
+    conn: AsyncConnection,
+    principal: Principal,
+    claim_id: int,
+    *,
+    action: ReviewAction,
+    statement: str | None,
+    kind: ClaimKind | None,
+    note: str | None,
+) -> dict[str, Any]:
+    """Record an owner review. The AI's original text is never changed: a correction is
+    stored beside it, and every review is appended to the claim's history."""
+    current = (
+        await conn.execute(
+            text(
+                "SELECT statement, kind, corrected_statement, corrected_kind "
+                "FROM knowledge_claims WHERE id = :id FOR UPDATE"
+            ),
+            {"id": claim_id},
+        )
+    ).one_or_none()
+    if current is None:
+        raise LookupError("claim not found")
+    statement = statement.strip() if statement else None
+    if action is ReviewAction.CORRECT:
+        if statement is None and kind is None:
+            raise ReviewRefusedError("a correction needs a new statement or kind")
+        new_statement = statement or current.corrected_statement
+        new_kind = kind.value if kind else current.corrected_kind
+        if (new_statement or current.statement) == current.statement and (
+            new_kind or current.kind
+        ) == current.kind:
+            raise ReviewRefusedError("the correction is identical to the original claim")
+    elif statement is not None or kind is not None:
+        raise ReviewRefusedError("only a correction may change the statement or kind")
+    else:
+        new_statement, new_kind = current.corrected_statement, current.corrected_kind
+    await conn.execute(
+        text(
+            "INSERT INTO knowledge_claim_reviews (claim_id, action, statement, kind, note, "
+            "reviewed_by) VALUES (:claim, :action, :statement, :kind, :note, :by)"
+        ),
+        {
+            "claim": claim_id,
+            "action": action.value,
+            "statement": statement,
+            "kind": kind.value if kind else None,
+            "note": note,
+            "by": principal.id,
+        },
+    )
+    await conn.execute(
+        text(
+            "UPDATE knowledge_claims SET review_status = :status, corrected_statement = :st, "
+            "corrected_kind = :kind, reviewed_at = now() WHERE id = :id"
+        ),
+        {"id": claim_id, "status": _REVIEW_STATUS[action], "st": new_statement, "kind": new_kind},
+    )
+    await audit(
+        conn,
+        actor=principal.name,
+        action="knowledge.claim_reviewed",
+        payload={"claim_id": claim_id, "review": action.value},
+    )
+    claim = await get_claim(conn, claim_id)
+    if claim is None:  # pragma: no cover - the row is locked above
+        raise LookupError("claim not found")
+    return claim
+
+
+async def list_reviews(conn: AsyncConnection, claim_id: int) -> list[dict[str, Any]]:
+    result = await conn.execute(
+        text(
+            "SELECT v.id, v.claim_id, v.action, v.statement, v.kind, v.note, v.created_at, "
+            "p.name AS reviewed_by FROM knowledge_claim_reviews v "
+            "JOIN principals p ON p.id = v.reviewed_by WHERE v.claim_id = :id ORDER BY v.id"
+        ),
+        {"id": claim_id},
     )
     return [dict(r) for r in result.mappings()]
 

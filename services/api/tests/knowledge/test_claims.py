@@ -445,3 +445,96 @@ def test_anthropic_errors_are_classified(exc: Exception, expected: type[Exceptio
     llm._client = _Client(exc)  # type: ignore[assignment]
     with pytest.raises(expected):
         asyncio.run(llm.parse(system="s", user="u", schema=ClaimBatch))
+
+
+# -- owner review ---------------------------------------------------------------------
+
+
+def _source_with_claim(env: KEnv) -> int:
+    source_id = _extracted_source(env)
+    [chunk] = _chunk_ids(env, source_id)
+    llm = FakeLLM(lambda _: ClaimBatch(claims=[_claim(chunk, "Risk at most 1% of equity")]))
+    _start(env, source_id, llm)
+    run_all(env, llm)
+    claim_id: int = env.sql("SELECT id FROM knowledge_claims").scalar_one()
+    return claim_id
+
+
+def _review(env: KEnv, claim_id: int, headers: dict[str, str] | None = None, **body: Any) -> Any:
+    return env.client.post(
+        f"/knowledge/claims/{claim_id}/reviews",
+        json=body,
+        headers={"X-CSRF-Token": env.csrf} if headers is None else headers,
+    )
+
+
+@db
+def test_owner_review_keeps_the_original_and_its_history(kenv: KEnv) -> None:
+    claim_id = _source_with_claim(kenv)
+    original = kenv.sql("SELECT statement, kind FROM knowledge_claims").one()
+
+    corrected = _review(
+        kenv,
+        claim_id,
+        action="correct",
+        statement="Risk no more than 1% of account equity on a single trade.",
+        kind="position_sizing",
+        note="It is a sizing rule.",
+    )
+    assert corrected.status_code == 200, corrected.text
+    body = corrected.json()
+    assert body["review_status"] == "corrected" and body["reviewed_at"] is not None
+    assert body["corrected_kind"] == "position_sizing"
+    assert body["statement"] == original.statement and body["kind"] == original.kind
+
+    accepted = _review(kenv, claim_id, action="accept").json()
+    assert accepted["review_status"] == "accepted"
+    assert accepted["corrected_kind"] == "position_sizing"  # acceptance keeps the correction
+
+    history = kenv.client.get(f"/knowledge/claims/{claim_id}/reviews").json()
+    assert [(h["action"], h["reviewed_by"]) for h in history] == [
+        ("correct", "owner"),
+        ("accept", "owner"),
+    ]
+    assert history[0]["note"] == "It is a sizing rule."
+    listed = kenv.client.get("/knowledge/claims", params={"review_status": "accepted"}).json()
+    assert [c["id"] for c in listed] == [claim_id]
+    assert kenv.client.get("/knowledge/claims", params={"review_status": "rejected"}).json() == []
+    assert "knowledge.claim_reviewed" in kenv.audit_actions()
+
+    # History is append-only, even for the database owner role.
+    with pytest.raises(Exception, match="append-only"):
+        kenv.sql("UPDATE knowledge_claim_reviews SET note = 'rewritten'")
+
+
+@db
+def test_invalid_reviews_are_refused(kenv: KEnv) -> None:
+    claim_id = _source_with_claim(kenv)
+    original = kenv.sql("SELECT statement, kind FROM knowledge_claims").one()
+    assert _review(kenv, claim_id, action="correct").status_code == 422
+    same = _review(kenv, claim_id, action="correct", statement=original.statement)
+    assert same.status_code == 422 and "identical" in same.json()["detail"]
+    assert _review(kenv, claim_id, action="accept", statement="x").status_code == 422
+    assert _review(kenv, claim_id, action="approve").status_code == 422
+    assert _review(kenv, 999_999, action="accept").status_code == 404
+    assert _review(kenv, claim_id, headers={}, action="accept").status_code == 403  # no CSRF
+    assert kenv.sql("SELECT count(*) FROM knowledge_claim_reviews").scalar_one() == 0
+
+
+@db
+def test_agents_cannot_review(kenv: KEnv) -> None:
+    claim_id = _source_with_claim(kenv)
+    token = _run(
+        lambda conn: service.create_agent_token(
+            conn,
+            agent_name="researcher",
+            scopes=frozenset({Scope.KNOWLEDGE_READ, Scope.KNOWLEDGE_WRITE}),
+            ttl=timedelta(days=1),
+            now=datetime.now(UTC),
+        ),
+        kenv.url,
+    )
+    kenv.client.cookies.clear()
+    auth = {"Authorization": f"Bearer {token}"}
+    assert _review(kenv, claim_id, headers=auth, action="accept").status_code == 403
+    assert kenv.client.get(f"/knowledge/claims/{claim_id}/reviews", headers=auth).status_code == 200
