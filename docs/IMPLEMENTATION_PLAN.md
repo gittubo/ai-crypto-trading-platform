@@ -91,6 +91,17 @@ Signed off by the owner on 2026-12-10. Delivered as planned, details in [ADR 000
 with an audited transition table, hypothesis and evidence records, an experiment ledger that
 counts every trial. Import-linter contracts for domain boundaries.
 
+In progress, details in [ADR 0006](ADR/0006-strategy-spec-and-registry.md):
+- **A ✅** Content-Security-Policy with per-request nonces; import-linter in CI.
+- **B ✅** StrategySpec v1 (closed rule language, canonical hash), its published JSON Schema
+  with a drift test, and a pure reference evaluator. Property tests cover no look-ahead
+  and exact warm-up. A contract keeps `app.strategies` free of DB, network and model
+  clients.
+- **C** Registry, immutable versions, audited lifecycle state machine.
+- **D** Hypotheses, evidence records, experiment ledger with trial budgets.
+- **E** LLM drafts of specs from reviewed claims (DRAFT, with open questions).
+- **F** Research reports and web views.
+
 ### M4: Backtesting and validation
 Event-driven engine over dataset snapshots, a conservative cost and fill model **(+A9)**,
 chronological splits, walk-forward, baselines (no-trade, buy-and-hold), metric suite,

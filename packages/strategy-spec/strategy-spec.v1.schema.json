@@ -1,0 +1,1268 @@
+{
+  "$defs": {
+    "Arith": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "add",
+            "sub",
+            "mul",
+            "div"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "left": {
+          "discriminator": {
+            "mapping": {
+              "add": "#/$defs/Arith",
+              "atr": "#/$defs/Atr",
+              "const": "#/$defs/Const",
+              "div": "#/$defs/Arith",
+              "ema": "#/$defs/MovingAverage",
+              "highest": "#/$defs/Extreme",
+              "lag": "#/$defs/Lag",
+              "lowest": "#/$defs/Extreme",
+              "mul": "#/$defs/Arith",
+              "price": "#/$defs/Price",
+              "rsi": "#/$defs/Rsi",
+              "sma": "#/$defs/MovingAverage",
+              "sub": "#/$defs/Arith"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Price"
+            },
+            {
+              "$ref": "#/$defs/Const"
+            },
+            {
+              "$ref": "#/$defs/Lag"
+            },
+            {
+              "$ref": "#/$defs/MovingAverage"
+            },
+            {
+              "$ref": "#/$defs/Rsi"
+            },
+            {
+              "$ref": "#/$defs/Atr"
+            },
+            {
+              "$ref": "#/$defs/Extreme"
+            },
+            {
+              "$ref": "#/$defs/Arith"
+            }
+          ],
+          "title": "Left"
+        },
+        "right": {
+          "discriminator": {
+            "mapping": {
+              "add": "#/$defs/Arith",
+              "atr": "#/$defs/Atr",
+              "const": "#/$defs/Const",
+              "div": "#/$defs/Arith",
+              "ema": "#/$defs/MovingAverage",
+              "highest": "#/$defs/Extreme",
+              "lag": "#/$defs/Lag",
+              "lowest": "#/$defs/Extreme",
+              "mul": "#/$defs/Arith",
+              "price": "#/$defs/Price",
+              "rsi": "#/$defs/Rsi",
+              "sma": "#/$defs/MovingAverage",
+              "sub": "#/$defs/Arith"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Price"
+            },
+            {
+              "$ref": "#/$defs/Const"
+            },
+            {
+              "$ref": "#/$defs/Lag"
+            },
+            {
+              "$ref": "#/$defs/MovingAverage"
+            },
+            {
+              "$ref": "#/$defs/Rsi"
+            },
+            {
+              "$ref": "#/$defs/Atr"
+            },
+            {
+              "$ref": "#/$defs/Extreme"
+            },
+            {
+              "$ref": "#/$defs/Arith"
+            }
+          ],
+          "title": "Right"
+        }
+      },
+      "required": [
+        "kind",
+        "left",
+        "right"
+      ],
+      "title": "Arith",
+      "type": "object"
+    },
+    "Atr": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "atr",
+          "title": "Kind",
+          "type": "string"
+        },
+        "period": {
+          "maximum": 500,
+          "minimum": 1,
+          "title": "Period",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "period"
+      ],
+      "title": "Atr",
+      "type": "object"
+    },
+    "AtrDistance": {
+      "additionalProperties": false,
+      "description": "``multiple`` times the ATR at entry, fixed when the position opens.",
+      "properties": {
+        "kind": {
+          "const": "atr_multiple",
+          "title": "Kind",
+          "type": "string"
+        },
+        "multiple": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "gt": 0,
+          "le": 20,
+          "title": "Multiple"
+        },
+        "period": {
+          "maximum": 500,
+          "minimum": 1,
+          "title": "Period",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "period",
+        "multiple"
+      ],
+      "title": "AtrDistance",
+      "type": "object"
+    },
+    "Combine": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "all",
+            "any"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "of": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "all": "#/$defs/Combine",
+                "any": "#/$defs/Combine",
+                "crosses_above": "#/$defs/Cross",
+                "crosses_below": "#/$defs/Cross",
+                "ge": "#/$defs/Compare",
+                "gt": "#/$defs/Compare",
+                "le": "#/$defs/Compare",
+                "lt": "#/$defs/Compare",
+                "not": "#/$defs/Not"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Compare"
+              },
+              {
+                "$ref": "#/$defs/Cross"
+              },
+              {
+                "$ref": "#/$defs/Combine"
+              },
+              {
+                "$ref": "#/$defs/Not"
+              }
+            ]
+          },
+          "maxItems": 16,
+          "minItems": 2,
+          "title": "Of",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "of"
+      ],
+      "title": "Combine",
+      "type": "object"
+    },
+    "Compare": {
+      "additionalProperties": false,
+      "description": "No equality: exact equality of computed prices is not a meaningful rule.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "gt",
+            "ge",
+            "lt",
+            "le"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "left": {
+          "discriminator": {
+            "mapping": {
+              "add": "#/$defs/Arith",
+              "atr": "#/$defs/Atr",
+              "const": "#/$defs/Const",
+              "div": "#/$defs/Arith",
+              "ema": "#/$defs/MovingAverage",
+              "highest": "#/$defs/Extreme",
+              "lag": "#/$defs/Lag",
+              "lowest": "#/$defs/Extreme",
+              "mul": "#/$defs/Arith",
+              "price": "#/$defs/Price",
+              "rsi": "#/$defs/Rsi",
+              "sma": "#/$defs/MovingAverage",
+              "sub": "#/$defs/Arith"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Price"
+            },
+            {
+              "$ref": "#/$defs/Const"
+            },
+            {
+              "$ref": "#/$defs/Lag"
+            },
+            {
+              "$ref": "#/$defs/MovingAverage"
+            },
+            {
+              "$ref": "#/$defs/Rsi"
+            },
+            {
+              "$ref": "#/$defs/Atr"
+            },
+            {
+              "$ref": "#/$defs/Extreme"
+            },
+            {
+              "$ref": "#/$defs/Arith"
+            }
+          ],
+          "title": "Left"
+        },
+        "right": {
+          "discriminator": {
+            "mapping": {
+              "add": "#/$defs/Arith",
+              "atr": "#/$defs/Atr",
+              "const": "#/$defs/Const",
+              "div": "#/$defs/Arith",
+              "ema": "#/$defs/MovingAverage",
+              "highest": "#/$defs/Extreme",
+              "lag": "#/$defs/Lag",
+              "lowest": "#/$defs/Extreme",
+              "mul": "#/$defs/Arith",
+              "price": "#/$defs/Price",
+              "rsi": "#/$defs/Rsi",
+              "sma": "#/$defs/MovingAverage",
+              "sub": "#/$defs/Arith"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Price"
+            },
+            {
+              "$ref": "#/$defs/Const"
+            },
+            {
+              "$ref": "#/$defs/Lag"
+            },
+            {
+              "$ref": "#/$defs/MovingAverage"
+            },
+            {
+              "$ref": "#/$defs/Rsi"
+            },
+            {
+              "$ref": "#/$defs/Atr"
+            },
+            {
+              "$ref": "#/$defs/Extreme"
+            },
+            {
+              "$ref": "#/$defs/Arith"
+            }
+          ],
+          "title": "Right"
+        }
+      },
+      "required": [
+        "kind",
+        "left",
+        "right"
+      ],
+      "title": "Compare",
+      "type": "object"
+    },
+    "Const": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "const",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "title": "Const",
+      "type": "object"
+    },
+    "Cross": {
+      "additionalProperties": false,
+      "description": "``crosses_above``: left <= right on the previous bar and left > right now.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "crosses_above",
+            "crosses_below"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "left": {
+          "discriminator": {
+            "mapping": {
+              "add": "#/$defs/Arith",
+              "atr": "#/$defs/Atr",
+              "const": "#/$defs/Const",
+              "div": "#/$defs/Arith",
+              "ema": "#/$defs/MovingAverage",
+              "highest": "#/$defs/Extreme",
+              "lag": "#/$defs/Lag",
+              "lowest": "#/$defs/Extreme",
+              "mul": "#/$defs/Arith",
+              "price": "#/$defs/Price",
+              "rsi": "#/$defs/Rsi",
+              "sma": "#/$defs/MovingAverage",
+              "sub": "#/$defs/Arith"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Price"
+            },
+            {
+              "$ref": "#/$defs/Const"
+            },
+            {
+              "$ref": "#/$defs/Lag"
+            },
+            {
+              "$ref": "#/$defs/MovingAverage"
+            },
+            {
+              "$ref": "#/$defs/Rsi"
+            },
+            {
+              "$ref": "#/$defs/Atr"
+            },
+            {
+              "$ref": "#/$defs/Extreme"
+            },
+            {
+              "$ref": "#/$defs/Arith"
+            }
+          ],
+          "title": "Left"
+        },
+        "right": {
+          "discriminator": {
+            "mapping": {
+              "add": "#/$defs/Arith",
+              "atr": "#/$defs/Atr",
+              "const": "#/$defs/Const",
+              "div": "#/$defs/Arith",
+              "ema": "#/$defs/MovingAverage",
+              "highest": "#/$defs/Extreme",
+              "lag": "#/$defs/Lag",
+              "lowest": "#/$defs/Extreme",
+              "mul": "#/$defs/Arith",
+              "price": "#/$defs/Price",
+              "rsi": "#/$defs/Rsi",
+              "sma": "#/$defs/MovingAverage",
+              "sub": "#/$defs/Arith"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Price"
+            },
+            {
+              "$ref": "#/$defs/Const"
+            },
+            {
+              "$ref": "#/$defs/Lag"
+            },
+            {
+              "$ref": "#/$defs/MovingAverage"
+            },
+            {
+              "$ref": "#/$defs/Rsi"
+            },
+            {
+              "$ref": "#/$defs/Atr"
+            },
+            {
+              "$ref": "#/$defs/Extreme"
+            },
+            {
+              "$ref": "#/$defs/Arith"
+            }
+          ],
+          "title": "Right"
+        }
+      },
+      "required": [
+        "kind",
+        "left",
+        "right"
+      ],
+      "title": "Cross",
+      "type": "object"
+    },
+    "ExitPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "exit_when": {
+          "anyOf": [
+            {
+              "discriminator": {
+                "mapping": {
+                  "all": "#/$defs/Combine",
+                  "any": "#/$defs/Combine",
+                  "crosses_above": "#/$defs/Cross",
+                  "crosses_below": "#/$defs/Cross",
+                  "ge": "#/$defs/Compare",
+                  "gt": "#/$defs/Compare",
+                  "le": "#/$defs/Compare",
+                  "lt": "#/$defs/Compare",
+                  "not": "#/$defs/Not"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/Compare"
+                },
+                {
+                  "$ref": "#/$defs/Cross"
+                },
+                {
+                  "$ref": "#/$defs/Combine"
+                },
+                {
+                  "$ref": "#/$defs/Not"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exit When"
+        },
+        "max_holding_bars": {
+          "anyOf": [
+            {
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Holding Bars"
+        },
+        "stop_loss": {
+          "discriminator": {
+            "mapping": {
+              "atr_multiple": "#/$defs/AtrDistance",
+              "percent": "#/$defs/PercentDistance"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PercentDistance"
+            },
+            {
+              "$ref": "#/$defs/AtrDistance"
+            }
+          ],
+          "title": "Stop Loss"
+        },
+        "take_profit": {
+          "anyOf": [
+            {
+              "discriminator": {
+                "mapping": {
+                  "atr_multiple": "#/$defs/AtrDistance",
+                  "percent": "#/$defs/PercentDistance",
+                  "r_multiple": "#/$defs/RiskMultiple"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/PercentDistance"
+                },
+                {
+                  "$ref": "#/$defs/AtrDistance"
+                },
+                {
+                  "$ref": "#/$defs/RiskMultiple"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Take Profit"
+        }
+      },
+      "required": [
+        "stop_loss"
+      ],
+      "title": "ExitPolicy",
+      "type": "object"
+    },
+    "Extreme": {
+      "additionalProperties": false,
+      "description": "Highest or lowest of the last ``period`` values, the current bar included.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "highest",
+            "lowest"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "of": {
+          "discriminator": {
+            "mapping": {
+              "add": "#/$defs/Arith",
+              "atr": "#/$defs/Atr",
+              "const": "#/$defs/Const",
+              "div": "#/$defs/Arith",
+              "ema": "#/$defs/MovingAverage",
+              "highest": "#/$defs/Extreme",
+              "lag": "#/$defs/Lag",
+              "lowest": "#/$defs/Extreme",
+              "mul": "#/$defs/Arith",
+              "price": "#/$defs/Price",
+              "rsi": "#/$defs/Rsi",
+              "sma": "#/$defs/MovingAverage",
+              "sub": "#/$defs/Arith"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Price"
+            },
+            {
+              "$ref": "#/$defs/Const"
+            },
+            {
+              "$ref": "#/$defs/Lag"
+            },
+            {
+              "$ref": "#/$defs/MovingAverage"
+            },
+            {
+              "$ref": "#/$defs/Rsi"
+            },
+            {
+              "$ref": "#/$defs/Atr"
+            },
+            {
+              "$ref": "#/$defs/Extreme"
+            },
+            {
+              "$ref": "#/$defs/Arith"
+            }
+          ],
+          "title": "Of"
+        },
+        "period": {
+          "maximum": 500,
+          "minimum": 1,
+          "title": "Period",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "of",
+        "period"
+      ],
+      "title": "Extreme",
+      "type": "object"
+    },
+    "Lag": {
+      "additionalProperties": false,
+      "description": "The inner series ``bars`` bars ago. Only the past: there is no negative lag.",
+      "properties": {
+        "bars": {
+          "maximum": 500,
+          "minimum": 1,
+          "title": "Bars",
+          "type": "integer"
+        },
+        "kind": {
+          "const": "lag",
+          "title": "Kind",
+          "type": "string"
+        },
+        "of": {
+          "discriminator": {
+            "mapping": {
+              "add": "#/$defs/Arith",
+              "atr": "#/$defs/Atr",
+              "const": "#/$defs/Const",
+              "div": "#/$defs/Arith",
+              "ema": "#/$defs/MovingAverage",
+              "highest": "#/$defs/Extreme",
+              "lag": "#/$defs/Lag",
+              "lowest": "#/$defs/Extreme",
+              "mul": "#/$defs/Arith",
+              "price": "#/$defs/Price",
+              "rsi": "#/$defs/Rsi",
+              "sma": "#/$defs/MovingAverage",
+              "sub": "#/$defs/Arith"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Price"
+            },
+            {
+              "$ref": "#/$defs/Const"
+            },
+            {
+              "$ref": "#/$defs/Lag"
+            },
+            {
+              "$ref": "#/$defs/MovingAverage"
+            },
+            {
+              "$ref": "#/$defs/Rsi"
+            },
+            {
+              "$ref": "#/$defs/Atr"
+            },
+            {
+              "$ref": "#/$defs/Extreme"
+            },
+            {
+              "$ref": "#/$defs/Arith"
+            }
+          ],
+          "title": "Of"
+        }
+      },
+      "required": [
+        "kind",
+        "of",
+        "bars"
+      ],
+      "title": "Lag",
+      "type": "object"
+    },
+    "Market": {
+      "additionalProperties": false,
+      "properties": {
+        "instruments": {
+          "items": {
+            "pattern": "^[A-Z0-9]{2,10}-[A-Z]{2,6}$",
+            "type": "string"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "title": "Instruments",
+          "type": "array"
+        },
+        "market_type": {
+          "const": "spot",
+          "title": "Market Type",
+          "type": "string"
+        },
+        "timeframe": {
+          "enum": [
+            "5m",
+            "15m",
+            "1h",
+            "4h",
+            "1d"
+          ],
+          "title": "Timeframe",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instruments",
+        "market_type",
+        "timeframe"
+      ],
+      "title": "Market",
+      "type": "object"
+    },
+    "MovingAverage": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "sma",
+            "ema"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "of": {
+          "discriminator": {
+            "mapping": {
+              "add": "#/$defs/Arith",
+              "atr": "#/$defs/Atr",
+              "const": "#/$defs/Const",
+              "div": "#/$defs/Arith",
+              "ema": "#/$defs/MovingAverage",
+              "highest": "#/$defs/Extreme",
+              "lag": "#/$defs/Lag",
+              "lowest": "#/$defs/Extreme",
+              "mul": "#/$defs/Arith",
+              "price": "#/$defs/Price",
+              "rsi": "#/$defs/Rsi",
+              "sma": "#/$defs/MovingAverage",
+              "sub": "#/$defs/Arith"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Price"
+            },
+            {
+              "$ref": "#/$defs/Const"
+            },
+            {
+              "$ref": "#/$defs/Lag"
+            },
+            {
+              "$ref": "#/$defs/MovingAverage"
+            },
+            {
+              "$ref": "#/$defs/Rsi"
+            },
+            {
+              "$ref": "#/$defs/Atr"
+            },
+            {
+              "$ref": "#/$defs/Extreme"
+            },
+            {
+              "$ref": "#/$defs/Arith"
+            }
+          ],
+          "title": "Of"
+        },
+        "period": {
+          "maximum": 500,
+          "minimum": 1,
+          "title": "Period",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "of",
+        "period"
+      ],
+      "title": "MovingAverage",
+      "type": "object"
+    },
+    "Not": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "not",
+          "title": "Kind",
+          "type": "string"
+        },
+        "of": {
+          "discriminator": {
+            "mapping": {
+              "all": "#/$defs/Combine",
+              "any": "#/$defs/Combine",
+              "crosses_above": "#/$defs/Cross",
+              "crosses_below": "#/$defs/Cross",
+              "ge": "#/$defs/Compare",
+              "gt": "#/$defs/Compare",
+              "le": "#/$defs/Compare",
+              "lt": "#/$defs/Compare",
+              "not": "#/$defs/Not"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Compare"
+            },
+            {
+              "$ref": "#/$defs/Cross"
+            },
+            {
+              "$ref": "#/$defs/Combine"
+            },
+            {
+              "$ref": "#/$defs/Not"
+            }
+          ],
+          "title": "Of"
+        }
+      },
+      "required": [
+        "kind",
+        "of"
+      ],
+      "title": "Not",
+      "type": "object"
+    },
+    "OpenQuestion": {
+      "additionalProperties": false,
+      "description": "Something the source did not say precisely enough to formalise.",
+      "properties": {
+        "path": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "question": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "question"
+      ],
+      "title": "OpenQuestion",
+      "type": "object"
+    },
+    "PercentDistance": {
+      "additionalProperties": false,
+      "description": "A fixed distance from the entry price, in percent.",
+      "properties": {
+        "kind": {
+          "const": "percent",
+          "title": "Kind",
+          "type": "string"
+        },
+        "percent": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "gt": 0,
+          "le": 50,
+          "title": "Percent"
+        }
+      },
+      "required": [
+        "kind",
+        "percent"
+      ],
+      "title": "PercentDistance",
+      "type": "object"
+    },
+    "Price": {
+      "additionalProperties": false,
+      "description": "The bar's own value; bar t is the bar that just closed.",
+      "properties": {
+        "field": {
+          "enum": [
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume"
+          ],
+          "title": "Field",
+          "type": "string"
+        },
+        "kind": {
+          "const": "price",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "field"
+      ],
+      "title": "Price",
+      "type": "object"
+    },
+    "RiskMultiple": {
+      "additionalProperties": false,
+      "description": "Take profit at ``multiple`` times the stop distance (an R multiple).",
+      "properties": {
+        "kind": {
+          "const": "r_multiple",
+          "title": "Kind",
+          "type": "string"
+        },
+        "multiple": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "gt": 0,
+          "le": 50,
+          "title": "Multiple"
+        }
+      },
+      "required": [
+        "kind",
+        "multiple"
+      ],
+      "title": "RiskMultiple",
+      "type": "object"
+    },
+    "Rsi": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "rsi",
+          "title": "Kind",
+          "type": "string"
+        },
+        "of": {
+          "discriminator": {
+            "mapping": {
+              "add": "#/$defs/Arith",
+              "atr": "#/$defs/Atr",
+              "const": "#/$defs/Const",
+              "div": "#/$defs/Arith",
+              "ema": "#/$defs/MovingAverage",
+              "highest": "#/$defs/Extreme",
+              "lag": "#/$defs/Lag",
+              "lowest": "#/$defs/Extreme",
+              "mul": "#/$defs/Arith",
+              "price": "#/$defs/Price",
+              "rsi": "#/$defs/Rsi",
+              "sma": "#/$defs/MovingAverage",
+              "sub": "#/$defs/Arith"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Price"
+            },
+            {
+              "$ref": "#/$defs/Const"
+            },
+            {
+              "$ref": "#/$defs/Lag"
+            },
+            {
+              "$ref": "#/$defs/MovingAverage"
+            },
+            {
+              "$ref": "#/$defs/Rsi"
+            },
+            {
+              "$ref": "#/$defs/Atr"
+            },
+            {
+              "$ref": "#/$defs/Extreme"
+            },
+            {
+              "$ref": "#/$defs/Arith"
+            }
+          ],
+          "title": "Of"
+        },
+        "period": {
+          "maximum": 500,
+          "minimum": 2,
+          "title": "Period",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "of",
+        "period"
+      ],
+      "title": "Rsi",
+      "type": "object"
+    },
+    "Sizing": {
+      "additionalProperties": false,
+      "description": "Research assumption for backtests only. Live and paper sizing is computed by the\nrisk engine from account state and configured limits, never from a spec.",
+      "properties": {
+        "fraction": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "gt": 0,
+          "le": 1,
+          "title": "Fraction"
+        },
+        "method": {
+          "const": "fixed_fraction",
+          "title": "Method",
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "fraction"
+      ],
+      "title": "Sizing",
+      "type": "object"
+    },
+    "TradeFrequency": {
+      "additionalProperties": false,
+      "properties": {
+        "max_per_month": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "ge": 0,
+          "title": "Max Per Month"
+        },
+        "min_per_month": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "ge": 0,
+          "title": "Min Per Month"
+        }
+      },
+      "required": [
+        "min_per_month",
+        "max_per_month"
+      ],
+      "title": "TradeFrequency",
+      "type": "object"
+    }
+  },
+  "$id": "https://trading-platform.local/schemas/strategy-spec.v1.json",
+  "additionalProperties": false,
+  "properties": {
+    "entry": {
+      "discriminator": {
+        "mapping": {
+          "all": "#/$defs/Combine",
+          "any": "#/$defs/Combine",
+          "crosses_above": "#/$defs/Cross",
+          "crosses_below": "#/$defs/Cross",
+          "ge": "#/$defs/Compare",
+          "gt": "#/$defs/Compare",
+          "le": "#/$defs/Compare",
+          "lt": "#/$defs/Compare",
+          "not": "#/$defs/Not"
+        },
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Compare"
+        },
+        {
+          "$ref": "#/$defs/Cross"
+        },
+        {
+          "$ref": "#/$defs/Combine"
+        },
+        {
+          "$ref": "#/$defs/Not"
+        }
+      ],
+      "title": "Entry"
+    },
+    "exit": {
+      "$ref": "#/$defs/ExitPolicy"
+    },
+    "expected_trades_per_month": {
+      "$ref": "#/$defs/TradeFrequency"
+    },
+    "known_failure_modes": {
+      "items": {
+        "maxLength": 500,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 10,
+      "minItems": 1,
+      "title": "Known Failure Modes",
+      "type": "array"
+    },
+    "market": {
+      "$ref": "#/$defs/Market"
+    },
+    "name": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "open_questions": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/OpenQuestion"
+      },
+      "maxItems": 50,
+      "title": "Open Questions",
+      "type": "array"
+    },
+    "regime_assumptions": {
+      "items": {
+        "maxLength": 500,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 10,
+      "minItems": 1,
+      "title": "Regime Assumptions",
+      "type": "array"
+    },
+    "side": {
+      "const": "long",
+      "title": "Side",
+      "type": "string"
+    },
+    "sizing": {
+      "$ref": "#/$defs/Sizing"
+    },
+    "spec_version": {
+      "const": "1",
+      "title": "Spec Version",
+      "type": "string"
+    },
+    "summary": {
+      "default": "",
+      "maxLength": 2000,
+      "title": "Summary",
+      "type": "string"
+    }
+  },
+  "required": [
+    "spec_version",
+    "name",
+    "market",
+    "side",
+    "entry",
+    "exit",
+    "sizing",
+    "regime_assumptions",
+    "expected_trades_per_month",
+    "known_failure_modes"
+  ],
+  "title": "StrategySpec v1",
+  "type": "object"
+}

@@ -34,6 +34,9 @@ dev = [
     "mypy>=1.11",
     "pip-audit>=2.7",
     "import-linter>=2.1",
+    "hypothesis>=6.100",
+    "jsonschema>=4.23",
+    "types-jsonschema>=4.26.0.20261006",
 ]
 
 [build-system]
@@ -67,6 +70,7 @@ ignore_missing_imports = true
 [tool.importlinter]
 # Domain boundaries (ADR 0001), checked in CI with `lint-imports`.
 root_package = "app"
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "Layers: entry points > API > domains > shared services > core"
@@ -75,12 +79,30 @@ layers = [
     "app.main | app.cli",
     "app.api",
     "app.knowledge | app.market_data",
+    "app.strategies",
     "app.jobs | app.auth | app.db",
     "app.core",
 ]
 ignore_imports = [
     # Alembic's metadata registry imports every domain's ORM models so migrations see them.
     "app.db.registry -> app.market_data.models",
+]
+
+[[tool.importlinter.contracts]]
+# ADR 0006: strategy definitions and the reference evaluator are pure functions of their
+# inputs, so the same spec gives the same signals in research, backtest, paper and live.
+name = "Strategies are pure: no database, jobs, auth, network or model clients"
+type = "forbidden"
+source_modules = ["app.strategies"]
+forbidden_modules = [
+    "app.db",
+    "app.jobs",
+    "app.auth",
+    "app.core.config",
+    "sqlalchemy",
+    "httpx",
+    "anthropic",
+    "openai",
 ]
 
 [tool.pytest.ini_options]

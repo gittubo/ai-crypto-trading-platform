@@ -53,6 +53,7 @@ from app.market_data.providers.coinbase import CoinbaseExchangeClient
 from app.market_data.quality import gap_report, record_gap_report
 from app.market_data.snapshots import create_snapshot, get_snapshot, load_snapshot_candles
 from app.market_data.types import Interval, floor_to_interval
+from app.strategies.spec import json_schema_text
 
 log = get_logger("app.cli")
 
@@ -128,6 +129,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("jobs", help="show job counts by kind and status")
     sub.add_parser("contract-check", help="verify the live provider contract (read-only)")
+    sub.add_parser("strategy-schema", help="print the StrategySpec v1 JSON Schema")
     return parser
 
 
@@ -358,7 +360,12 @@ async def _instrument_id(conn: AsyncConnection, symbol: str) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    return asyncio.run(_run(build_parser().parse_args(argv)))
+    args = build_parser().parse_args(argv)
+    if args.command == "strategy-schema":
+        # Pure output: needs neither settings nor a database.
+        sys.stdout.write(json_schema_text())
+        return 0
+    return asyncio.run(_run(args))
 
 
 if __name__ == "__main__":
