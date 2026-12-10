@@ -24,6 +24,9 @@ from app.knowledge.blobs import BlobStore
 from app.knowledge.embeddings import Embedder, to_pgvector
 from app.knowledge.extract import EXTRACTOR_VERSION, Extraction, ExtractionError, extract
 from app.knowledge.sources import SourceKind
+from app.knowledge.transcribe import Transcriber, transcript_extraction
+
+MEDIA_KINDS: Final = frozenset({SourceKind.AUDIO, SourceKind.VIDEO})
 
 KIND_EXTRACT: Final = "knowledge.extract"
 KIND_EMBED: Final = "knowledge.embed"
@@ -35,13 +38,38 @@ MAX_STATUS_DETAIL: Final = 500
 log = get_logger(__name__)
 
 
+def _extract_key(source_id: int) -> str:
+    return f"{KIND_EXTRACT}:{source_id}:v{EXTRACTOR_VERSION}"
+
+
 async def enqueue_extraction(conn: AsyncConnection, source_id: int) -> bool:
     return await queue.enqueue(
-        conn,
-        kind=KIND_EXTRACT,
-        key=f"{KIND_EXTRACT}:{source_id}:v{EXTRACTOR_VERSION}",
-        payload={"source_id": source_id},
+        conn, kind=KIND_EXTRACT, key=_extract_key(source_id), payload={"source_id": source_id}
     )
+
+
+async def retry_failed_extractions(conn: AsyncConnection) -> int:
+    """Queue extraction again for every failed source, e.g. once transcription is configured."""
+    ids = (
+        (
+            await conn.execute(
+                text(
+                    "UPDATE knowledge_sources SET status = 'uploaded', status_detail = NULL, "
+                    "updated_at = now() "
+                    "WHERE status = 'failed' RETURNING id"
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    count = 0
+    for source_id in ids:
+        if await queue.requeue(conn, _extract_key(source_id)) or await enqueue_extraction(
+            conn, source_id
+        ):
+            count += 1
+    return count
 
 
 async def enqueue_embedding(conn: AsyncConnection, extraction_id: int, model_id: str) -> bool:
@@ -69,9 +97,15 @@ async def enqueue_missing_embeddings(conn: AsyncConnection, model_id: str) -> in
 
 
 class KnowledgePipeline:
-    def __init__(self, store: BlobStore, embedder: Embedder | None = None) -> None:
+    def __init__(
+        self,
+        store: BlobStore,
+        embedder: Embedder | None = None,
+        transcriber: Transcriber | None = None,
+    ) -> None:
         self.store = store
         self.embedder = embedder
+        self.transcriber = transcriber
 
     def handlers(self) -> dict[str, Handler]:
         handlers: dict[str, Handler] = {KIND_EXTRACT: self.handle_extract}
@@ -100,8 +134,7 @@ class KnowledgePipeline:
             await _set_status(conn, source_id, "extracting", None)
 
         try:
-            data = await asyncio.to_thread(self.store.read, source.blob_sha256)
-            result = await asyncio.to_thread(extract, SourceKind(source.source_kind), data)
+            result = await self._extract(SourceKind(source.source_kind), source.blob_sha256)
         except (ExtractionError, FileNotFoundError, ValueError) as exc:
             reason = "stored file is missing" if isinstance(exc, FileNotFoundError) else str(exc)
             async with engine.begin() as conn:
@@ -122,6 +155,21 @@ class KnowledgePipeline:
             pages=result.page_count,
             chunks=len(result.chunks),
         )
+
+    async def _extract(self, kind: SourceKind, sha256: str) -> Extraction:
+        if kind not in MEDIA_KINDS:
+            data = await asyncio.to_thread(self.store.read, sha256)
+            return await asyncio.to_thread(extract, kind, data)
+        if self.transcriber is None:
+            raise ExtractionError(
+                "transcription is not configured: set TRANSCRIPTION_PROVIDER, then run "
+                "knowledge-extract --retry-failed"
+            )
+        path = self.store.path(sha256)
+        if not path.is_file():
+            raise FileNotFoundError(sha256)
+        transcript = await asyncio.to_thread(self.transcriber.transcribe, path)
+        return transcript_extraction(transcript)
 
     async def handle_embed(self, engine: AsyncEngine, payload: Mapping[str, Any]) -> None:
         """Embed the extraction's chunks that lack a vector for this model, in batches.
@@ -214,9 +262,9 @@ async def _insert_chunks(
         text(
             """
             INSERT INTO knowledge_chunks (extraction_id, source_id, ordinal, text, char_start,
-                char_end, page_start, page_end, line_start, line_end)
+                char_end, page_start, page_end, line_start, line_end, time_start_ms, time_end_ms)
             VALUES (:extraction_id, :source_id, :ordinal, :text, :char_start, :char_end,
-                :page_start, :page_end, :line_start, :line_end)
+                :page_start, :page_end, :line_start, :line_end, :time_start_ms, :time_end_ms)
             """
         ),
         [
@@ -228,7 +276,7 @@ async def _insert_chunks(
 
 _CHUNK_COLUMNS: Final = (
     "c.id, c.source_id, c.ordinal, c.text, c.char_start, c.char_end, c.page_start, "
-    "c.page_end, c.line_start, c.line_end, e.extractor"
+    "c.page_end, c.line_start, c.line_end, c.time_start_ms, c.time_end_ms, e.extractor"
 )
 # Only the newest extraction of each source is current; older ones stay for old citations.
 _CURRENT: Final = (

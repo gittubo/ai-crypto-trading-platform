@@ -59,6 +59,8 @@ class ChunkOut(BaseModel):
     page_end: int | None
     line_start: int
     line_end: int
+    time_start_ms: int | None  # recordings: where the chunk's speech starts and ends
+    time_end_ms: int | None
     extractor: str
 
 
@@ -112,6 +114,8 @@ class ClaimOut(BaseModel):
     page_start: int | None
     line_start: int
     line_end: int
+    time_start_ms: int | None
+    time_end_ms: int | None
 
 
 class ReviewIn(BaseModel):

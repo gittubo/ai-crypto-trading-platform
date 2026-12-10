@@ -20,6 +20,9 @@ dependencies = [
     "pypdf>=6",
     "fastembed>=0.9",
     "anthropic>=1",
+    "faster-whisper>=1.1",
+    # faster-whisper 1.2 calls av.open(metadata_errors=...), which PyAV 19 removed.
+    "av>=15,<19",
 ]
 
 [dependency-groups]
@@ -54,6 +57,11 @@ python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 files = ["app", "tests"]
+
+[[tool.mypy.overrides]]
+# faster-whisper ships no type information; it is used only inside app/knowledge/transcribe.py.
+module = ["faster_whisper", "faster_whisper.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -72,6 +72,22 @@ async def enqueue(
     return result.scalar_one_or_none() is not None
 
 
+async def requeue(conn: AsyncConnection, key: str) -> bool:
+    """Run a finished job (succeeded or dead) again from scratch. False if none is finished."""
+    result = await conn.execute(
+        text(
+            """
+            UPDATE jobs
+            SET status = 'queued', attempts = 0, run_after = now(), last_error = NULL,
+                finished_at = NULL, updated_at = now()
+            WHERE idempotency_key = :key AND status IN ('succeeded', 'dead')
+            """
+        ),
+        {"key": key},
+    )
+    return result.rowcount == 1
+
+
 async def claim(
     conn: AsyncConnection, *, worker_id: str, lease: timedelta, kinds: frozenset[str]
 ) -> Job | None:
@@ -116,6 +132,18 @@ async def claim(
         if job.attempts <= job.max_attempts:
             return job
         await _finish(conn, job, JobStatus.DEAD, "lease expired after final attempt")
+
+
+async def renew(conn: AsyncConnection, job: Job) -> bool:
+    """Extend the lease of a job the caller still holds. False if it was lost."""
+    result = await conn.execute(
+        text(
+            "UPDATE jobs SET locked_at = now(), updated_at = now() "
+            "WHERE id = :id AND status = 'running' AND locked_by = :worker"
+        ),
+        {"id": job.id, "worker": job.locked_by},
+    )
+    return result.rowcount == 1
 
 
 async def complete(conn: AsyncConnection, job: Job) -> bool:

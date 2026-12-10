@@ -95,7 +95,13 @@ export default function SourcesPage() {
           Title <input name="title" required maxLength={300} />
         </label>
         <label>
-          File (PDF, .txt or .md) <input name="file" type="file" accept=".pdf,.txt,.md" required />
+          File (PDF, text, audio or video){" "}
+          <input
+            name="file"
+            type="file"
+            accept=".pdf,.txt,.md,.wav,.mp3,.m4a,.flac,.ogg,.mp4,.mov,.webm,.mkv,audio/*,video/*"
+            required
+          />
         </label>
         <label>
           Why I may store this{" "}

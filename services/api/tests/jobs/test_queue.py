@@ -155,3 +155,22 @@ async def test_worker_records_success_failure_and_deferral(engine: AsyncEngine) 
             )
         ).scalar_one()
     assert delay == timedelta(minutes=7)
+
+
+async def test_heartbeat_keeps_a_long_job_from_being_reclaimed(engine: AsyncEngine) -> None:
+    short = timedelta(milliseconds=300)
+    stolen: list[Job | None] = []
+
+    async def slow(_: AsyncEngine, payload: Mapping[str, Any]) -> None:
+        # Run for several lease lengths; meanwhile another worker tries to take the job.
+        for _attempt in range(4):
+            await asyncio.sleep(0.3)
+            async with engine.begin() as conn:
+                stolen.append(await queue.claim(conn, worker_id="w2", lease=short, kinds=KINDS))
+
+    await _enqueue(engine, "long")
+    worker = Worker(engine, {"t": slow}, worker_id="w1", lease=short)
+    assert await worker.run_once()
+    assert stolen == [None, None, None, None]
+    row = await _row(engine, "long")
+    assert (row["status"], row["attempts"]) == ("succeeded", 1)

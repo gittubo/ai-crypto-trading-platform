@@ -39,6 +39,8 @@ class BlobStore(Protocol):
 
     def delete(self, sha256: str) -> bool: ...
 
+    def path(self, sha256: str) -> Path: ...
+
 
 class LocalBlobStore:
     def __init__(self, root: Path) -> None:

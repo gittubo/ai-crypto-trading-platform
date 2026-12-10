@@ -54,6 +54,8 @@ export type Claim = {
   page_start: number | null;
   line_start: number;
   line_end: number;
+  time_start_ms: number | null; // recordings only
+  time_end_ms: number | null;
 };
 
 export const RIGHTS_BASES = [

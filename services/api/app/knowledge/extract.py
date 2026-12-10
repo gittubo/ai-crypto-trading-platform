@@ -50,6 +50,9 @@ class Chunk:
     page_end: int | None
     line_start: int
     line_end: int
+    # Recordings only: the span of speech the chunk contains, in milliseconds.
+    time_start_ms: int | None = None
+    time_end_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -35,7 +35,9 @@ from app.knowledge.pipeline import (
     KnowledgePipeline,
     enqueue_extraction,
     enqueue_missing_embeddings,
+    retry_failed_extractions,
 )
+from app.knowledge.transcribe import build_transcriber
 from app.market_data import repository as repo
 from app.market_data.contract import run_contract_check
 from app.market_data.ingest import (
@@ -70,8 +72,13 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument("--no-schedule", action="store_true", help="only run queued jobs")
 
     sub.add_parser("sync-instruments", help="enqueue a trading-rules sync")
-    sub.add_parser(
+    extract_cmd = sub.add_parser(
         "knowledge-extract", help="enqueue text extraction for sources not yet extracted"
+    )
+    extract_cmd.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="also queue failed sources again (e.g. after enabling transcription)",
     )
     sub.add_parser(
         "knowledge-embed", help="enqueue embedding for chunks without a current-model vector"
@@ -180,7 +187,8 @@ async def _run(args: argparse.Namespace) -> int:
                     )
                 ).scalars()
                 enqueued = [i for i in ids if await enqueue_extraction(conn, i)]
-            print(json.dumps({"enqueued": len(enqueued)}))
+                retried = await retry_failed_extractions(conn) if args.retry_failed else 0
+            print(json.dumps({"enqueued": len(enqueued), "retried": retried}))
             return 0
 
         if args.command == "knowledge-embed":
@@ -280,7 +288,14 @@ async def _run(args: argparse.Namespace) -> int:
             async with CoinbaseExchangeClient() as client:
                 ingestor = Ingestor(client)
                 knowledge = KnowledgePipeline(
-                    LocalBlobStore(settings.blob_storage_dir), _embedder(settings)
+                    LocalBlobStore(settings.blob_storage_dir),
+                    _embedder(settings),
+                    build_transcriber(
+                        settings.transcription_provider.value,
+                        settings.whisper_model,
+                        settings.model_cache_dir,
+                        cpu_threads=settings.transcription_cpu_threads,
+                    ),
                 )
                 handlers = {**ingestor.handlers(), **knowledge.handlers()}
                 llm = llm_from_settings(settings)

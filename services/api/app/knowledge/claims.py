@@ -172,7 +172,7 @@ _CLAIM_COLUMNS: Final = (
     "k.id, k.run_id, k.source_id, k.chunk_id, k.origin, k.kind, k.statement, k.quote, "
     "k.instruments, k.timeframes, k.served_model, k.review_status, k.created_at, "
     "k.corrected_statement, k.corrected_kind, k.reviewed_at, "
-    "c.page_start, c.line_start, c.line_end, r.prompt_version"
+    "c.page_start, c.line_start, c.line_end, c.time_start_ms, c.time_end_ms, r.prompt_version"
 )
 
 

@@ -2,7 +2,9 @@
 
 Each step runs in its own transaction: the claim commits before the handler runs, so a
 long handler never holds row locks, and a crash leaves the job ``running`` until its lease
-expires and another worker reclaims it.
+expires and another worker reclaims it. While a handler runs, a heartbeat renews the lease
+every third of its length, so a long job (a transcription) is never reclaimed and run
+twice while its worker is alive.
 """
 
 from __future__ import annotations
@@ -63,6 +65,7 @@ class Worker:
             job_id=job.id, kind=job.kind, key=job.idempotency_key, attempt=job.attempts
         )
         bound.info("job_started")
+        heartbeat = asyncio.create_task(self._heartbeat(job))
         try:
             await self.handlers[job.kind](self.engine, job.payload)
         except RetryLaterError as exc:
@@ -75,7 +78,23 @@ class Worker:
             async with self.engine.begin() as conn:
                 owned = await queue.complete(conn, job)
             bound.info("job_succeeded") if owned else bound.warning("job_lease_lost")
+        finally:
+            heartbeat.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await heartbeat
         return True
+
+    async def _heartbeat(self, job: Job) -> None:
+        interval = self.lease.total_seconds() / 3
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                async with self.engine.begin() as conn:
+                    if not await queue.renew(conn, job):
+                        log.warning("job_lease_lost", job_id=job.id)
+                        return
+            except Exception as exc:  # database blip: the next beat tries again
+                log.warning("job_heartbeat_failed", job_id=job.id, error=type(exc).__name__)
 
     async def run_forever(
         self,

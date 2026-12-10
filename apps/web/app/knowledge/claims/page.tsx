@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { type FormEvent, Suspense, useCallback, useEffect, useState } from "react";
 
 import { ApiError, api, getSession } from "@/lib/client";
+import { describeLocation } from "@/lib/format";
 import { CLAIM_KINDS, type Claim } from "@/lib/types";
 
 const FILTERS = ["unreviewed", "accepted", "corrected", "rejected", "all"] as const;
@@ -128,12 +129,7 @@ function ClaimCard({
     setEditing(false);
   }
 
-  const where = [
-    claim.page_start !== null ? `page ${claim.page_start}` : null,
-    `lines ${claim.line_start}–${claim.line_end}`,
-  ]
-    .filter(Boolean)
-    .join(", ");
+  const where = describeLocation(claim);
 
   return (
     <article style={{ border: "1px solid #ccc", padding: "0.75rem", marginBottom: "0.75rem" }}>

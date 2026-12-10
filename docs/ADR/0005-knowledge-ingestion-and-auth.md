@@ -271,3 +271,57 @@ Known limitations:
 - The API sees the web app, not the browser, as the client address, so client IPs in
   audit records are the proxy's. Account lockout is per account, so it is unaffected.
 - There is no Content-Security-Policy yet.
+
+## 7. Audio and video transcription (implemented)
+
+**Decision.** Recorded lessons are transcribed locally with faster-whisper (Whisper on
+CTranslate2, CPU, int8 weights). Recordings never leave the machine. So, like
+embeddings and unlike claim extraction, transcription needs no `allow_ai_processing`
+consent. The model is chosen by configuration (`WHISPER_MODEL`, default `base`) and
+downloaded once into `MODEL_CACHE_DIR` on the first recording, never at start-up.
+`TRANSCRIPTION_PROVIDER` defaults to `none` in the application and to `faster_whisper`
+in Docker Compose, which mirrors how embeddings are set up. A hosted speech-to-text API
+was rejected for now: it would send course audio to a third party and add a key, for
+accuracy that the local `small` and `medium` models already approach.
+
+**Formats.** Uploads are recognised by container signature, never by extension alone:
+WAV, FLAC, Ogg, MP3 (ID3 tag, or a bare MPEG frame sync only with a `.mp3` name), MP4
+and M4A, QuickTime, WebM and Matroska. They become sources of kind `audio` or `video`
+and are decoded by PyAV's bundled FFmpeg libraries, so the image needs no system
+FFmpeg. A file with no audio track, or one PyAV cannot read, fails with that reason.
+Recordings over 3 hours are refused, because decoded audio is held in memory (about
+230 MB per hour).
+
+**Citations.** A transcript becomes an ordinary extraction (extractor
+`faster-whisper-<version>:<model>/1`). Each recognised segment is one line, chunked like
+any text, so line anchors, search, embeddings and claim quotes work unchanged. Each
+chunk also stores the start and end of its speech in milliseconds (`time_start_ms`,
+`time_end_ms`, migration 0011; null for documents; a check enforces
+`0 ≤ start ≤ end`). Claims and search results carry those fields, and the web UI shows
+them as `m:ss–m:ss`. To reduce whisper's known habit of inventing or repeating lines
+over silence and music, voice-activity filtering is on and earlier text is not fed
+back in. Blank segments are dropped, and a recording with no speech fails as
+"no speech detected" rather than producing empty chunks.
+
+**Long jobs.** Transcribing an hour of audio on a CPU takes minutes. The worker
+therefore renews its job lease in the background, at a third of the lease, while a
+handler runs. Before this, another worker could reclaim a long job and run it twice.
+If the lease cannot be renewed because the job was taken over, that is logged.
+
+**Enabling later.** A recording uploaded while transcription is off fails with a hint.
+After enabling it, `knowledge-extract --retry-failed` sets every failed source back to
+uploaded and re-runs the source's existing extraction job (same idempotency key)
+rather than adding a second one.
+
+Known limitations:
+
+- Only the tiny model was exercised for real in development, on a pure tone, which it
+  correctly reported as having no speech. No real speech recording has been
+  transcribed in this environment (no speech sample or TTS was available), so accuracy
+  on course audio is unmeasured. Pipeline behaviour is tested with a fake transcriber.
+- faster-whisper 1.2 calls a PyAV option that PyAV 19 removed, so PyAV is held below 19
+  until faster-whisper is updated.
+- Uploads go through the web proxy with a 120-second timeout and the 50 MiB default
+  `MAX_UPLOAD_BYTES`. Large videos need a higher limit and a fast link, or the
+  audio extracted first (an audio-only file is far smaller).
+- There is no speaker separation, and no word-level timing finer than a segment.

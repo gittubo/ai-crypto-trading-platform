@@ -35,6 +35,9 @@ services:
       BLOB_STORAGE_DIR: /data/blobs
       EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-fastembed}
       MODEL_CACHE_DIR: /data/models
+      # Local speech-to-text for audio/video uploads; the model downloads on first use.
+      TRANSCRIPTION_PROVIDER: ${TRANSCRIPTION_PROVIDER:-faster_whisper}
+      WHISPER_MODEL: ${WHISPER_MODEL:-base}
       # AI claim extraction is off unless LLM_PROVIDER=anthropic and a key are set in .env.
       LLM_PROVIDER: ${LLM_PROVIDER:-none}
       ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}

@@ -23,6 +23,30 @@ class SourceKind(StrEnum):
     PDF = "pdf"
     TEXT = "text"
     MARKDOWN = "markdown"
+    AUDIO = "audio"
+    VIDEO = "video"
+
+
+def sniff_media(head: bytes, suffix: str) -> tuple[SourceKind, str] | None:
+    """Audio or video by container signature; the extension alone is never trusted."""
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return SourceKind.AUDIO, "audio/wav"
+    if head[:4] == b"fLaC":
+        return SourceKind.AUDIO, "audio/flac"
+    if head[:4] == b"OggS":
+        return SourceKind.AUDIO, "audio/ogg"
+    if head[:3] == b"ID3" or (
+        # A bare MPEG audio frame header is a weak signature: require the extension too.
+        suffix == ".mp3" and len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0
+    ):
+        return SourceKind.AUDIO, "audio/mpeg"
+    if head[4:8] == b"ftyp":
+        if head[8:12] == b"M4A ":
+            return SourceKind.AUDIO, "audio/mp4"
+        return SourceKind.VIDEO, "video/quicktime" if head[8:12] == b"qt  " else "video/mp4"
+    if head[:4] == b"\x1a\x45\xdf\xa3":
+        return SourceKind.VIDEO, "video/webm" if suffix == ".webm" else "video/x-matroska"
+    return None
 
 
 class RightsBasis(StrEnum):
@@ -71,14 +95,17 @@ class ContentInspector:
         if self.head.startswith(b"%PDF-"):
             return SourceKind.PDF, "application/pdf"
         suffix = PurePosixPath(filename or "").suffix.lower()
+        media = sniff_media(self.head, suffix)
+        if media is not None:
+            return media
         if suffix in TEXT_EXTENSIONS:
             if not self.utf8_ok or self.has_nul:
                 raise UnsupportedSourceError("text files must be UTF-8 without NUL bytes")
             kind = SourceKind(TEXT_EXTENSIONS[suffix])
             return kind, "text/markdown" if kind is SourceKind.MARKDOWN else "text/plain"
         raise UnsupportedSourceError(
-            "unsupported file type: upload a PDF, or UTF-8 text as .txt or .md "
-            "(audio/video arrive in a later slice)"
+            "unsupported file type: upload a PDF, UTF-8 text as .txt or .md, or audio/video "
+            "(WAV, MP3, FLAC, Ogg, M4A, MP4, MOV, WebM, MKV)"
         )
 
 

@@ -34,6 +34,11 @@ class EmbeddingProvider(StrEnum):
     FASTEMBED = "fastembed"  # local ONNX model; text never leaves the machine
 
 
+class TranscriptionProvider(StrEnum):
+    NONE = "none"
+    FASTER_WHISPER = "faster_whisper"  # local CTranslate2 model; audio never leaves the machine
+
+
 class AppEnv(StrEnum):
     LOCAL = "local"
     TEST = "test"
@@ -87,6 +92,10 @@ class Settings(BaseSettings):
     embedding_provider: EmbeddingProvider = EmbeddingProvider.NONE
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     model_cache_dir: Path = Path("data/models")
+    # Audio/video transcription (ADR 0005 §7). "none" leaves media sources failed with a hint.
+    transcription_provider: TranscriptionProvider = TranscriptionProvider.NONE
+    whisper_model: str = "base"
+    transcription_cpu_threads: Annotated[int, Field(ge=0, le=64)] = 0
     # AI claim extraction (ADR 0003 D5, ADR 0005 §5). Disabled unless configured. The model
     # identifier is configuration, never a code constant; the key never leaves this object.
     llm_provider: LLMProvider = LLMProvider.NONE
