@@ -237,8 +237,10 @@ Slices ([ADR 0010](ADR/0010-paper-execution.md)):
     kind stops every new order through the kill switch's gate until the owner, after
     re-authenticating, acknowledges it with a note. Repeats of an open problem count
     occurrences. Acknowledged alerts never change, and none are deleted.
-  - **D2** Reconciliation: sync working orders, compare holdings with the venue, find
-    unknown venue orders and unprotected positions, and raise each finding as an alert.
+  - **D2 ✅** Reconciliation. Working orders are synced by client order id. Venue orders we
+    never placed, holdings that still differ after a re-sync, and positions without a
+    working stop each become an alert, as does a pass that fails. Nothing is traded on a
+    finding.
   - **D3** Telegram delivery of alerts, off until the owner provides a bot token.
 - **E** Execution worker process **(A3)** and PnL attribution.
 - **F** Web views labelled "Simulated (paper)".

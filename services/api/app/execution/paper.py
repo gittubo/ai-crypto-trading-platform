@@ -247,6 +247,25 @@ class PaperVenue:
                 for r in rows
             ]
 
+    async def open_orders(self) -> list[VenueOrder]:
+        async with self.engine.connect() as conn:
+            rows = await conn.execute(
+                text("SELECT * FROM paper_venue_orders WHERE status = 'open' ORDER BY id")
+            )
+            return [_venue(r) for r in rows]
+
+    async def holdings(self) -> dict[str, Decimal]:
+        async with self.engine.connect() as conn:
+            rows = await conn.execute(
+                text(
+                    "SELECT o.instrument, sum(CASE WHEN o.side = 'buy' THEN f.quantity "
+                    "ELSE -f.quantity END) AS held FROM paper_venue_fills f "
+                    "JOIN paper_venue_orders o ON o.client_order_id = f.client_order_id "
+                    "GROUP BY o.instrument ORDER BY o.instrument"
+                )
+            )
+            return {r.instrument: r.held for r in rows}
+
     async def match(self) -> int:
         """Apply every closed bar to every open order. Returns the number of fills made."""
         now = self.now()

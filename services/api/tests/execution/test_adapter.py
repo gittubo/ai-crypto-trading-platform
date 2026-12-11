@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 import pytest
 
@@ -27,6 +28,12 @@ class FakeAdapter:
         raise NotImplementedError
 
     async def fills(self, client_order_id: str) -> list[VenueFill]:
+        raise NotImplementedError
+
+    async def open_orders(self) -> list[VenueOrder]:
+        raise NotImplementedError
+
+    async def holdings(self) -> dict[str, Decimal]:
         raise NotImplementedError
 
 

@@ -7,6 +7,7 @@ one anyway, before every order.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Protocol
 
 from app.core.safety import LiveTradingDisabledError, TradingMode, require_live_trading_permitted
@@ -45,6 +46,15 @@ class ExecutionAdapter(Protocol):
 
     async def fills(self, client_order_id: str) -> list[VenueFill]:
         """Every fill of the order, each with a unique, stable venue fill id."""
+        ...
+
+    async def open_orders(self) -> list[VenueOrder]:
+        """Every order the venue is still working, ours or not (reconciliation, slice D)."""
+        ...
+
+    async def holdings(self) -> dict[str, Decimal]:
+        """The base-asset quantity the venue holds for us, per instrument traded: what its
+        fills bought less what they sold. Instruments at zero may be left out."""
         ...
 
 

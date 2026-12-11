@@ -1,6 +1,6 @@
 # ADR 0010: Milestone 7: paper execution and reconciliation
 
-- Status: Accepted (slices A-C and D1 implemented)
+- Status: Accepted (slices A-C, D1 and D2 implemented)
 - Date: 2026-12-11
 - Context: M6 approves or rejects each paper trade intent and sizes the approvals. M7
   turns approvals into simulated orders and fills, keeps the paper account from those
@@ -345,6 +345,39 @@ Alerts are durable records first (A12, D11). Migration 0026 adds an `alerts` tab
 
 Telegram delivery (D3) sends what this table holds. A lost notification never loses an
 alert.
+
+## 11. Reconciliation (slice D2)
+
+The venue is authoritative (CLAUDE.md §8). `Reconciler.run()` in `app/execution/reconcile.py`
+compares local state with the venue's in one pass and raises each finding as an alert.
+
+The adapter protocol gains two reads, which the paper venue implements from its own book:
+- `open_orders()`: every order the venue is still working, ours or not;
+- `holdings()`: the base quantity its fills hold per instrument.
+
+A pass runs these steps:
+
+1. **Sync every working order** by its client order id through `Executor.sync`, which looks
+   the order up before sending anything again. Orders recorded but never sent are left to
+   the executor. A report that does not add up (`ReconciliationMismatchError`) is adopted
+   nowhere and becomes an `order_mismatch`. A concurrent update is skipped until the next
+   pass. A re-send that the trading gate stops waits for trading to resume.
+2. **Unknown venue orders.** An order the venue works that we never recorded is an
+   `unknown_venue_order`. The executor records every order before sending it, so this
+   cannot be a race. Finished venue orders are not listed: if one traded, step 3 finds it.
+3. **Holdings.** For each instrument, our fills (bought less sold) are compared with the
+   venue's holdings, across the union of both sides' instruments. A difference is re-synced
+   once and compared again, because the venue may have filled something between the two
+   reads. Only a difference that remains becomes a `holdings_mismatch`.
+4. **Unprotected positions.** An instrument held for longer than a 10-minute grace after
+   its last buy fill, with no working stop, is an `unprotected_position` (a warning).
+5. **A pass that cannot finish** raises `reconciliation_failed`, and the error still
+   propagates. The alert records only the exception's type, because an exchange's message
+   may carry account details.
+
+Repeated findings count occurrences on the open alert. Reconciliation never cancels,
+sends or sells anything for a finding: it reports, and the owner decides (CLAUDE.md §9).
+Slice E's worker runs it on a schedule.
 
 ## Consequences
 

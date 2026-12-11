@@ -115,6 +115,12 @@ class Flaky:
     async def fills(self, client_order_id: str) -> list[VenueFill]:
         return await self.inner.fills(client_order_id)
 
+    async def open_orders(self) -> list[VenueOrder]:
+        return await self.inner.open_orders()
+
+    async def holdings(self) -> dict[str, Decimal]:
+        return await self.inner.holdings()
+
 
 @dataclass
 class LiveFake(Flaky):
