@@ -109,6 +109,13 @@ def not_at_venue(order: LocalOrder) -> LocalOrder:
     return replace(order, state=S.PENDING_SUBMIT)
 
 
+def refused(order: LocalOrder, reason: str) -> LocalOrder:
+    """The venue answered a send with an outright refusal: no order exists there."""
+    if order.state is not S.PENDING_SUBMIT or order.submit_attempts == 0:
+        raise IllegalTransitionError("only a sent, pending order can be refused")
+    return replace(order, state=S.REJECTED, reason=reason)
+
+
 def cancel_unsent(order: LocalOrder, reason: str) -> LocalOrder:
     """Withdraw an order that was recorded but never sent (e.g. the kill switch engaged in
     between). Once sent, only the venue can say what became of it."""

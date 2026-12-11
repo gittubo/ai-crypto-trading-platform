@@ -24,6 +24,7 @@ from app.execution.orders import (
     new_fills,
     not_at_venue,
     outcome_unknown,
+    refused,
     state_of,
 )
 from app.execution.types import OrderRequest, OrderState, VenueFill, VenueOrder, VenueStatus
@@ -131,6 +132,25 @@ def test_only_an_order_never_sent_can_be_withdrawn_locally() -> None:
         cancel_unsent(order(), "kill_switch")  # sent: only the venue knows
     with pytest.raises(IllegalTransitionError):
         cancel_unsent(order(state=S.UNKNOWN), "kill_switch")
+
+
+def test_a_refused_send_rejects_the_order() -> None:
+    rejected = refused(order(), "unknown instrument")
+    assert (rejected.state, rejected.reason) == (S.REJECTED, "unknown instrument")
+    assert rejected.submit_attempts == 1 and rejected.state.terminal
+
+
+@pytest.mark.parametrize(
+    "current",
+    [
+        order(submit_attempts=0),  # never sent: nothing to refuse
+        order(state=S.UNKNOWN),  # the outcome is in doubt: look it up instead
+        order(state=S.OPEN),  # accepted: the venue cannot refuse it afterwards
+    ],
+)
+def test_only_a_sent_pending_order_can_be_refused(current: LocalOrder) -> None:
+    with pytest.raises(IllegalTransitionError):
+        refused(current, "x")
 
 
 # -- venue snapshots --------------------------------------------------------------------

@@ -217,8 +217,11 @@ Slices ([ADR 0010](ADR/0010-paper-execution.md)):
   - the conservative paper fill model **(A9)**: it crosses the spread plus slippage,
     never fills a limit at the touch, fills a gapped stop at the open, caps each bar at
     10% of its volume (hence partial fills), and applies cost floors.
-- **B** Order tables (append-only), the paper venue's book, the paper adapter, and the executor (acts
-  only on unexpired approvals; kill switch before record and before send).
+- **B ✅** Order tables (append-only, guarded in the database), the paper venue's book, and the
+  paper adapter. It matches on closed M5 bars from the first boundary after an order arrives.
+  The executor acts only on unexpired, hash-verified approvals. It checks the kill switch
+  before recording and again before sending (an order caught in between is withdrawn), writes
+  ahead, and after a timeout looks the order up before sending it again.
 - **C** Portfolio accounting from fills, marks, stops and take profits; fees and PnL per strategy version.
 - **D** Reconciliation and alerts **(A12, D11)**: mismatches record an alert and stop new orders.
 - **E** Execution worker process **(A3)** and PnL attribution.

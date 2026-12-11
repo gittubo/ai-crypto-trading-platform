@@ -678,7 +678,7 @@ def test_the_database_accepts_a_well_formed_verdict(ready: REnv) -> None:
     [
         "UPDATE risk_checks SET outcome = 'approved'",
         "DELETE FROM risk_checks",
-        "TRUNCATE risk_checks",
+        "TRUNCATE risk_checks CASCADE",  # orders reference it (0023)
     ],
 )
 def test_verdicts_are_append_only(ready: REnv, statement: str) -> None:

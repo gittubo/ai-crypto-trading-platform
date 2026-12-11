@@ -1,0 +1,355 @@
+"""The paper venue: a simulated exchange over stored public candles (ADR 0010 §5-6).
+
+It implements ``ExecutionAdapter`` and keeps its own book (``paper_venue_orders``,
+``paper_venue_fills``), which local order state is reconciled against exactly as it would
+be against a real exchange. It sends nothing anywhere and holds no keys.
+
+* ``place`` is idempotent on the client order id. An order cannot trade on a bar that
+  opened before it reached the venue: its ``not_before`` moves up to the next bar boundary.
+* ``match`` applies every closed bar since the last one applied to each open order, through
+  the conservative fill model. A market order gets one bar; what it does not fill expires.
+* Costs are the floor, or the costs the executor recorded with the order when higher, so
+  paper is never more optimistic than the research that proposed the trade.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any, Final
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from app.execution.adapter import OrderRefusedError
+from app.execution.fill_model import (
+    COST_FLOOR,
+    MAX_PARTICIPATION,
+    NoFill,
+    PaperCosts,
+    SimFill,
+    simulate,
+)
+from app.execution.types import OrderRequest, VenueFill, VenueOrder
+from app.market_data import repository as repo
+from app.market_data.ingest import PROVIDER
+from app.market_data.types import Candle, Interval, floor_to_interval
+
+VENUE: Final = "paper"
+MATCH_INTERVAL: Final = Interval.M5
+Now = Callable[[], datetime]
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def costs_json(costs: PaperCosts) -> dict[str, str]:
+    return {
+        "fee_bps": str(costs.fee_bps),
+        "half_spread_bps": str(costs.half_spread_bps),
+        "slippage_bps": str(costs.slippage_bps),
+    }
+
+
+def costs_from(data: Mapping[str, Any]) -> PaperCosts:
+    return PaperCosts(
+        fee_bps=Decimal(str(data["fee_bps"])),
+        half_spread_bps=Decimal(str(data["half_spread_bps"])),
+        slippage_bps=Decimal(str(data["slippage_bps"])),
+    )
+
+
+def ceil_to_interval(value: datetime, interval: Interval) -> datetime:
+    floor = floor_to_interval(value, interval)
+    return floor if floor == value else floor + interval.delta
+
+
+def _request(row: Any) -> OrderRequest:
+    return OrderRequest(
+        client_order_id=row.client_order_id,
+        instrument=row.instrument,
+        side=row.side,
+        order_type=row.order_type,
+        quantity=row.quantity,
+        limit_price=row.limit_price,
+        stop_price=row.stop_price,
+        not_before=row.not_before,
+        expires_at=row.expires_at,
+    )
+
+
+def _venue(row: Any) -> VenueOrder:
+    return VenueOrder(
+        client_order_id=row.client_order_id,
+        venue_order_id=row.venue_order_id,
+        status=row.status,
+        quantity=row.quantity,
+        filled_quantity=row.filled_quantity,
+        reason=row.reason,
+        updated_at=row.updated_at,
+    )
+
+
+def _same_order(row: Any, request: OrderRequest) -> bool:
+    """Everything asked but ``not_before``, which the venue may have moved later."""
+    return (
+        row.instrument,
+        row.side,
+        row.order_type,
+        row.quantity,
+        row.limit_price,
+        row.stop_price,
+        row.expires_at,
+    ) == (
+        request.instrument,
+        request.side,
+        request.order_type,
+        request.quantity,
+        request.limit_price,
+        request.stop_price,
+        request.expires_at,
+    )
+
+
+_SELECT = "SELECT * FROM paper_venue_orders WHERE client_order_id = :c"
+
+
+class PaperVenue:
+    """The simulated exchange. ``now`` is the venue's clock."""
+
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        *,
+        provider: str = PROVIDER,
+        interval: Interval = MATCH_INTERVAL,
+        participation: Decimal = MAX_PARTICIPATION,
+        now: Now = _utcnow,
+    ) -> None:
+        self.engine = engine
+        self.provider = provider
+        self.interval = interval
+        self.participation = participation
+        self.now = now
+
+    @property
+    def name(self) -> str:
+        return VENUE
+
+    @property
+    def live(self) -> bool:
+        return False
+
+    async def place(self, request: OrderRequest) -> VenueOrder:
+        now = self.now()
+        cid = request.client_order_id
+        async with self.engine.begin() as conn:
+            existing = (await conn.execute(text(_SELECT), {"c": cid})).one_or_none()
+            if existing is not None:
+                if not _same_order(existing, request):
+                    raise OrderRefusedError("the client order id is already used by another order")
+                return _venue(existing)
+            iid = await repo.get_instrument_id(
+                conn, provider=self.provider, symbol=request.instrument
+            )
+            if iid is None:
+                raise OrderRefusedError(f"unknown instrument {request.instrument}")
+            not_before = max(request.not_before, ceil_to_interval(now, self.interval))
+            if request.expires_at is not None and not_before >= request.expires_at:
+                raise OrderRefusedError("the order expires before it could trade")
+            costs = await self._costs(conn, cid)
+            await conn.execute(
+                text(
+                    "INSERT INTO paper_venue_orders (client_order_id, venue_order_id, "
+                    "instrument, side, order_type, quantity, limit_price, stop_price, "
+                    "not_before, expires_at, costs, status, filled_quantity, created_at, "
+                    "updated_at) VALUES (:c, :v, :i, :s, :t, :q, :l, :sp, :nb, :ex, "
+                    "CAST(:costs AS jsonb), 'open', 0, :now, :now) "
+                    "ON CONFLICT (client_order_id) DO NOTHING"
+                ),
+                {
+                    "c": cid,
+                    "v": f"paper-{cid}",
+                    "i": request.instrument,
+                    "s": request.side,
+                    "t": request.order_type,
+                    "q": request.quantity,
+                    "l": request.limit_price,
+                    "sp": request.stop_price,
+                    "nb": not_before,
+                    "ex": request.expires_at,
+                    "costs": json.dumps(costs_json(costs), sort_keys=True),
+                    "now": now,
+                },
+            )
+            row = (await conn.execute(text(_SELECT), {"c": cid})).one()
+        if not _same_order(row, request):  # a concurrent place with the same id won
+            raise OrderRefusedError("the client order id is already used by another order")
+        return _venue(row)
+
+    async def lookup(self, client_order_id: str) -> VenueOrder | None:
+        async with self.engine.connect() as conn:
+            row = (await conn.execute(text(_SELECT), {"c": client_order_id})).one_or_none()
+        return None if row is None else _venue(row)
+
+    async def cancel(self, client_order_id: str) -> VenueOrder:
+        now = self.now()
+        async with self.engine.begin() as conn:
+            row = (
+                await conn.execute(text(_SELECT + " FOR UPDATE"), {"c": client_order_id})
+            ).one_or_none()
+            if row is None:
+                raise OrderRefusedError("no such order")
+            if row.status == "open":
+                row = (
+                    await conn.execute(
+                        text(
+                            "UPDATE paper_venue_orders SET status = 'cancelled', "
+                            "reason = 'cancelled', updated_at = :now "
+                            "WHERE id = :id RETURNING *"
+                        ),
+                        {"id": row.id, "now": max(now, row.updated_at)},
+                    )
+                ).one()
+        return _venue(row)
+
+    async def fills(self, client_order_id: str) -> list[VenueFill]:
+        async with self.engine.connect() as conn:
+            rows = await conn.execute(
+                text(
+                    "SELECT * FROM paper_venue_fills WHERE client_order_id = :c "
+                    "ORDER BY bar_open_time"
+                ),
+                {"c": client_order_id},
+            )
+            return [
+                VenueFill(
+                    venue_fill_id=r.venue_fill_id,
+                    client_order_id=r.client_order_id,
+                    quantity=r.quantity,
+                    price=r.price,
+                    fee=r.fee,
+                    liquidity=r.liquidity,
+                    filled_at=r.filled_at,
+                )
+                for r in rows
+            ]
+
+    async def match(self) -> int:
+        """Apply every closed bar to every open order. Returns the number of fills made."""
+        now = self.now()
+        async with self.engine.connect() as conn:
+            ids = [
+                r.id
+                for r in await conn.execute(
+                    text("SELECT id FROM paper_venue_orders WHERE status = 'open' ORDER BY id")
+                )
+            ]
+        made = 0
+        for order_id in ids:
+            async with self.engine.begin() as conn:
+                row = (
+                    await conn.execute(
+                        text(
+                            "SELECT * FROM paper_venue_orders WHERE id = :id AND status = 'open' "
+                            "FOR UPDATE SKIP LOCKED"
+                        ),
+                        {"id": order_id},
+                    )
+                ).one_or_none()
+                if row is not None:
+                    made += await self._match_one(conn, row, now)
+        return made
+
+    async def _costs(self, conn: AsyncConnection, client_order_id: str) -> PaperCosts:
+        recorded = (
+            await conn.execute(
+                text("SELECT costs FROM orders WHERE client_order_id = :c"), {"c": client_order_id}
+            )
+        ).scalar_one_or_none()
+        return COST_FLOOR if recorded is None else costs_from(recorded).at_least(COST_FLOOR)
+
+    async def _bars(self, conn: AsyncConnection, iid: int, row: Any, now: datetime) -> list[Candle]:
+        """The bars not yet applied to ``row`` that have closed by ``now``."""
+        start = (
+            row.not_before
+            if row.matched_through is None
+            else row.matched_through + self.interval.delta
+        )
+        end = now - self.interval.delta + timedelta(microseconds=1)
+        return await repo.get_candles(conn, iid, self.interval, start, end) if end > start else []
+
+    async def _match_one(self, conn: AsyncConnection, row: Any, now: datetime) -> int:
+        request = _request(row)
+        costs = costs_from(row.costs).at_least(COST_FLOOR)
+        iid = await repo.get_instrument_id(conn, provider=self.provider, symbol=row.instrument)
+        bars = [] if iid is None else await self._bars(conn, iid, row, now)
+        status, reason = "open", None
+        filled, through, made = row.filled_quantity, row.matched_through, 0
+        for bar in bars:
+            if row.expires_at is not None and bar.close_time > row.expires_at:
+                break
+            rules = None if iid is None else await repo.rules_at(conn, iid, bar.open_time)
+            result: SimFill | NoFill = (
+                NoFill("trading_disabled")
+                if rules is None
+                else simulate(request, row.quantity - filled, bar, rules, costs, self.participation)
+            )
+            through = bar.open_time
+            if isinstance(result, SimFill):
+                await self._fill(conn, row, result, bar.close_time)
+                filled += result.quantity
+                made += 1
+            if filled == row.quantity:
+                status = "filled"
+                break
+            if row.order_type == "market":  # one bar only; the remainder expires
+                status = "expired"
+                reason = result.reason if isinstance(result, NoFill) else "remainder_expired"
+                break
+        if status == "open" and row.expires_at is not None and now >= row.expires_at:
+            status, reason = "expired", "expired"
+        if (status, filled, through) != ("open", row.filled_quantity, row.matched_through):
+            await conn.execute(
+                text(
+                    "UPDATE paper_venue_orders SET status = :s, filled_quantity = :f, "
+                    "matched_through = :m, reason = coalesce(:r, reason), updated_at = :now "
+                    "WHERE id = :id"
+                ),
+                {
+                    "s": status,
+                    "f": filled,
+                    "m": through,
+                    "r": reason,
+                    "now": max(now, row.updated_at),
+                    "id": row.id,
+                },
+            )
+        return made
+
+    async def _fill(
+        self, conn: AsyncConnection, row: Any, fill: SimFill, bar_close: datetime
+    ) -> None:
+        # A market order fills at the bar's open; a stop or a limit at some point within
+        # it, known once the bar has closed.
+        at = fill.bar_open_time if row.order_type == "market" else bar_close
+        await conn.execute(
+            text(
+                "INSERT INTO paper_venue_fills (venue_fill_id, client_order_id, quantity, "
+                "price, fee, liquidity, bar_open_time, filled_at) "
+                "VALUES (:id, :c, :q, :p, :fee, :liq, :bar, :at)"
+            ),
+            {
+                "id": f"{row.venue_order_id}:{fill.bar_open_time:%Y%m%dT%H%M%SZ}",
+                "c": row.client_order_id,
+                "q": fill.quantity,
+                "p": fill.price,
+                "fee": fill.fee,
+                "liq": fill.liquidity,
+                "bar": fill.bar_open_time,
+                "at": at,
+            },
+        )

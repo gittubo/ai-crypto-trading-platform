@@ -1,6 +1,6 @@
 # ADR 0010: Milestone 7: paper execution and reconciliation
 
-- Status: Accepted (slice A implemented)
+- Status: Accepted (slices A-B implemented)
 - Date: 2026-12-11
 - Context: M6 approves or rejects each paper trade intent and sizes the approvals. M7
   turns approvals into simulated orders and fills, keeps the paper account from those
@@ -147,11 +147,57 @@ All arithmetic is exact `Decimal`. Prices round against the trader, and fees rou
 | Slice | Delivers |
 |---|---|
 | **A** ✅ | This ADR; venue-neutral order types; the adapter protocol and `require_paper`; client order ids; the state machine; the paper fill model. Pure code, property tests. |
-| **B** | Migration: the local `orders`, `order_events` and `fills` tables, append-only, and the paper venue's own book. The paper adapter. The executor: it acts only on an unexpired approval, checks the kill switch before recording and again before sending, writes ahead, then sends. |
+| **B** ✅ | Migration: the local `orders`, `order_events` and `fills` tables, append-only, and the paper venue's own book. The paper adapter. The executor: it acts only on an unexpired approval, checks the kill switch before recording and again before sending, writes ahead, then sends. |
 | **C** | Portfolio accounting. Fills, marks, stops and take profits become paper account snapshots (new sources, by migration). Fees and realised and unrealised PnL are kept per strategy version. |
 | **D** | Reconciliation and alerts (A12, D11). Unknown and open orders are looked up by client order id, and fills and balances are compared with the venue. A mismatch records an alert and stops new orders. Owner acknowledgement. Telegram delivery is designed but needs an owner-provided bot token. |
 | **E** | The execution worker process (A3): its own CLI command and compose service, running only the execution job kinds. A test checks that its import closure holds no model client. PnL attribution reports. |
 | **F** | Web views: orders, fills, positions, PnL and alerts, each labelled "Simulated (paper)". |
+
+## 7. The executor and the paper venue (slice B)
+
+**Tables** (migration 0023). The executor writes `orders`, `order_events` and `fills`; the
+venue writes its own book, `paper_venue_orders` and `paper_venue_fills`. The database
+enforces the following with checks and triggers, not just the code:
+
+- `orders.venue` must be `paper`; a live venue needs a reviewed migration.
+- Each risk check, and so each decision, has at most one order.
+- What was asked (instrument, side, type, quantity, prices, times, costs) never changes.
+- A terminal order never changes, and fills and send attempts never go down.
+- Orders cannot be deleted or truncated.
+- Events and fills, on both sides, are append-only. A venue order changes only while open.
+
+**Executing an approval.** `Executor.execute(risk_check_id)` does the following in order:
+1. `require_paper`, before anything else;
+2. refuses a rejected or expired approval, and an intent that no longer matches its hash
+   or the approval's action and instrument;
+3. checks the kill switch;
+4. records the order (`pending_submit`), with an event and an audit event;
+5. checks the kill switch again: an order caught here is withdrawn (`cancelled`,
+   `kill_switch`) and never sent;
+6. counts the send, then sends.
+
+The order is a market order for the approved quantity, protected at the intent's
+`worst_price`, and valid until the intent's `expires_at`. Asking again for the same
+approval returns the same order.
+
+**Keeping an order in step.** `Executor.sync(client_order_id)` reads the venue's fills,
+then its order. An order the venue does not have is sent again, under the same id, only
+while attempts remain. One the venue had accepted and no longer has is a mismatch. New
+fills are recorded once. Every local change is a conditional update on the state it was
+read in, so a second writer fails (`ConcurrentOrderUpdateError`) instead of overwriting.
+
+**Refinements to §5 made in this slice.**
+- The venue matches on M5 bars (`MATCH_INTERVAL`).
+- An order cannot fill on a bar that opened before it reached the venue: the venue moves
+  `not_before` up to the next M5 boundary after placement. An order that would then expire
+  before it could trade is refused.
+- The venue's costs are those the executor recorded with the order (`orders.costs`, the
+  intent's costs raised to the floor). Without a local order, it uses the floor.
+- A market order fills at its bar's open; a stop or a limit is known to have filled when
+  its bar closes.
+
+The stop and take-profit orders that protect a filled entry are placed in slice C, with
+the accounting that knows the position.
 
 ## Consequences
 
