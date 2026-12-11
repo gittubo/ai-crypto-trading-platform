@@ -282,6 +282,18 @@ async def latest_open_time(
     return result.scalar_one_or_none()
 
 
+async def earliest_open_time(
+    conn: AsyncConnection, instrument_id: int, interval: Interval
+) -> datetime | None:
+    result = await conn.execute(
+        select(_CANDLES.c.open_time)
+        .where(_CANDLES.c.instrument_id == instrument_id, _CANDLES.c.interval == interval.value)
+        .order_by(_CANDLES.c.open_time)
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
 async def open_times(
     conn: AsyncConnection, instrument_id: int, interval: Interval, start: datetime, end: datetime
 ) -> list[datetime]:

@@ -1,6 +1,6 @@
 # ADR 0008: Milestone 5: market analysis and trade intents
 
-- Status: Accepted (slice A implemented; B–E planned)
+- Status: Accepted (slices A–B implemented; C–E planned)
 - Date: 2026-12-11
 - Context: M5 turns a strategy version and fresh market data into a decision for each
   closed bar: a trade intent or an explicit no-trade with its reason. CLAUDE.md §3 and §6
@@ -79,14 +79,39 @@ It also checks that it is not vacuous: the model callers it finds include the kn
 Slice C adds `app.decisions` to the source packages, and a further contract keeps the
 decision engine itself free of model clients.
 
-## 3. Market snapshots (slice B, planned)
+## 3. Market snapshots (implemented in slice B)
 
-A snapshot service reads closed candles only for one instrument and timeframe up to a
-bar's close. It checks freshness against the timeframe and gaps in the warm-up window,
-hashes the candles it used, and stores the snapshot in an immutable table (the same
-triggers as dataset snapshots, ADR 0004). It refuses rather than repairs: a stale
-series gives `stale_data`, a gap or impossible candle `invalid_data`, too few bars for the
-spec's warm-up `insufficient_history`.
+`app/market_data/market_snapshots.py`, table `market_snapshots` (migration 0016).
+
+`capture_market_snapshot(instrument, interval, bar_open_time, bar_count, now, settle_delay)`
+reads the window of `bar_count` candles ending at the decision bar, as stored at the
+database's current time, and either stores it or returns a `SnapshotRefusal` with a
+no-trade reason and a plain detail. It never fills or repairs a window. The checks, in
+order:
+
+| Check | Refusal |
+|---|---|
+| The decision bar is still the newest closed bar (`now` is before the next close, the intent's expiry) | `stale_data` |
+| The decision bar's candle is stored | `stale_data` |
+| Stored history reaches back to the window's start | `insufficient_history` |
+| Every bucket in the window has a candle | `invalid_data` |
+| No candle is impossible (misaligned, non-positive price, OHLC out of order, negative volume) | `invalid_data` |
+
+A bar that has not closed, a misaligned bar or an empty window is a programming error and
+raises. A flat zero-volume candle is a warning in ingestion and is accepted here.
+
+**5m cannot be decided from Coinbase candles.** They are stored 360 s after they close
+(the provider's CDN cache, ADR 0004), after the next 5m bar has closed. So a 5m intent
+would already have expired when its data arrived. The snapshot refuses with `stale_data`
+and says why, instead of the contract stretching the expiry. 15m and longer leave time
+to decide.
+
+A stored snapshot records its window, `as_of`, hash version, row count and content hash
+(the dataset-snapshot hash, ADR 0004). Capture is idempotent: the same window and
+content return the stored row. A complete window reproduces, because candles are never
+overwritten and every bucket is already present. `load_market_snapshot` still re-reads
+and checks the hash, and raises if they differ. Rows are never updated, deleted or
+truncated (row and statement triggers).
 
 ## 4. The decision engine (slice C, planned)
 
