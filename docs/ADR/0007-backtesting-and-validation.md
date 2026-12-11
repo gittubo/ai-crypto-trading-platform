@@ -1,6 +1,6 @@
 # ADR 0007: Milestone 4: backtesting and validation
 
-- Status: Accepted (sections 2–5 implemented; 6 planned)
+- Status: Accepted (implemented)
 - Date: 2026-12-11
 - Context: M4 turns an executable `StrategySpec` (ADR 0006) into simulated results that
   can be trusted not to flatter it. CLAUDE.md §7 and blueprint §4.5, §13 require: no
@@ -264,7 +264,35 @@ windows, the caveats, and each requirement as met or not met, with reasons.
 Known limits: real snapshots with gaps fail the run rather than being patched, and the
 code revision is recorded only when the deployment sets it.
 
-## 6. Web views (slice E, planned)
+## 6. Web views (implemented in slice E)
 
-Run a backtest, and show its result with the in-sample and out-of-sample split and the
-baselines.
+The strategy page (`apps/web/app/strategies/[id]`) gains a "Backtests (simulated)"
+section. Input checks and number formatting live in `apps/web/lib/backtests.ts`, tested
+with `node --test`. The API validates every request again and stays the authority.
+
+- **Each run** is a card titled "Backtest N (simulated)". The in-sample chosen
+  configuration and the holdout are separate rows of one table, each beside buy-and-hold
+  and no-trade over the same period. A holdout that never ran says so instead of showing
+  zeros. The walk-forward windows follow, then the caveats (each once), then each
+  requirement as met or not met with every reason, and provenance (hashes, engine, code
+  revision, policy, costs, search space) behind a disclosure. A failed run shows its
+  error and says that its trials still count. Drawdown is shown as a size, never with a
+  sign.
+- **While a run is queued or running**, the page reloads the report every 5 seconds
+  until it finishes. A failed reload keeps the last report on screen.
+- **Requesting a run** offers only executable versions past Draft and not Retired, and
+  only open experiments, with the trials left in each. The snapshot is typed by name:
+  snapshots are created and verified with the command line, and no snapshot API is
+  added for this. Costs are blank for the defaults, or all three, none below its
+  default. A cheaper cost is refused in the browser before any request is sent, and the
+  API refuses it too.
+- **Declaring an experiment** is on the same page, because a backtest needs one. The
+  form says that a declaration cannot be changed afterwards (the database enforces it)
+  and shows how many trials each backtest of the search space will use, using the
+  API's plan: (configurations + 1) for the split and for each of the 4 folds.
+
+Checked in a browser against a report produced by the API's own test flow: a run that
+earns evidence, one where nothing qualified, and one still queued. The checks covered
+the labels, the "not run" rows, the verdicts, the local refusal of a cheaper cost, the
+body of the request sent, how an API refusal is shown, the trial hint, and the
+auto-refresh.

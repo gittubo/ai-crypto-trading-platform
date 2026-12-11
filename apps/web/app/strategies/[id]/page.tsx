@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 
+import { isActive } from "@/lib/backtests";
 import { ApiError, api, getSession } from "@/lib/client";
 import { describeStep, stateLabel } from "@/lib/strategies";
 import {
@@ -12,6 +13,10 @@ import {
   type ResearchReport,
   STANCES,
 } from "@/lib/types";
+
+import { BacktestSection } from "./backtests";
+
+const REFRESH_MS = 5000;
 
 const box = { border: "1px solid #ccc", padding: "0.75rem", marginBottom: "0.75rem" } as const;
 
@@ -42,6 +47,25 @@ export default function StrategyPage() {
       live = false;
     };
   }, [fetchReport]);
+
+  // While a backtest is queued or running, reload the report until it finishes.
+  const waiting = report?.results.backtest.some((run) => isActive(run.status)) ?? false;
+  useEffect(() => {
+    if (!waiting) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      fetchReport().then(
+        (r) => {
+          if (live && r !== null) setReport(r);
+        },
+        () => undefined, // keep the last report; the next change or reload retries
+      );
+    }, REFRESH_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [waiting, report, fetchReport]);
 
   /** Sends a change, then reloads the report; the API decides whether it is allowed. */
   async function send(path: string, body: Record<string, unknown>): Promise<boolean> {
@@ -89,6 +113,8 @@ export default function StrategyPage() {
       {[...report.versions].reverse().map((v) => (
         <VersionCard key={v.number} version={v} onMove={send} />
       ))}
+
+      <BacktestSection report={report} onSend={send} />
 
       <h2>Hypotheses</h2>
       {!report.knowledge_text_included && (

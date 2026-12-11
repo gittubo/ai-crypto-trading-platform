@@ -148,7 +148,7 @@ export type ResearchReport = {
   report_version: string;
   generated_at: string;
   strategy: { id: number; name: string; created_by: string; created_at: string };
-  results: { backtest: unknown[]; paper: unknown[]; live: unknown[]; statement: string };
+  results: { backtest: BacktestRun[]; paper: unknown[]; live: unknown[]; statement: string };
   versions: ReportVersion[];
   hypotheses: Hypothesis[];
   knowledge_text_included: boolean;
@@ -167,3 +167,88 @@ export type ResearchReport = {
 };
 
 export const STANCES = ["supports", "contradicts", "context"] as const;
+
+// -- Backtests (services/api app/research/backtests.py; every run is a simulation) --------
+
+export type Headline = {
+  net_return_pct: number;
+  annualised_return_pct: number | null;
+  max_drawdown_pct: number;
+  exposure_pct: number;
+  turnover: number;
+  trade_count: number;
+  win_rate_pct: number | null;
+  expectancy: number | null;
+  expectancy_pct: number | null;
+  profit_factor: number | null;
+  sharpe: number | null;
+  sortino: number | null;
+  fees_paid: number;
+  caveats: string[];
+};
+
+export type Evaluation = {
+  label: "backtest";
+  segment: string;
+  configuration: Record<string, number>;
+  bars: [number, number];
+  from: string;
+  to: string;
+  strategy: Headline;
+  buy_and_hold_net_return_pct: number;
+  no_trade_net_return_pct: number;
+  beats_buy_and_hold: boolean;
+};
+
+export type BacktestResult = {
+  label: "backtest";
+  bars: number;
+  from: string;
+  to: string;
+  split: {
+    split_index: number;
+    configurations: number;
+    profitable_grid_fraction: number | null;
+    in_sample: Evaluation | null;
+    out_of_sample: Evaluation | null;
+    caveats: string[];
+  };
+  walk_forward: {
+    folds: { train_end: number; chosen: Evaluation | null; test: Evaluation | null }[];
+    stitched_return_pct: number;
+    test_trades: number;
+    profitable_fold_fraction: number | null;
+  };
+  trials: number;
+};
+
+export type Verdict = {
+  requirement: string;
+  satisfied: boolean;
+  reasons: string[];
+  policy_version: string;
+};
+
+export type BacktestRun = {
+  id: number;
+  label: "backtest";
+  version_number: number;
+  experiment_id: number;
+  snapshot: string;
+  snapshot_sha256: string;
+  spec_hash: string;
+  engine_version: string;
+  code_revision: string | null;
+  costs: { fee_bps: number; half_spread_bps: number; slippage_bps: number };
+  policy_version: string;
+  search_space: Record<string, number[]>;
+  first_ordinal: number;
+  trial_count: number;
+  status: "queued" | "running" | "succeeded" | "failed";
+  result: BacktestResult | null;
+  verdicts: Verdict[] | null;
+  error: string | null;
+  requested_by: string;
+  created_at: string;
+  finished_at: string | null;
+};

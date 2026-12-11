@@ -132,7 +132,9 @@ Slices ([ADR 0007](ADR/0007-backtesting-and-validation.md)):
   with evidence thresholds declared in a versioned policy.
 - **D ✅** Backtest jobs from hash-checked snapshots, with results stored in the ledger and
   shown in the research report.
-- **E** Web views.
+- **E ✅** Web views: run a backtest, declare an experiment, and read each run with its
+  in-sample and holdout results kept apart, the baselines, the walk-forward windows, the
+  caveats and the evidence verdicts.
 
 ### M5: Market analysis and trade intents
 `packages/contracts` with the versioned `TradeIntent` and `NO_TRADE` schema, snapshot service,
