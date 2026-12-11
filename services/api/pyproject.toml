@@ -79,7 +79,7 @@ layers = [
     "app.main | app.cli",
     "app.api",
     "app.research",
-    "app.knowledge | app.market_data",
+    "app.knowledge | app.market_data | app.quant",
     "app.strategies",
     "app.jobs | app.auth | app.db",
     "app.core",
@@ -95,6 +95,23 @@ ignore_imports = [
 name = "Strategies are pure: no database, jobs, auth, network or model clients"
 type = "forbidden"
 source_modules = ["app.strategies"]
+forbidden_modules = [
+    "app.db",
+    "app.jobs",
+    "app.auth",
+    "app.core.config",
+    "sqlalchemy",
+    "httpx",
+    "anthropic",
+    "openai",
+]
+
+[[tool.importlinter.contracts]]
+# ADR 0007: a backtest is a pure function of spec, bars and stated costs, so a result
+# reproduces exactly. Loading snapshots and storing results happens in app.research.
+name = "Quant is pure: no database, jobs, auth, network or model clients"
+type = "forbidden"
+source_modules = ["app.quant"]
 forbidden_modules = [
     "app.db",
     "app.jobs",

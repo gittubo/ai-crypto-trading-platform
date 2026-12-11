@@ -86,7 +86,8 @@ Signed off by the owner on 2026-12-10. Delivered as planned, details in [ADR 000
   transcription accuracy on real speech; client IPs in audit records are the web
   proxy's. (The missing Content-Security-Policy was added in M3's first slice.)
 
-### M3: Strategy registry and specification
+### M3: Strategy registry and specification ✅
+Signed off by the owner on 2026-12-11. Details in [ADR 0006](ADR/0006-strategy-spec-and-registry.md).
 `packages/strategy-spec` (DSL plus JSON Schema), immutable versions, lifecycle state machine
 with an audited transition table, hypothesis and evidence records, an experiment ledger that
 counts every trial. Import-linter contracts for domain boundaries.
@@ -119,6 +120,17 @@ In progress, details in [ADR 0006](ADR/0006-strategy-spec-and-registry.md):
 Event-driven engine over dataset snapshots, a conservative cost and fill model **(+A9)**,
 chronological splits, walk-forward, baselines (no-trade, buy-and-hold), metric suite,
 look-ahead property tests **(+A8)**, regression fixtures.
+
+Slices ([ADR 0007](ADR/0007-backtesting-and-validation.md)):
+- **A ✅** Pure event-driven engine in `app.quant`. Next-open fills, a conservative cost
+  and fill model, refusal of gaps and impossible candles, look-ahead property tests,
+  and a pinned regression fixture.
+- **B** Metrics and baselines (no-trade, buy-and-hold).
+- **C** Chronological splits, walk-forward and parameter sensitivity as counted trials,
+  with evidence thresholds declared in a versioned policy.
+- **D** Backtest jobs from hash-checked snapshots, with results stored in the ledger and
+  shown in the research report.
+- **E** Web views.
 
 ### M5: Market analysis and trade intents
 `packages/contracts` with the versioned `TradeIntent` and `NO_TRADE` schema, snapshot service,
