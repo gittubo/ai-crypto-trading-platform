@@ -153,8 +153,9 @@ Slices ([ADR 0008](ADR/0008-market-analysis-and-trade-intents.md)):
   edge policy; append-only, hash-checked decisions; a scheduled paper job for versions in
   `PAPER_TRADING` or later, due once the bar can have been stored; on-demand research
   decisions and a listing through the API.
-- **D** LLM explanations, stored separately and schema-validated, unable to change a
-  decision.
+- **D ✅** LLM explanations, stored separately and schema-validated, unable to change a
+  decision: tied to it by id and hash, every citation and number checked against the
+  decision and spec, final once finished.
 - **E** Web views of decisions and their reasons.
 
 ### M6: Risk gateway

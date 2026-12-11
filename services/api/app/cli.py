@@ -27,6 +27,7 @@ from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import create_engine
 from app.decisions.jobs import DecisionScheduler
+from app.explanations.service import DecisionExplainer
 from app.jobs import queue
 from app.jobs.worker import Worker
 from app.knowledge.blobs import LocalBlobStore
@@ -317,6 +318,7 @@ async def _run(args: argparse.Namespace) -> int:
                         llm, max_input_chars=settings.llm_max_input_chars_per_run
                     ).handlers()
                     handlers |= SpecDrafter(llm).handlers()
+                    handlers |= DecisionExplainer(llm).handlers()
                 worker = Worker(
                     engine,
                     handlers,

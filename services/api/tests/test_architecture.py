@@ -48,8 +48,12 @@ def _inside(module: str, packages: list[str]) -> bool:
 
 def test_the_check_is_not_vacuous() -> None:
     callers = _model_callers()
-    # The two places that call a model today; if they move, update the contract too.
-    assert {"app.knowledge.claims", "app.research.drafting"} <= callers
+    # The places that call a model today; if they move, update the contract too.
+    assert {
+        "app.knowledge.claims",
+        "app.research.drafting",
+        "app.explanations.service",
+    } <= callers
     assert EXECUTION in _graph().modules
 
 

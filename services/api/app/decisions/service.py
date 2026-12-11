@@ -91,6 +91,15 @@ async def get_by_key(conn: AsyncConnection, key: str) -> StoredDecision | None:
     return None if row is None else _stored(row, created=False)
 
 
+async def get_by_id(conn: AsyncConnection, decision_id: int) -> StoredDecision | None:
+    row = (
+        await conn.execute(
+            text("SELECT * FROM trade_decisions WHERE id = :id"), {"id": decision_id}
+        )
+    ).one_or_none()
+    return None if row is None else _stored(row, created=False)
+
+
 async def list_decisions(
     conn: AsyncConnection,
     strategy_id: int,

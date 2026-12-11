@@ -1,6 +1,6 @@
 # ADR 0008: Milestone 5: market analysis and trade intents
 
-- Status: Accepted (slices A–C implemented; D–E planned)
+- Status: Accepted (slices A–D implemented; E planned)
 - Date: 2026-12-11
 - Context: M5 turns a strategy version and fresh market data into a decision for each
   closed bar: a trade intent or an explicit no-trade with its reason. CLAUDE.md §3 and §6
@@ -161,12 +161,36 @@ Which producer emits each no-trade reason:
 | `excessive_costs`, `insufficient_edge` | engine, against `DecisionPolicy` v1 |
 | `risk_budget_exhausted` | risk gateway (M6), never the engine |
 
-## 5. Explanations (slice D, planned)
+## 5. Explanations (implemented in slice D)
 
-An LLM may explain a stored decision. The explanation is stored separately, validated
-against a schema, and records provider, model, prompt version and the hash of its input.
-It cannot change the decision: the decision is written first and is immutable, and the
-explanation references it by hash.
+An LLM may explain a stored decision; it never takes part in making one.
+`app.explanations` sits above `app.decisions` in the layers, is one of the model-layer
+packages execution may not reach, and is forbidden to `app.decisions` by contract.
+
+- **Request.** `POST /strategies/{id}/decisions/{decision_id}/explanations`
+  (`strategies:write`, 202) queues a run; without a configured model it answers 503.
+  Asking again for the same decision, prompt version and model returns the pending or
+  finished run instead of paying twice; a rejected or failed run may be retried.
+  `GET` on the same path lists the runs.
+- **Input.** The decision's canonical JSON and its version's spec, as untrusted data
+  elements. Nothing from the knowledge base is sent. Before the call the worker re-reads
+  the decision and checks its hash, and checks the spec's hash against the decision's;
+  either mismatch fails the run closed.
+- **Output.** A summary, one to eight points and up to five caveats (`Explanation`).
+  Before it is stored, every point must cite paths that exist in the decision or the
+  spec, and every number stated must appear in them (counts up to ten excepted): the
+  model can neither invent a figure (a win rate, a forecast) nor cite evidence that is
+  not there. A failing answer gets one repair attempt with the errors, then the run is
+  `rejected` with them.
+- **Storage.** `decision_explanations` (migration 0018): provider, requested and served
+  model, prompt version (`decision-explain-v1`), effort, input hash, token usage, the
+  explanation and its hash. Its foreign key is `(decision_id, decision_sha256)` against
+  a unique `(id, content_sha256)` on `trade_decisions`, so a run can only name the exact
+  decision it explains. Rows are never deleted, what was asked never changes, and a
+  finished run is final (triggers). Requests and outcomes are audited.
+- **Labelling.** Every run is returned with the label "AI explanation of a stored
+  decision. It cannot change the decision, adds no evidence and is not advice." The
+  decision's own `ai_contribution` stays empty: the explanation is not part of it.
 
 ## 6. Web views (slice E, planned)
 

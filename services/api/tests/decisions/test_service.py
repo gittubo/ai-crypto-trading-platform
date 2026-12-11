@@ -169,7 +169,9 @@ async def test_listing_is_newest_first_and_filters(env: Env) -> None:
     [
         "UPDATE trade_decisions SET reason = 'no_signal'",
         "DELETE FROM trade_decisions",
-        "TRUNCATE trade_decisions",
+        # decision_explanations' foreign key refuses a plain TRUNCATE before any trigger
+        # runs; CASCADE gets past it, and the trigger must still refuse.
+        "TRUNCATE trade_decisions CASCADE",
     ],
 )
 async def test_decisions_are_append_only(env: Env, stmt: str) -> None:

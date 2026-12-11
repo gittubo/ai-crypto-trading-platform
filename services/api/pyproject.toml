@@ -78,6 +78,7 @@ type = "layers"
 layers = [
     "app.main | app.cli",
     "app.api",
+    "app.explanations",
     "app.decisions",
     "app.research",
     "app.knowledge | app.market_data | app.quant",
@@ -150,7 +151,7 @@ forbidden_modules = [
 # inside these source packages.
 name = "The model layer has no import path to execution"
 type = "forbidden"
-source_modules = ["app.knowledge", "app.research", "app.decisions"]
+source_modules = ["app.knowledge", "app.research", "app.decisions", "app.explanations"]
 forbidden_modules = ["app.execution"]
 
 [[tool.importlinter.contracts]]
@@ -159,13 +160,25 @@ forbidden_modules = ["app.execution"]
 name = "Decisions are made without models"
 type = "forbidden"
 source_modules = ["app.decisions"]
-forbidden_modules = ["app.knowledge", "app.research.drafting", "anthropic", "openai"]
+forbidden_modules = [
+    "app.knowledge",
+    "app.research.drafting",
+    "app.explanations",
+    "anthropic",
+    "openai",
+]
 
 [[tool.importlinter.contracts]]
 name = "Execution never imports a model client or the code that calls one"
 type = "forbidden"
 source_modules = ["app.execution"]
-forbidden_modules = ["app.knowledge", "app.research", "anthropic", "openai"]
+forbidden_modules = [
+    "app.knowledge",
+    "app.research",
+    "app.explanations",
+    "anthropic",
+    "openai",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
