@@ -1,6 +1,6 @@
 # ADR 0006: Milestone 3: strategy specification and registry
 
-- Status: Accepted (sections 1–5 implemented; 6 planned for M3 slices D–F)
+- Status: Accepted (sections 1–6.3 implemented; 6.4–6.5 planned for M3 slices E–F)
 - Date: 2026-12-10
 - Context: M3 gives strategies a precise, machine-checkable form before any backtest (M4)
   or trade intent (M5) exists. CLAUDE.md requires deterministic strategy definitions,
@@ -168,14 +168,75 @@ to ELIGIBLE_FOR_REVIEW with SQL still cannot be approved (tested).
 
 Each makes tests fail.
 
-## 6. Hypotheses, evidence and the experiment ledger (planned, slices D–F)
+## 6. Hypotheses, evidence and the experiment ledger (6.1–6.3 implemented in slice D)
 
-- **Hypotheses** link a version to reviewed knowledge claims (M2). Each evidence record
-  keeps a quote snapshot of at most 300 characters, so a later edit or deletion of the
-  claim does not silently change what the version was based on.
-- **The experiment ledger** records every trial, including failed and abandoned ones,
-  against a trial budget declared beforehand. This is what lets M4 correct for multiple
-  testing (CLAUDE.md §7).
-- **Slice E** lets the LLM draft specs from reviewed claims. Drafts are schema-validated,
-  enter as DRAFT, and must put anything unclear into `open_questions`.
-- **Slice F** adds research reports and the web views.
+Migration 0013, `app/research/ledger.py`, and the routes under `/strategies/{id}` in
+`app/api/research.py`. Every table is append-only, and the database enforces it with
+triggers, so a bug or a hand-written SQL statement cannot rewrite the record. Every write
+is audited (`research.*` actions).
+
+### 6.1 Hypotheses and cited evidence
+
+- A **hypothesis** belongs to a strategy. It states what is claimed and, as a required
+  field, what result would falsify it. It cannot be edited or deleted; a better idea is
+  a new hypothesis.
+- **Evidence** cites one knowledge claim with a stance (supports, contradicts, context).
+  Only claims the owner has reviewed as `accepted` or `corrected` can be cited (409
+  otherwise), so unreviewed model output never becomes evidence. A claim is cited at
+  most once per hypothesis.
+- Citing needs `strategies:write` **and** `knowledge:read`. Otherwise an agent could
+  learn the content of claims it may not read.
+- **Snapshot.** Each evidence row copies the claim's statement and kind (the corrected
+  ones if the owner corrected them), its verbatim quote (at most 300 characters, the
+  limit claims already have), and the source's id, title, page and lines. If the owner
+  deletes the source, the claim goes with it, and the database sets `claim_id` to NULL.
+  That is the only update the evidence table accepts. The snapshot stays, so the record
+  still shows what the hypothesis rested on.
+  - *Trade-off, owner decision available.* Deleting a source therefore does not delete
+    these short quotes. They are private, short, and kept for provenance (CLAUDE.md
+    §2.11 forbids redistribution, which this is not). If the owner wants a deletion to
+    remove them too, that needs a separate, audited redaction operation; the
+    append-only guard would have to allow exactly that change.
+
+### 6.2 Experiments and the trial budget
+
+- An **experiment** declares, before any trial runs, its purpose, an optional
+  hypothesis, a search space (a JSON object of at most 16 KiB), and a trial budget from 1
+  to 10,000. None of these can change afterwards: the only update allowed is
+  open → closed, with a reason. A larger budget means declaring a new experiment, which
+  stays visible in the ledger.
+- A **trial** is registered *before* it runs, against a version of the same strategy
+  (the database refuses another strategy's version). Trials are numbered 1, 2, 3, ... per
+  experiment.
+  The database refuses a trial past the budget or in a closed experiment, independently
+  of the service check.
+- A trial's outcome moves once, from `registered` to `completed`, `failed` or
+  `abandoned`, and never back. Abandoned and failed trials **still count**. This is the
+  point: the trial count M4 uses to correct for multiple testing (CLAUDE.md §7) includes
+  every attempt, not just the good ones.
+- `GET /strategies/{id}/ledger` sums experiments and trials by outcome across the whole
+  strategy, so starting a fresh experiment does not reset the count.
+
+### 6.3 Who can record a result
+
+- Owners and agents (with `strategies:write`) can declare experiments, register trials,
+  abandon trials, and close experiments.
+- **Nobody records a result over HTTP.** `record_trial_result` accepts only a SYSTEM
+  principal, the quant pipeline that arrives in M4. A completed trial must carry a result
+  and a failed one must not. The database requires `completed` if and only if a result
+  is present. Results are computed, never typed in (CLAUDE.md §2.10, "no fabricated
+  performance"). Until M4 no result can exist.
+
+Tests: `tests/research/test_ledger_api.py`. 23 tests, including one per database guard,
+each asserting the specific refusal. Negative gates (each protection removed in turn
+makes a test fail): the service budget check, the trigger budget check, the
+SYSTEM-only result rule, and the `knowledge:read` check on citing.
+
+### 6.4 Slice E: LLM drafts (planned)
+
+The LLM drafts specs from reviewed claims. Drafts are schema-validated, enter as DRAFT,
+and must put anything unclear into `open_questions`.
+
+### 6.5 Slice F: reports and web views (planned)
+
+Research reports and the web views.

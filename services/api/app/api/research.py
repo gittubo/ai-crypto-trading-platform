@@ -1,0 +1,335 @@
+"""Hypotheses, evidence and the experiment ledger (ADR 0006 §6).
+
+There is deliberately no endpoint that records a trial's result: results come only from
+the quant pipeline (M4), so no client can type in performance.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from app.api.strategies import Reader, Writer
+from app.auth.deps import get_engine
+from app.auth.service import Scope
+from app.research import ledger, registry
+from app.research.ledger import Outcome, Stance
+
+router = APIRouter(prefix="/strategies/{strategy_id}", tags=["research"])
+Engine = Annotated[AsyncEngine, Depends(get_engine)]
+Text2000 = Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+class HypothesisIn(BaseModel):
+    statement: Text2000
+    falsification: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=2000,
+            description="The result that would refute the hypothesis, stated before testing",
+        ),
+    ]
+
+
+class EvidenceIn(BaseModel):
+    claim_id: int
+    stance: Stance
+    note: Annotated[str | None, Field(max_length=1000)] = None
+
+
+class ExperimentIn(BaseModel):
+    purpose: Text2000
+    search_space: dict[str, Any]
+    trial_budget: Annotated[int, Field(ge=1, le=10_000)]
+    hypothesis_id: int | None = None
+
+
+class TrialIn(BaseModel):
+    version_number: Annotated[int, Field(ge=1)]
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+class ReasonIn(BaseModel):
+    reason: Text2000
+
+
+class EvidenceOut(BaseModel):
+    id: int
+    claim_id: int | None
+    stance: Stance
+    note: str | None
+    claim_statement: str
+    claim_kind: str
+    quote: str
+    source_id: int
+    source_title: str
+    page_start: int | None
+    line_start: int
+    line_end: int
+    created_by: str
+    created_at: datetime
+
+
+class HypothesisOut(BaseModel):
+    id: int
+    strategy_id: int
+    statement: str
+    falsification: str
+    created_by: str
+    created_at: datetime
+    evidence: list[EvidenceOut]
+
+
+class ExperimentOut(BaseModel):
+    id: int
+    strategy_id: int
+    hypothesis_id: int | None
+    purpose: str
+    search_space: dict[str, Any]
+    trial_budget: int
+    trials_used: int
+    trials: dict[str, int]
+    status: str
+    close_reason: str | None
+    closed_at: datetime | None
+    created_by: str
+    created_at: datetime
+
+
+class TrialOut(BaseModel):
+    experiment_id: int
+    ordinal: int
+    version_number: int
+    parameters: dict[str, Any]
+    outcome: Outcome
+    result: dict[str, Any] | None
+    note: str | None
+    finished_at: datetime | None
+    created_by: str
+    created_at: datetime
+
+
+class LedgerOut(BaseModel):
+    strategy_id: int
+    experiments: int
+    trials_total: int
+    trials: dict[str, int]
+
+
+def _evidence(e: ledger.Evidence) -> EvidenceOut:
+    return EvidenceOut(**{f: getattr(e, f) for f in EvidenceOut.model_fields})
+
+
+def _hypothesis(h: ledger.Hypothesis) -> HypothesisOut:
+    return HypothesisOut(
+        id=h.id,
+        strategy_id=h.strategy_id,
+        statement=h.statement,
+        falsification=h.falsification,
+        created_by=h.created_by,
+        created_at=h.created_at,
+        evidence=[_evidence(e) for e in h.evidence],
+    )
+
+
+def _experiment(x: ledger.Experiment) -> ExperimentOut:
+    return ExperimentOut(
+        **{f: getattr(x, f) for f in ExperimentOut.model_fields if f != "trials_used"},
+        trials_used=x.trials_used,
+    )
+
+
+def _trial(t: ledger.Trial) -> TrialOut:
+    return TrialOut(**{f: getattr(t, f) for f in TrialOut.model_fields})
+
+
+def _http(exc: Exception) -> HTTPException:
+    if isinstance(exc, registry.NotFoundError):
+        return HTTPException(status.HTTP_404_NOT_FOUND, str(exc))
+    if isinstance(exc, registry.ConflictError):
+        return HTTPException(status.HTTP_409_CONFLICT, str(exc))
+    if isinstance(exc, ledger.ForbiddenError):
+        return HTTPException(status.HTTP_403_FORBIDDEN, str(exc))
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc))
+
+
+ERRORS = (registry.RegistryError, ValueError)
+
+
+@router.post("/hypotheses", response_model=HypothesisOut, status_code=status.HTTP_201_CREATED)
+async def create_hypothesis(
+    strategy_id: int, body: HypothesisIn, principal: Writer, engine: Engine
+) -> HypothesisOut:
+    try:
+        async with engine.begin() as conn:
+            h = await ledger.create_hypothesis(
+                conn,
+                principal,
+                strategy_id=strategy_id,
+                statement=body.statement,
+                falsification=body.falsification,
+            )
+    except ERRORS as exc:
+        raise _http(exc) from exc
+    return _hypothesis(h)
+
+
+@router.get("/hypotheses", response_model=list[HypothesisOut])
+async def list_hypotheses(strategy_id: int, _: Reader, engine: Engine) -> list[HypothesisOut]:
+    try:
+        async with engine.connect() as conn:
+            return [_hypothesis(h) for h in await ledger.list_hypotheses(conn, strategy_id)]
+    except ERRORS as exc:
+        raise _http(exc) from exc
+
+
+@router.post(
+    "/hypotheses/{hypothesis_id}/evidence",
+    response_model=EvidenceOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def cite_claim(
+    strategy_id: int, hypothesis_id: int, body: EvidenceIn, principal: Writer, engine: Engine
+) -> EvidenceOut:
+    # Citing copies a quote out of the knowledge base, so it needs read access there too.
+    if not principal.has_scope(Scope.KNOWLEDGE_READ):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"missing scope {Scope.KNOWLEDGE_READ}")
+    try:
+        async with engine.begin() as conn:
+            e = await ledger.cite_claim(
+                conn,
+                principal,
+                strategy_id=strategy_id,
+                hypothesis_id=hypothesis_id,
+                claim_id=body.claim_id,
+                stance=body.stance,
+                note=body.note,
+            )
+    except ERRORS as exc:
+        raise _http(exc) from exc
+    return _evidence(e)
+
+
+@router.post("/experiments", response_model=ExperimentOut, status_code=status.HTTP_201_CREATED)
+async def declare_experiment(
+    strategy_id: int, body: ExperimentIn, principal: Writer, engine: Engine
+) -> ExperimentOut:
+    try:
+        async with engine.begin() as conn:
+            x = await ledger.declare_experiment(
+                conn,
+                principal,
+                strategy_id=strategy_id,
+                purpose=body.purpose,
+                search_space=body.search_space,
+                trial_budget=body.trial_budget,
+                hypothesis_id=body.hypothesis_id,
+            )
+    except ERRORS as exc:
+        raise _http(exc) from exc
+    return _experiment(x)
+
+
+@router.get("/experiments", response_model=list[ExperimentOut])
+async def list_experiments(strategy_id: int, _: Reader, engine: Engine) -> list[ExperimentOut]:
+    try:
+        async with engine.connect() as conn:
+            return [_experiment(x) for x in await ledger.list_experiments(conn, strategy_id)]
+    except ERRORS as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/experiments/{experiment_id}/close", response_model=ExperimentOut)
+async def close_experiment(
+    strategy_id: int, experiment_id: int, body: ReasonIn, principal: Writer, engine: Engine
+) -> ExperimentOut:
+    try:
+        async with engine.begin() as conn:
+            x = await ledger.close_experiment(
+                conn,
+                principal,
+                strategy_id=strategy_id,
+                experiment_id=experiment_id,
+                reason=body.reason,
+            )
+    except ERRORS as exc:
+        raise _http(exc) from exc
+    return _experiment(x)
+
+
+@router.post(
+    "/experiments/{experiment_id}/trials",
+    response_model=TrialOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def register_trial(
+    strategy_id: int, experiment_id: int, body: TrialIn, principal: Writer, engine: Engine
+) -> TrialOut:
+    try:
+        async with engine.begin() as conn:
+            t = await ledger.register_trial(
+                conn,
+                principal,
+                strategy_id=strategy_id,
+                experiment_id=experiment_id,
+                version_number=body.version_number,
+                parameters=body.parameters,
+            )
+    except ERRORS as exc:
+        raise _http(exc) from exc
+    return _trial(t)
+
+
+@router.get("/experiments/{experiment_id}/trials", response_model=list[TrialOut])
+async def list_trials(
+    strategy_id: int, experiment_id: int, _: Reader, engine: Engine
+) -> list[TrialOut]:
+    try:
+        async with engine.connect() as conn:
+            return [_trial(t) for t in await ledger.list_trials(conn, strategy_id, experiment_id)]
+    except ERRORS as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/experiments/{experiment_id}/trials/{ordinal}/abandon", response_model=TrialOut)
+async def abandon_trial(
+    strategy_id: int,
+    experiment_id: int,
+    ordinal: int,
+    body: ReasonIn,
+    principal: Writer,
+    engine: Engine,
+) -> TrialOut:
+    try:
+        async with engine.begin() as conn:
+            t = await ledger.abandon_trial(
+                conn,
+                principal,
+                strategy_id=strategy_id,
+                experiment_id=experiment_id,
+                ordinal=ordinal,
+                reason=body.reason,
+            )
+    except ERRORS as exc:
+        raise _http(exc) from exc
+    return _trial(t)
+
+
+@router.get("/ledger", response_model=LedgerOut)
+async def ledger_summary(strategy_id: int, _: Reader, engine: Engine) -> LedgerOut:
+    try:
+        async with engine.connect() as conn:
+            s = await ledger.ledger_summary(conn, strategy_id)
+    except ERRORS as exc:
+        raise _http(exc) from exc
+    return LedgerOut(
+        strategy_id=s.strategy_id,
+        experiments=s.experiments,
+        trials_total=s.trials_total,
+        trials=s.trials,
+    )

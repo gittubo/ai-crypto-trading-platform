@@ -100,7 +100,10 @@ In progress, details in [ADR 0006](ADR/0006-strategy-spec-and-registry.md):
 - **C ✅** Registry with immutable versions (enforced by the database), diffs, and an
   audited lifecycle state machine. Agents stay in DRAFT and RESEARCH, promotions without
   evidence fail closed, and LIVE is unreachable.
-- **D** Hypotheses, evidence records, experiment ledger with trial budgets.
+- **D ✅** Hypotheses that cite owner-reviewed claims with a provenance snapshot, and an
+  append-only experiment ledger. Trial budgets are fixed up front, every trial counts
+  (abandoned and failed ones too), and only the M4 pipeline can record a result. The
+  database enforces all of it.
 - **E** LLM drafts of specs from reviewed claims (DRAFT, with open questions).
 - **F** Research reports and web views.
 

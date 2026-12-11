@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.auth import router as auth_router
 from app.api.health import router as health_router
 from app.api.knowledge import router as knowledge_router
+from app.api.research import router as research_router
 from app.api.strategies import router as strategies_router
 from app.core.config import AppEnv, Settings, get_settings
 from app.core.logging import configure_logging, get_logger
@@ -105,4 +106,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth_router)
     app.include_router(knowledge_router)
     app.include_router(strategies_router)
+    app.include_router(research_router)
     return app
