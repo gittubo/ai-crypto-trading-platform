@@ -276,7 +276,7 @@ def _row(kind: str = "owner", **over: Any) -> dict[str, Any]:
         (True, INSERT, _row(c=200, e=200, h=200, t=NOW - timedelta(seconds=1)), "backwards"),
         (True, "UPDATE paper_account_snapshots SET note = 'x'", {}, "append-only"),
         (True, "DELETE FROM paper_account_snapshots", {}, "append-only"),
-        (True, "TRUNCATE paper_account_snapshots", {}, "append-only"),
+        (True, "TRUNCATE paper_account_snapshots CASCADE", {}, "append-only"),
     ],
 )
 def test_the_database_guards_the_account(

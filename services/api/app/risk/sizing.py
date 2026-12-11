@@ -89,6 +89,22 @@ class Unsized:
     caps: dict[Limit, Decimal]
 
 
+@dataclass(frozen=True)
+class Reserved:
+    """Capacity held by approved entries not yet filled (slice D). They are not positions
+    yet, but they will be, so they count against the room the limits leave."""
+
+    open_risk: Decimal = _ZERO
+    cash: Decimal = _ZERO
+    exposure: tuple[tuple[str, Decimal], ...] = ()  # (base asset, notional)
+
+    def exposure_in(self, base_asset: str) -> Decimal:
+        return sum((n for asset, n in self.exposure if asset == base_asset), _ZERO)
+
+
+NOTHING_RESERVED: Final = Reserved()
+
+
 def unit_risk(entry_price: Decimal, stop_distance_pct: Decimal, round_trip_bps: Decimal) -> Decimal:
     """Loss per unit if the stop is hit, round-trip costs included."""
     with localcontext(_CONTEXT):
@@ -102,7 +118,11 @@ def unit_cash(entry_price: Decimal, round_trip_bps: Decimal) -> Decimal:
 
 
 def size_long(
-    policy: RiskPolicy, account: AccountState, rules: InstrumentRules, request: SizingInput
+    policy: RiskPolicy,
+    account: AccountState,
+    rules: InstrumentRules,
+    request: SizingInput,
+    reserved: Reserved = NOTHING_RESERVED,
 ) -> Sized | Unsized:
     quote = request.instrument.split("-")[1]
     if not quote == account.quote_currency == policy.quote_currency:
@@ -125,11 +145,15 @@ def size_long(
         cash_unit = unit_cash(price, request.round_trip_bps)
         rooms: dict[Limit, Decimal] = {
             "risk_per_trade": equity * policy.max_risk_per_trade_pct / 100,
-            "open_risk": equity * policy.max_open_risk_pct / 100 - account.open_risk,
+            "open_risk": equity * policy.max_open_risk_pct / 100
+            - account.open_risk
+            - reserved.open_risk,
             "position_notional_pct": equity * policy.max_position_notional_pct / 100,
             "position_notional": policy.max_position_notional,
-            "asset_exposure": equity * policy.max_asset_exposure_pct / 100 - account.exposure(base),
-            "cash": account.cash,
+            "asset_exposure": equity * policy.max_asset_exposure_pct / 100
+            - account.exposure(base)
+            - reserved.exposure_in(base),
+            "cash": account.cash - reserved.cash,
         }
         per_unit: dict[Limit, Decimal] = {
             "risk_per_trade": risk_unit,

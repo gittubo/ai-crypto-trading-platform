@@ -13,7 +13,7 @@ fails closed: a missing, unparseable, inconsistent or stale snapshot raises
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Final
 
@@ -231,3 +231,24 @@ async def instrument_rules(
     provider; None if the instrument or its rules are unknown (callers refuse to size)."""
     iid = await market_repo.get_instrument_id(conn, provider=PROVIDER, symbol=instrument)
     return None if iid is None else await market_repo.rules_at(conn, iid, at)
+
+
+async def daily_baseline(conn: AsyncConnection, now: datetime) -> Decimal:
+    """Equity the day's loss is measured from: equity at 00:00 UTC, plus the money deposited
+    since then, so new money neither counts as a gain nor hides a loss."""
+    day_start = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    row = (
+        await conn.execute(
+            text(
+                """
+                SELECT
+                  (SELECT equity FROM paper_account_snapshots WHERE as_of <= :start
+                   ORDER BY as_of DESC, id DESC LIMIT 1) AS opening,
+                  (SELECT coalesce(sum(amount), 0) FROM paper_account_snapshots
+                   WHERE source = 'deposit' AND as_of > :start AND as_of <= :now) AS deposited
+                """
+            ),
+            {"start": day_start, "now": now},
+        )
+    ).one()
+    return Decimal(row.opening or 0) + Decimal(row.deposited)

@@ -221,7 +221,7 @@ def test_an_unreachable_database_makes_risk_unavailable() -> None:
     [
         ("UPDATE risk_policies SET rationale = 'x'", "append-only"),
         ("DELETE FROM risk_policies", "append-only"),
-        ("TRUNCATE risk_policies", "append-only"),
+        ("TRUNCATE risk_policies CASCADE", "append-only"),
         (
             "INSERT INTO risk_policies (environment, version, contract_version, body, "
             "content_sha256, rationale, created_by) SELECT 'paper', 3, '1', body, "

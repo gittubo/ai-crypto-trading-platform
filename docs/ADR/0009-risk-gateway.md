@@ -1,6 +1,6 @@
 # ADR 0009: Milestone 6: risk gateway
 
-- Status: Accepted (slices A–C implemented; D–E planned)
+- Status: Accepted (slices A–D implemented; E planned)
 - Date: 2026-12-11
 - Context: M5 produces trade intents that carry no size. M6 is the independent,
   deterministic gate every intent must pass before M7's paper executor may act on it.
@@ -155,14 +155,67 @@ Every step but division is exact, and division rounds toward zero. Property test
 with exact fractions that no limit is ever exceeded, and that one more increment would
 exceed one.
 
-## 6. Planned slices
+## 6. Pre-trade checks and circuit breakers (implemented in slice D)
 
-- **D** Pre-trade checks and circuit breakers over stored paper intents:
-  - an append-only `risk_checks` record that approves with a computed quantity, or rejects
-    with every failed check;
-  - duplicate and conflicting intents are rejected;
-  - daily-loss and drawdown breakers;
-  - each outage case (A5) tested to block.
+**A check is a verdict on one stored paper intent** (`POST /risk/checks`, owner only, or
+the system principal that M7's worker will run as). The service:
+- takes an advisory lock, so checks run one at a time and each one sees the approvals
+  before it;
+- returns the existing verdict if the intent already has one. The first verdict is final,
+  so asking again cannot turn a rejection into an approval;
+- runs every check and records every failure, not only the first;
+- appends the verdict to `risk_checks` with the inputs it used: the policy id and version,
+  the account snapshot, the venue rules, the daily baseline, and the sizing caps. It then
+  audits `risk.check_approved` or `risk.check_rejected`.
+
+Nothing here places an order. An approval is good until the intent's `expires_at`, the
+next bar's close. M7's executor will act only on an approval that is still valid.
+
+**The checks.** Each failure is recorded under its name:
+- `decision_integrity`: the stored intent is parsed again and its hash compared. A stored
+  body is never trusted as is.
+- `mode`: only paper intents. Research decisions are not for trading.
+- `timing`: `decided_at ≤ now < expires_at`.
+- `strategy_state`: the version is still in a paper state when checked. Pausing a strategy
+  after it decided blocks the intent.
+- `kill_switch`: engaged blocks everything, exits included. How open positions are handled
+  stays the operator's call (§4).
+- `policy` and `account`: each outage case (A5) is a named failure. These are no policy,
+  an invalid policy, and no, invalid or stale account. An unreachable database gives no
+  verdict at all (`RiskUnavailableError`, 503).
+- `instrument_allowed` and `instrument_rules`: the instrument is in the policy, and the
+  venue's rules at that moment exist and allow trading.
+- For an entry (`open_long`):
+  - `duplicate`: a position is open, or an approved entry is pending, in the instrument;
+  - `conflict`: an approved exit is pending;
+  - `concurrent_positions`: open positions plus pending entries reach the limit;
+  - the breakers;
+  - `sizing` (§5).
+
+  Pending approvals reserve their risk, cash and exposure, so two entries checked one after
+  the other cannot together exceed a limit.
+- For an exit (`close_long`): `duplicate`, `conflict` and `no_position`. The quantity is
+  the whole position, rounded down to the size increment. The breakers do not apply:
+  an exit reduces risk.
+
+**Circuit breakers.** Both are computed from the account each time, so they reset only when
+the day turns (UTC) or equity recovers. Reaching the limit counts as tripped.
+- `daily_loss`: the loss from the day's baseline reaches `max_daily_loss_pct`. The
+  baseline is equity at 00:00 UTC plus deposits since, so new money neither hides a loss
+  nor counts as a gain.
+- `drawdown`: equity is `max_drawdown_pct` or more below the high-water mark.
+
+**The table** is append-only, under a trigger, and only the owner or a system principal may
+write to it. A constraint ties each outcome to its shape:
+- an approval has no failures, a positive quantity and notional, non-null risk and cash,
+  and its policy, account snapshot and expiry;
+- a rejection has at least one failure and no quantities.
+
+The constraint is wrapped in `coalesce(…, false)`, because a CHECK whose expression is NULL
+passes.
+
+## 7. Planned slices
+
 - **E** Web views: publish a policy with re-authentication, see the active policy and its
   history, the kill switch, and risk checks.
 

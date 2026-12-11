@@ -1,4 +1,5 @@
-"""The owner's risk policy (ADR 0009 §2), the kill switch (§4) and the paper account (§5).
+"""The owner's risk policy (ADR 0009 §2), the kill switch (§4), the paper account (§5) and
+pre-trade checks (§6).
 
 Every route is owner-only: agent tokens are never the owner, and no scope grants risk
 access. Engaging the kill switch needs nothing more. Publishing a policy, releasing the
@@ -11,9 +12,10 @@ never echo them; ``authenticate_owner`` does the checking.
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -22,7 +24,7 @@ from app.auth import service as auth_service
 from app.auth.deps import OwnerPrincipal, get_auth_keys, get_engine, utcnow
 from app.auth.service import AuthError, AuthKeys, Principal
 from app.core.logging import get_logger
-from app.risk import account, kill_switch
+from app.risk import account, checks, kill_switch
 from app.risk.policy import Currency, Notional, RiskPolicy
 from app.risk.service import (
     MAX_RATIONALE,
@@ -318,3 +320,89 @@ async def account_deposit(
     except RiskUnavailableError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, exc.reason) from exc
     return _account_view(state)
+
+
+# -- pre-trade checks (ADR 0009 §6) ------------------------------------------------------------
+
+
+class CheckIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision_id: Annotated[int, Field(ge=1)]
+
+
+class CheckOut(BaseModel):
+    id: int
+    decision_id: int
+    instrument: str
+    action: str
+    outcome: str
+    quantity: str | None
+    notional: str | None
+    risk_amount: str | None
+    cash_required: str | None
+    binding_limit: str | None
+    failures: list[dict[str, str]]
+    inputs: dict[str, Any]
+    expires_at: datetime | None
+    evaluated_at: datetime
+    by: str
+    created: bool
+
+
+def _check_out(c: checks.RiskCheck) -> CheckOut:
+    def s(value: Decimal | None) -> str | None:
+        return None if value is None else format(value, "f")
+
+    return CheckOut(
+        id=c.id,
+        decision_id=c.decision_id,
+        instrument=c.instrument,
+        action=c.action,
+        outcome=c.outcome,
+        quantity=s(c.quantity),
+        notional=s(c.notional),
+        risk_amount=s(c.risk_amount),
+        cash_required=s(c.cash_required),
+        binding_limit=c.binding_limit,
+        failures=c.failures,
+        inputs=c.inputs,
+        expires_at=c.expires_at,
+        evaluated_at=c.evaluated_at,
+        by=c.by,
+        created=c.created,
+    )
+
+
+@router.post("/checks", response_model=CheckOut, status_code=status.HTTP_201_CREATED)
+async def run_check(
+    body: CheckIn, principal: OwnerPrincipal, engine: Engine, response: Response
+) -> Any:
+    """Check a stored paper trade intent. The first verdict is final: asking again returns
+    it (200). Nothing here places an order."""
+    try:
+        check = await checks.evaluate_with_engine(engine, principal, body.decision_id, now=utcnow())
+    except LookupError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except checks.NotATradeIntentError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except RiskUnavailableError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, exc.reason) from exc
+    if not check.created:
+        response.status_code = status.HTTP_200_OK
+    return _check_out(check)
+
+
+@router.get("/checks", response_model=list[CheckOut])
+async def list_risk_checks(_: OwnerPrincipal, engine: Engine) -> Any:
+    """Newest first."""
+    async with engine.connect() as conn:
+        return [_check_out(c) for c in await checks.list_checks(conn)]
+
+
+@router.get("/checks/{check_id}", response_model=CheckOut)
+async def get_risk_check(check_id: int, _: OwnerPrincipal, engine: Engine) -> Any:
+    async with engine.connect() as conn:
+        found = await checks.get_check(conn, check_id)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "risk check not found")
+    return _check_out(found)

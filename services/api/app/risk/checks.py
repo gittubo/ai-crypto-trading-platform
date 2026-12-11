@@ -1,0 +1,440 @@
+"""Pre-trade checks and circuit breakers (ADR 0009 §6).
+
+``evaluate`` gives one stored paper trade intent its verdict: approved with a quantity the
+risk engine computed, or rejected with every check that failed. The verdict is stored
+once, append-only, and asking again returns it.
+
+Everything it reads comes from trusted state, inside one transaction held under an
+advisory lock, so two checks never spend the same capacity:
+- the kill switch, the active policy and the newest account snapshot;
+- the venue rules, and the strategy version's lifecycle state;
+- approvals still pending.
+
+It reads nothing an intent says about size, risk or safety. From the intent it takes only
+the instrument, the action, the worst entry price, the stop distance and the assumed costs.
+Outages fail closed, as rejections:
+- an engaged kill switch;
+- no policy, or an invalid one;
+- no account, or an invalid or stale one.
+
+A database that cannot be reached at all raises ``RiskUnavailableError``: nothing is
+approved and nothing can be recorded.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import ROUND_FLOOR, Decimal
+from typing import Any, Final, Literal
+
+from pydantic import ValidationError
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from app.auth.service import Principal, PrincipalKind, audit
+from app.contracts.intents import TradeIntent, parse_decision
+from app.market_data.types import InstrumentRules
+from app.risk import kill_switch
+from app.risk.account import (
+    AccountState,
+    Position,
+    account_state,
+    daily_baseline,
+    instrument_rules,
+)
+from app.risk.policy import RiskPolicy
+from app.risk.service import RiskUnavailableError, StoredPolicy, active_policy
+from app.risk.sizing import Reserved, Sized, SizingInput, size_long
+
+# The lifecycle states a paper intent may be acted on in. app.research.lifecycle is out of
+# reach (risk imports no research code), so a test keeps this equal to the decision
+# engine's PAPER_STATES.
+PAPER_STATES: Final = frozenset({"paper_trading", "eligible_for_review", "approved_for_live"})
+LIST_LIMIT: Final = 200
+
+Check = Literal[
+    "kill_switch",
+    "policy",
+    "account",
+    "decision_integrity",
+    "mode",
+    "timing",
+    "strategy_state",
+    "instrument_allowed",
+    "instrument_rules",
+    "duplicate",
+    "conflict",
+    "concurrent_positions",
+    "daily_loss",
+    "drawdown",
+    "no_position",
+    "sizing",
+]
+
+
+class NotATradeIntentError(Exception):
+    """The decision is a no-trade: there is nothing to check."""
+
+
+@dataclass(frozen=True)
+class RiskCheck:
+    id: int
+    decision_id: int
+    instrument: str
+    action: str
+    outcome: Literal["approved", "rejected"]
+    quantity: Decimal | None
+    notional: Decimal | None
+    risk_amount: Decimal | None
+    cash_required: Decimal | None
+    binding_limit: str | None
+    failures: list[dict[str, str]]
+    inputs: dict[str, Any]
+    expires_at: datetime | None
+    evaluated_at: datetime
+    by: str
+    created: bool  # False when the intent already had its verdict
+
+    @property
+    def approved(self) -> bool:
+        return self.outcome == "approved"
+
+
+_SELECT = """
+    SELECT c.*, p.name AS by FROM risk_checks c JOIN principals p ON p.id = c.principal_id
+"""
+
+
+def _check(row: Any, *, created: bool) -> RiskCheck:
+    return RiskCheck(
+        id=row.id,
+        decision_id=row.decision_id,
+        instrument=row.instrument,
+        action=row.action,
+        outcome=row.outcome,
+        quantity=row.quantity,
+        notional=row.notional,
+        risk_amount=row.risk_amount,
+        cash_required=row.cash_required,
+        binding_limit=row.binding_limit,
+        failures=row.failures,
+        inputs=row.inputs,
+        expires_at=row.expires_at,
+        evaluated_at=row.evaluated_at,
+        by=row.by,
+        created=created,
+    )
+
+
+async def get_check(conn: AsyncConnection, check_id: int) -> RiskCheck | None:
+    row = (await conn.execute(text(_SELECT + " WHERE c.id = :id"), {"id": check_id})).one_or_none()
+    return None if row is None else _check(row, created=False)
+
+
+async def list_checks(conn: AsyncConnection, limit: int = LIST_LIMIT) -> list[RiskCheck]:
+    rows = await conn.execute(text(_SELECT + " ORDER BY c.id DESC LIMIT :n"), {"n": limit})
+    return [_check(r, created=False) for r in rows]
+
+
+@dataclass(frozen=True)
+class _Pending:
+    """An approved check whose intent has not expired: capacity it will use."""
+
+    instrument: str
+    action: str
+    notional: Decimal
+    risk_amount: Decimal
+    cash_required: Decimal
+
+
+async def _pending(conn: AsyncConnection, now: datetime) -> list[_Pending]:
+    rows = await conn.execute(
+        text(
+            "SELECT instrument, action, notional, risk_amount, cash_required FROM risk_checks "
+            "WHERE outcome = 'approved' AND expires_at > :now ORDER BY id"
+        ),
+        {"now": now},
+    )
+    return [
+        _Pending(r.instrument, r.action, r.notional, r.risk_amount, r.cash_required) for r in rows
+    ]
+
+
+def _reserved(pending: list[_Pending]) -> Reserved:
+    opens = [p for p in pending if p.action == "open_long"]
+    return Reserved(
+        open_risk=sum((p.risk_amount for p in opens), Decimal(0)),
+        cash=sum((p.cash_required for p in opens), Decimal(0)),
+        exposure=tuple((p.instrument.split("-")[0], p.notional) for p in opens),
+    )
+
+
+def _dec(value: Decimal) -> str:
+    return format(value, "f")
+
+
+class _Verdict:
+    def __init__(self, now: datetime) -> None:
+        self.failures: list[dict[str, str]] = []
+        self.inputs: dict[str, Any] = {"evaluated_at": now.isoformat()}
+
+    def fail(self, check: Check, detail: str) -> None:
+        self.failures.append({"check": check, "detail": detail})
+
+
+def _breakers(v: _Verdict, policy: RiskPolicy, account: AccountState, baseline: Decimal) -> None:
+    """Daily loss (since 00:00 UTC, net of deposits) and drawdown from the high-water mark.
+    Both are computed from the account each time, so they reset only when the day turns or
+    equity recovers. At the limit counts as tripped."""
+    equity = account.equity
+    loss = baseline - equity
+    v.inputs["daily_baseline"] = _dec(baseline)
+    if baseline > 0 and loss * 100 >= baseline * policy.max_daily_loss_pct:
+        v.fail(
+            "daily_loss",
+            f"down {_dec(loss)} today from {_dec(baseline)}, "
+            f"limit {_dec(policy.max_daily_loss_pct)}%",
+        )
+    hwm = account.high_water_mark
+    if (hwm - equity) * 100 >= hwm * policy.max_drawdown_pct:
+        v.fail(
+            "drawdown",
+            f"equity {_dec(equity)} is at least {_dec(policy.max_drawdown_pct)}% below the "
+            f"high-water mark {_dec(hwm)}",
+        )
+
+
+def _size(
+    v: _Verdict,
+    policy: RiskPolicy,
+    account: AccountState,
+    rules: InstrumentRules,
+    intent: TradeIntent,
+    reserved: Reserved,
+) -> Sized | None:
+    if intent.exit_policy is None:  # the contract requires one for open_long
+        v.fail("decision_integrity", "an entry without a stop cannot be sized")
+        return None
+    request = SizingInput(
+        instrument=intent.instrument,
+        entry_price=intent.entry.worst_price,
+        stop_distance_pct=intent.exit_policy.stop_loss.distance_pct,
+        round_trip_bps=intent.expected_costs.round_trip_bps,
+    )
+    result = size_long(policy, account, rules, request, reserved)
+    v.inputs["sizing"] = {
+        "entry_price": _dec(request.entry_price),
+        "stop_distance_pct": _dec(request.stop_distance_pct),
+        "round_trip_bps": _dec(request.round_trip_bps),
+        "reserved_open_risk": _dec(reserved.open_risk),
+        "reserved_cash": _dec(reserved.cash),
+        "caps": {k: _dec(c) for k, c in result.caps.items()},
+    }
+    if isinstance(result, Sized):
+        return result
+    v.fail("sizing", f"{result.reason}: {result.detail}")
+    return None
+
+
+def _whole_increments(quantity: Decimal, rules: InstrumentRules) -> Decimal:
+    inc = rules.size_increment
+    return (quantity / inc).to_integral_value(rounding=ROUND_FLOOR) * inc
+
+
+async def evaluate(
+    conn: AsyncConnection, principal: Principal, decision_id: int, *, now: datetime
+) -> RiskCheck:
+    """The verdict on ``decision_id``, computed and stored on first request. Raises
+    ``LookupError`` for an unknown decision and ``NotATradeIntentError`` for a no-trade."""
+    if principal.kind not in (PrincipalKind.OWNER, PrincipalKind.SYSTEM):
+        raise PermissionError("only the owner or the system may run risk checks")
+    await conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('risk_checks'))"))
+    existing = (
+        await conn.execute(text(_SELECT + " WHERE c.decision_id = :d"), {"d": decision_id})
+    ).one_or_none()
+    if existing is not None:
+        return _check(existing, created=False)
+    row = (
+        await conn.execute(
+            text(
+                "SELECT d.*, v.state AS version_state FROM trade_decisions d "
+                "JOIN strategy_versions v ON v.id = d.version_id WHERE d.id = :id"
+            ),
+            {"id": decision_id},
+        )
+    ).one_or_none()
+    if row is None:
+        raise LookupError(f"decision {decision_id} not found")
+    if row.kind != "trade_intent":
+        raise NotATradeIntentError(f"decision {decision_id} is a no-trade")
+
+    v = _Verdict(now)
+    instrument, action = row.instrument, row.action
+
+    # The intent: re-verified against its hash, never trusted as stored.
+    intent: TradeIntent | None = None
+    try:
+        parsed = parse_decision(row.body)
+        if isinstance(parsed, TradeIntent) and parsed.content_hash() == row.content_sha256:
+            intent = parsed
+        else:
+            v.fail("decision_integrity", "the stored intent does not match its hash")
+    except ValidationError:
+        v.fail("decision_integrity", "the stored intent no longer validates")
+    if row.mode != "paper":
+        v.fail("mode", f"a {row.mode} decision is not for trading")
+    if intent is not None and not intent.decided_at <= now < intent.expires_at:
+        v.fail(
+            "timing",
+            f"the intent is valid from {intent.decided_at.isoformat()} "
+            f"until {intent.expires_at.isoformat()}",
+        )
+    if row.version_state not in PAPER_STATES:
+        v.fail("strategy_state", f"the strategy version is now {row.version_state}")
+
+    # Outages fail closed.
+    switch = await kill_switch.current_state(conn)
+    if switch.engaged:
+        by = switch.last.by if switch.last else "?"
+        reason = switch.last.reason if switch.last else "?"
+        v.fail("kill_switch", f"engaged by {by}: {reason}")
+    stored_policy: StoredPolicy | None = None
+    policy: RiskPolicy | None = None
+    try:
+        stored_policy = await active_policy(conn, "paper")
+        policy = stored_policy.policy
+        if policy is None:  # active_policy only returns verified policies; fail closed
+            raise RiskUnavailableError("invalid_policy", "the active policy did not verify")
+        v.inputs["policy"] = {"id": stored_policy.id, "version": stored_policy.version}
+    except RiskUnavailableError as exc:
+        stored_policy, policy = None, None
+        v.fail("policy", f"{exc.reason}: {exc.detail}")
+    account: AccountState | None = None
+    try:
+        max_age = policy.max_state_age_seconds if policy is not None else None
+        account = await account_state(conn, now=now, max_age_seconds=max_age)
+        v.inputs["account_snapshot_id"] = account.snapshot_id
+    except RiskUnavailableError as exc:
+        v.fail("account", f"{exc.reason}: {exc.detail}")
+
+    if policy is not None and instrument not in policy.allowed_instruments:
+        v.fail("instrument_allowed", f"{instrument} is not in the policy")
+    rules = await instrument_rules(conn, instrument, now)
+    if rules is None:
+        v.fail("instrument_rules", f"no venue rules for {instrument}")
+    elif not rules.trading_enabled:
+        v.fail("instrument_rules", f"the venue has disabled {instrument}")
+    else:
+        v.inputs["rules"] = {
+            "size_increment": _dec(rules.size_increment),
+            "min_notional": None if rules.min_notional is None else _dec(rules.min_notional),
+        }
+
+    pending = await _pending(conn, now)
+    same = [p for p in pending if p.instrument == instrument]
+    held: Position | None = None
+    if account is not None:
+        held = next((p for p in account.positions if p.instrument == instrument), None)
+
+    quantity = notional = risk_amount = cash_required = None
+    binding: str | None = None
+    if action == "open_long":
+        if held is not None:
+            v.fail("duplicate", f"a position in {instrument} is already open")
+        if any(p.action == "open_long" for p in same):
+            v.fail("duplicate", f"an approved entry in {instrument} is still pending")
+        if any(p.action == "close_long" for p in same):
+            v.fail("conflict", f"an approved exit from {instrument} is still pending")
+        if policy is not None and account is not None:
+            opens = len(account.positions) + sum(p.action == "open_long" for p in pending)
+            if opens >= policy.max_concurrent_positions:
+                v.fail(
+                    "concurrent_positions",
+                    f"{opens} open or pending, limit {policy.max_concurrent_positions}",
+                )
+            _breakers(v, policy, account, await daily_baseline(conn, now))
+            if intent is not None and rules is not None and rules.trading_enabled:
+                sized = _size(v, policy, account, rules, intent, _reserved(pending))
+                if sized is not None:
+                    quantity, notional = sized.quantity, sized.notional
+                    risk_amount, cash_required = sized.risk_amount, sized.cash_required
+                    binding = sized.binding
+    else:  # close_long: an exit reduces risk, so the breakers do not block it
+        if any(p.action == "close_long" for p in same):
+            v.fail("duplicate", f"an approved exit from {instrument} is still pending")
+        if any(p.action == "open_long" for p in same):
+            v.fail("conflict", f"an approved entry in {instrument} is still pending")
+        if account is not None and held is None:
+            v.fail("no_position", f"no open position in {instrument}")
+        if held is not None and rules is not None and intent is not None:
+            quantity = _whole_increments(held.quantity, rules)
+            if quantity <= 0:
+                v.fail("sizing", "the position is smaller than one size increment")
+            notional = quantity * intent.entry.worst_price
+            risk_amount = cash_required = Decimal(0)
+
+    approved = not v.failures and quantity is not None and quantity > 0
+    if not approved and not v.failures:  # cannot happen; fail closed all the same
+        v.fail("sizing", "no quantity could be computed")
+    stored_id = (
+        await conn.execute(
+            text(
+                """
+                INSERT INTO risk_checks (decision_id, instrument, action, expires_at, outcome,
+                  quantity, notional, risk_amount, cash_required, binding_limit, failures,
+                  inputs, policy_id, account_snapshot_id, evaluated_at, principal_id)
+                VALUES (:d, :i, :a, :x, :o, :q, :n, :r, :c, :b, CAST(:f AS jsonb),
+                  CAST(:inputs AS jsonb), :pol, :acct, :t, :p)
+                RETURNING id
+                """
+            ),
+            {
+                "d": decision_id,
+                "i": instrument,
+                "a": action,
+                "x": None if intent is None else intent.expires_at,
+                "o": "approved" if approved else "rejected",
+                "q": quantity if approved else None,
+                "n": notional if approved else None,
+                "r": risk_amount if approved else None,
+                "c": cash_required if approved else None,
+                "b": binding if approved else None,
+                "f": json.dumps(v.failures),
+                "inputs": json.dumps(v.inputs, sort_keys=True),
+                "pol": None if stored_policy is None else stored_policy.id,
+                "acct": None if account is None else account.snapshot_id,
+                "t": now,
+                "p": principal.id,
+            },
+        )
+    ).scalar_one()
+    await audit(
+        conn,
+        actor=principal.name,
+        action="risk.check_approved" if approved else "risk.check_rejected",
+        payload={
+            "check_id": stored_id,
+            "decision_id": decision_id,
+            "instrument": instrument,
+            "action": action,
+            "quantity": _dec(quantity) if approved and quantity is not None else None,
+            "failed": sorted({f["check"] for f in v.failures}),
+        },
+    )
+    created = (await conn.execute(text(_SELECT + " WHERE c.id = :id"), {"id": stored_id})).one()
+    return _check(created, created=True)
+
+
+async def evaluate_with_engine(
+    engine: AsyncEngine, principal: Principal, decision_id: int, *, now: datetime
+) -> RiskCheck:
+    """``evaluate`` in its own transaction. An unreachable database is a
+    ``RiskUnavailableError``: no verdict, so nothing is approved."""
+    try:
+        async with engine.begin() as conn:
+            return await evaluate(conn, principal, decision_id, now=now)
+    except (DBAPIError, OSError) as exc:
+        raise RiskUnavailableError("database_unavailable", type(exc).__name__) from exc

@@ -15,7 +15,16 @@ from pydantic import ValidationError
 from app.market_data.types import InstrumentRules
 from app.risk.account import AccountState, Position
 from app.risk.policy import RiskPolicy
-from app.risk.sizing import LIMITS, Sized, SizingInput, Unsized, size_long, unit_cash, unit_risk
+from app.risk.sizing import (
+    LIMITS,
+    Reserved,
+    Sized,
+    SizingInput,
+    Unsized,
+    size_long,
+    unit_cash,
+    unit_risk,
+)
 from tests.risk.test_policy import example
 
 D = Decimal
@@ -78,6 +87,30 @@ def test_risk_per_trade_sets_the_size_and_rounds_down() -> None:
     assert result.notional == D("2272.00")
     assert result.risk_amount == D("22.72") * D("2.2") <= D(50)
     assert result.cash_required == D("22.72") * D("100.1")
+
+
+@pytest.mark.parametrize(
+    ("reserved", "binding", "quantity"),
+    [
+        # Open risk 2% of 10 000 = 200, 180 of it held: 20 / 2.2 = 9.09.
+        (Reserved(open_risk=D(180)), "open_risk", D("9.09")),
+        # 9 900 of the cash held: 100 / 100.1 = 0.99.
+        (Reserved(cash=D(9900)), "cash", D("0.99")),
+        # BTC exposure 30% of 10 000 = 3 000, 2 900 of it held: 100 / 100 = 1.
+        (Reserved(exposure=(("BTC", D(1900)), ("BTC", D(1000)))), "asset_exposure", D("1")),
+        # Held in another asset: no effect on BTC.
+        (Reserved(exposure=(("ETH", D(2900)),)), "risk_per_trade", D("22.72")),
+    ],
+)
+def test_pending_approvals_reduce_the_room(reserved: Reserved, binding: str, quantity: D) -> None:
+    result = size_long(policy(), account(), rules(), request(), reserved)
+    assert isinstance(result, Sized), result
+    assert (result.binding, result.quantity) == (binding, quantity)
+
+
+def test_fully_reserved_capacity_refuses() -> None:
+    result = size_long(policy(), account(), rules(), request(), Reserved(cash=D(10000)))
+    assert isinstance(result, Unsized) and result.reason == "no_capacity"
 
 
 def test_a_tight_stop_is_capped_by_notional() -> None:

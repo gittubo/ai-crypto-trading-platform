@@ -190,7 +190,11 @@ Slices ([ADR 0009](ADR/0009-risk-gateway.md)):
   - loading fails closed: no, invalid or stale account.
 
   Venue instrument rules apply point in time. Sizing is pure `Decimal`: the smallest of six caps, rounded down to the size increment, using adverse prices and costs. Property tests check every limit exactly.
-- **D** Pre-trade checks and circuit breakers that record approvals or rejections; duplicate and conflicting intents rejected; every outage case **(A5)** blocks.
+- **D ✅** Pre-trade checks and circuit breakers:
+  - one append-only verdict per paper intent, approving with a computed quantity or rejecting with every failed check;
+  - duplicate and conflicting intents are rejected, and pending approvals reserve capacity;
+  - daily-loss and drawdown breakers, which never block an exit;
+  - every outage case **(A5)** blocks.
 - **E** Web views: policy publishing with re-authentication, history, kill switch, risk checks.
 
 ### M7: Paper execution and reconciliation
