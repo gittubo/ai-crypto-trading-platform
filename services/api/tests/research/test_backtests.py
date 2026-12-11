@@ -201,7 +201,7 @@ def test_a_run_charges_its_trials_first_then_earns_evidence(owner: REnv) -> None
     assert run["status"] == "queued" and run["label"] == "backtest"
     assert run["trial_count"] == TRIALS and run["first_ordinal"] == 1
     assert run["costs"] == {"fee_bps": 10.0, "half_spread_bps": 5.0, "slippage_bps": 5.0}
-    assert (run["engine_version"], run["policy_version"]) == ("1", "1")
+    assert (run["engine_version"], run["policy_version"]) == ("2", "1")
     assert run["code_revision"] is None
     assert len(run["snapshot_sha256"]) == 64 and len(run["spec_hash"]) == 64
     # Charged before anything ran: every trial exists, registered.

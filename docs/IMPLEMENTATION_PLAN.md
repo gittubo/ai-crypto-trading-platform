@@ -116,7 +116,7 @@ In progress, details in [ADR 0006](ADR/0006-strategy-spec-and-registry.md):
   decides every one. Knowledge-base text is withheld from readers without
   `knowledge:read`.
 
-### M4: Backtesting and validation
+### M4: Backtesting and validation ✅
 Event-driven engine over dataset snapshots, a conservative cost and fill model **(+A9)**,
 chronological splits, walk-forward, baselines (no-trade, buy-and-hold), metric suite,
 look-ahead property tests **(+A8)**, regression fixtures.

@@ -144,6 +144,8 @@ def test_with_too_few_trades_nothing_is_chosen_and_the_holdout_is_unused() -> No
     assert report.chosen is None and report.out_of_sample is None
     assert report.trials == 4
     assert any("holdout was not used" in c for c in report.caveats)
+    # Nothing was chosen, so there is no in-sample result to call biased.
+    assert not any("best of" in c for c in report.caveats)
 
 
 def test_too_few_bars_for_the_warm_up_is_refused() -> None:

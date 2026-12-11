@@ -252,7 +252,7 @@ def split_validation(
         holdout = _evaluate("out_of_sample", spec, chosen.params, bars, split, len(bars), costs)
     profitable = sum(e.comparison.strategy.net_return_pct > 0 for e in in_sample)
     caveats = []
-    if len(grid) > 1:
+    if len(grid) > 1 and chosen is not None:
         caveats.append(
             f"The in-sample result is the best of {len(grid)} configurations, so it is "
             "biased upwards; expect the out-of-sample result to be worse."
