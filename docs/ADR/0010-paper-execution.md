@@ -1,0 +1,161 @@
+# ADR 0010: Milestone 7: paper execution and reconciliation
+
+- Status: Accepted (slice A implemented)
+- Date: 2026-12-11
+- Context: M6 approves or rejects each paper trade intent and sizes the approvals. M7
+  turns approvals into simulated orders and fills, keeps the paper account from those
+  fills, and reconciles local order state against the venue's. Rules that apply:
+  - CLAUDE.md §2: live trading stays disabled, and the system fails closed.
+  - CLAUDE.md §8 and blueprint §4.8:
+    - idempotent client order ids;
+    - a durable order state machine;
+    - partial fills;
+    - reconciliation before any retry after a timeout;
+    - the venue is authoritative for fills and balances.
+  - Plan amendments:
+    - A3: execution runs in its own worker process;
+    - A9: a conservative paper fill model;
+    - A12: alerts are durable records first.
+  - D11: alerts are Postgres records, then Telegram.
+
+  M7 acceptance (blueprint §12):
+  - no real order can be sent;
+  - timeouts and duplicate events are handled safely;
+  - fees and slippage are represented;
+  - paper results are visibly labelled as simulated.
+
+## 1. What M7 does not do
+
+- **No live adapter is written.** The only `ExecutionAdapter` is the paper venue.
+- **No exchange keys are read, stored or configured.**
+- `require_paper(adapter)` runs before every order. It refuses an adapter that reports
+  itself live, and it calls `require_live_trading_permitted`, which always raises in this
+  build (ADR 0002). So even a future live adapter could not be used by accident.
+- **D1b, the trading venue, stays the owner's decision.** The paper venue fills against
+  the stored public candles (D1a, Coinbase Exchange). It makes no assumption about where
+  live orders would go.
+- **D4 says "one VPS from M7".** Its region is chosen with D1b, so the deployment is
+  deferred until the owner decides D1b. Everything in M7 runs locally and in CI.
+
+## 2. The adapter interface (slice A)
+
+`app.execution.adapter.ExecutionAdapter` is venue-neutral. Everything specific to a venue
+stays behind it.
+
+| Call | Contract |
+|---|---|
+| `place(request)` | Idempotent on `client_order_id`: placing an id twice returns the first order and never creates a second. |
+| `lookup(client_order_id)` | The venue's view of the order, or `None` if the venue never received it. |
+| `cancel(client_order_id)` | Cancels what is left. Fills already made stay. |
+| `fills(client_order_id)` | Every fill, each with a venue fill id that is unique and stable. |
+
+Balances and health join the interface with reconciliation in slice D.
+
+A send whose outcome is not known (a timeout, a dropped connection) raises
+`OrderOutcomeUnknownError`. The order then becomes `unknown`, and nothing is sent again for
+it until `lookup` has answered (§4).
+
+## 3. Client order ids (slice A)
+
+A client order id is a UUID derived from what the order is for:
+`uuid5(namespace, "<purpose>:<key>")`. There are three purposes:
+- `decision`: keyed by the intent's `decision_key`;
+- `stop` and `take_profit`: keyed by the position they protect.
+
+So one decision can only ever become one order. A retry, a duplicate job or a restarted
+worker produces the same id, and the venue's idempotency turns a repeat into a lookup.
+
+A UUID suits every venue we may meet. It fits the common 36-character limit, and
+Coinbase requires one.
+
+## 4. The order state machine (slice A)
+
+```
+pending_submit ──► unknown ──► (lookup: not at the venue) ──► pending_submit
+      │               │
+      ▼               ▼
+open ─► partially_filled ─► filled
+  │            │
+  └────────────┴─► cancelled | expired
+pending_submit/unknown ─► rejected
+```
+
+- **Written ahead.** An order is recorded as `pending_submit` before it is sent. A crash
+  between the record and the send leaves a known order to reconcile, never an unknown one.
+- **Terminal states:** `filled`, `cancelled`, `rejected` and `expired`. Nothing leaves
+  them. A cancelled or expired order may carry partial fills.
+- **A timeout makes an order `unknown`.** The next step is always `lookup`:
+  - If the venue has the order, its state is adopted.
+  - If the venue has never seen it, the order may be sent again with the same client order
+    id, at most `MAX_SUBMIT_ATTEMPTS` (3) times in all. After that it is `rejected` as
+    `not_placed`. Nothing is retried blind.
+- **The venue's snapshot decides the state.** The filled quantity never decreases.
+  - A snapshot older than the last one applied is ignored, which handles out-of-order
+    delivery.
+  - An identical one is a no-op, which handles duplicates.
+  - A snapshot that contradicts a terminal state raises `ReconciliationMismatchError`, and
+    so does one that is impossible: filled above the quantity, `open` yet fully filled, or
+    `rejected` with fills. Slice D turns that error into an alert and stops new orders.
+- **Fills are matched by venue fill id.** A repeated fill is ignored. The same id with
+  different content is a mismatch.
+
+## 5. The paper fill model (slice A, A9)
+
+The paper venue fills against stored candles. Each fill uses only a candle that has closed
+at or after the order's `not_before`.
+
+**Costs.** For each component, the model uses the larger of the intent's expected costs and
+a fixed floor:
+
+| Floor | Value |
+|---|---|
+| Fee, every fill, taker or maker | 60 bps |
+| Half spread | 5 bps |
+| Slippage | 10 bps |
+
+These floors are a modelling choice, not a risk limit. The fee is set high on purpose
+while D1b is open, and is revisited when a venue is chosen. Paper can therefore only be
+as optimistic as the research that proposed the trade, never more.
+
+**Order types.**
+- **Market** (the intent's `market_next_open`). It fills at the open of the first bar that
+  starts at or after `not_before`:
+  - buy at `open × (1 + half spread + slippage)`, rounded up to the price increment;
+  - sell at `open × (1 − …)`, rounded down.
+
+  If that price is beyond the intent's `worst_price`, nothing fills
+  (`price_protection`). The order may not fill on a bar that closes after `expires_at`.
+- **Stop (sell)**, the protective stop. It triggers when a bar's low reaches the stop, and
+  fills at `min(open, stop)` less spread and slippage. A gap through the stop fills at the
+  open, not at the stop.
+- **Limit (sell)**, the take profit. It fills only if the bar's high trades *through* the
+  limit (strictly above), and then at the limit. It never fills at the touch, and no price
+  improvement is assumed.
+
+**Volume.** One bar fills at most 10% of its volume (`MAX_PARTICIPATION`), rounded down to
+the size increment. That cap is what produces partial fills:
+- a market order fills on one bar only, and its remainder expires;
+- stops and take profits keep working bar after bar until they are filled.
+
+A fill below one size increment or below the venue's minimum notional does not happen.
+
+All arithmetic is exact `Decimal`. Prices round against the trader, and fees round up to
+1e-8 of the quote currency.
+
+## 6. Slices
+
+| Slice | Delivers |
+|---|---|
+| **A** ✅ | This ADR; venue-neutral order types; the adapter protocol and `require_paper`; client order ids; the state machine; the paper fill model. Pure code, property tests. |
+| **B** | Migration: the local `orders`, `order_events` and `fills` tables, append-only, and the paper venue's own book. The paper adapter. The executor: it acts only on an unexpired approval, checks the kill switch before recording and again before sending, writes ahead, then sends. |
+| **C** | Portfolio accounting. Fills, marks, stops and take profits become paper account snapshots (new sources, by migration). Fees and realised and unrealised PnL are kept per strategy version. |
+| **D** | Reconciliation and alerts (A12, D11). Unknown and open orders are looked up by client order id, and fills and balances are compared with the venue. A mismatch records an alert and stops new orders. Owner acknowledgement. Telegram delivery is designed but needs an owner-provided bot token. |
+| **E** | The execution worker process (A3): its own CLI command and compose service, running only the execution job kinds. A test checks that its import closure holds no model client. PnL attribution reports. |
+| **F** | Web views: orders, fills, positions, PnL and alerts, each labelled "Simulated (paper)". |
+
+## Consequences
+
+- One decision can only ever be one order, so idempotency starts from the decision log.
+- Paper fills are deliberately pessimistic. A strategy that only works at the touch, or
+  with zero costs, will look worse in paper than in research, which is the point.
+- The fee floor will be wrong for whichever venue the owner chooses, and is revisited then.

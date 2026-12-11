@@ -206,6 +206,26 @@ Paper adapter behind the same interface as live adapters, order state machine, i
 client order IDs, partial fills, reconciliation, PnL attribution, alerting channel
 **(+A12)**, execution worker process isolation **(+A3)**. The live adapter is not written.
 
+Slices ([ADR 0010](ADR/0010-paper-execution.md)):
+- **A ✅** Pure execution core:
+  - venue-neutral order and fill types, and the adapter protocol;
+  - `require_paper`, which refuses a live adapter or a non-paper mode before every order;
+  - client order ids derived from the decision key (UUIDv5), so one decision is one order;
+  - the order state machine. It writes ahead, makes a timeout `unknown`, and resends only
+    after a lookup finds nothing. Stale and duplicate snapshots are ignored, and
+    contradictions are mismatches;
+  - the conservative paper fill model **(A9)**: it crosses the spread plus slippage,
+    never fills a limit at the touch, fills a gapped stop at the open, caps each bar at
+    10% of its volume (hence partial fills), and applies cost floors.
+- **B** Order tables (append-only), the paper venue's book, the paper adapter, and the executor (acts
+  only on unexpired approvals; kill switch before record and before send).
+- **C** Portfolio accounting from fills, marks, stops and take profits; fees and PnL per strategy version.
+- **D** Reconciliation and alerts **(A12, D11)**: mismatches record an alert and stop new orders.
+- **E** Execution worker process **(A3)** and PnL attribution.
+- **F** Web views labelled "Simulated (paper)".
+
+The VPS deployment (D4) waits for D1b, which is the owner's decision.
+
 ### M8: Monitoring and research loop
 Health and drift monitors, auto-pause on predefined conditions, research tasks that create
 new versions only, version comparison.

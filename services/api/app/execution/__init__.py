@@ -1,7 +1,6 @@
-"""Order execution: reserved, and deliberately empty until Milestone 7 (ADR 0008 §2).
+"""Order execution on the paper venue (ADR 0010).
 
-This package holds no code yet. It exists so that the architecture contracts in
-pyproject.toml can name it today. Nothing that calls a model may import it, and it may
-never import a model client. Those rules therefore bind from the first line written
-here. Do not add order placement here before M7's design and safety review.
+Nothing that calls a model may import this package, and it never imports a model client
+or the decision engine (pyproject.toml contracts, tests/test_architecture.py). No live
+adapter exists: ``adapter.require_paper`` runs before every order and refuses one.
 """

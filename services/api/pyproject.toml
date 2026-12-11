@@ -78,6 +78,7 @@ type = "layers"
 layers = [
     "app.main | app.cli",
     "app.api",
+    "app.execution",
     "app.risk",
     "app.explanations",
     "app.decisions",
@@ -176,7 +177,26 @@ source_modules = ["app.execution"]
 forbidden_modules = [
     "app.knowledge",
     "app.research",
+    "app.decisions",
     "app.explanations",
+    "anthropic",
+    "openai",
+]
+
+[[tool.importlinter.contracts]]
+# ADR 0010 §4-5: the order state machine and the paper fill model are pure functions, so
+# they are tested exhaustively without a database and behave the same in every caller.
+name = "The execution core is pure: no database, jobs, network or model clients"
+type = "forbidden"
+source_modules = ["app.execution.types", "app.execution.orders", "app.execution.fill_model"]
+forbidden_modules = [
+    "app.db",
+    "app.jobs",
+    "app.auth",
+    "app.core.config",
+    "app.risk",
+    "sqlalchemy",
+    "httpx",
     "anthropic",
     "openai",
 ]
