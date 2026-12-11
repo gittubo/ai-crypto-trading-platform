@@ -21,7 +21,14 @@ from app.auth.service import Principal, audit
 from app.risk.policy import RiskPolicy
 
 Environment = Literal["paper"]
-Unavailable = Literal["no_policy", "invalid_policy", "database_unavailable"]
+Unavailable = Literal[
+    "no_policy",
+    "invalid_policy",
+    "database_unavailable",
+    "no_account",  # the owner has not funded the paper account
+    "invalid_account",  # the newest snapshot does not parse or does not add up
+    "stale_account",  # positions valued at marks older than max_state_age_seconds
+]
 MAX_RATIONALE: Final = 2000
 LIST_LIMIT: Final = 200
 

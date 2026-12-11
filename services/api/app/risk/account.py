@@ -1,0 +1,233 @@
+"""Trusted paper account state and instrument rules (ADR 0009 §5).
+
+The account is an append-only list of snapshots. Each one holds cash, equity, the
+high-water mark and the open positions, valued at marks taken at ``as_of``. Risk sizes
+only from the newest snapshot, and never from anything an intent or a model says about the
+account.
+
+Until M7 the only writer is the owner's deposit. Deposits are re-authenticated by the API,
+checked here and again by a database trigger, which also checks the arithmetic. Loading
+fails closed: a missing, unparseable, inconsistent or stale snapshot raises
+``RiskUnavailableError``.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Annotated, Any, Final
+
+from pydantic import Field, ValidationError, model_validator
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from app.auth.service import Principal, audit
+from app.contracts.intents import Dec, Instrument, UtcTime, _Model
+from app.market_data import repository as market_repo
+from app.market_data.ingest import PROVIDER
+from app.market_data.types import InstrumentRules
+from app.risk.policy import MAX_NOTIONAL, Currency, Notional, _at_most_places
+from app.risk.service import RiskUnavailableError
+
+MAX_NOTE: Final = 2000
+MAX_POSITIONS: Final = 50
+
+Money = Annotated[Dec, Field(ge=0, le=MAX_NOTIONAL), _at_most_places(18)]
+Price = Annotated[Dec, Field(gt=0, le=MAX_NOTIONAL), _at_most_places(18)]
+Quantity = Annotated[Dec, Field(gt=0, le=MAX_NOTIONAL), _at_most_places(18)]
+
+
+class AccountConflictError(Exception):
+    """The deposit does not fit the account as it stands."""
+
+
+class Position(_Model):
+    """An open long spot position, valued at ``mark_price``."""
+
+    instrument: Instrument
+    quantity: Quantity
+    entry_price: Price
+    stop_price: Price
+    mark_price: Price
+
+    @property
+    def base_asset(self) -> str:
+        return self.instrument.split("-")[0]
+
+    @property
+    def value(self) -> Decimal:
+        return self.quantity * self.mark_price
+
+    @property
+    def open_risk(self) -> Decimal:
+        """What is lost from the mark if the stop is hit; nothing once the stop is at or
+        above the mark (it would already have triggered)."""
+        return self.quantity * max(self.mark_price - self.stop_price, Decimal(0))
+
+
+class AccountState(_Model):
+    snapshot_id: Annotated[int, Field(ge=1)]
+    quote_currency: Currency
+    cash: Money
+    equity: Money
+    high_water_mark: Annotated[Dec, Field(gt=0, le=MAX_NOTIONAL), _at_most_places(18)]
+    positions: Annotated[list[Position], Field(max_length=MAX_POSITIONS)]
+    as_of: UtcTime
+
+    @model_validator(mode="after")
+    def _adds_up(self) -> AccountState:
+        instruments = [p.instrument for p in self.positions]
+        if len(set(instruments)) != len(instruments):
+            raise ValueError("one position per instrument")
+        foreign = [i for i in instruments if i.split("-")[1] != self.quote_currency]
+        if foreign:
+            raise ValueError(f"positions not quoted in {self.quote_currency}: {foreign}")
+        if self.equity != self.cash + sum((p.value for p in self.positions), Decimal(0)):
+            raise ValueError("equity must equal cash plus the positions at their marks")
+        if self.high_water_mark < self.equity:
+            raise ValueError("the high-water mark may not be below equity")
+        return self
+
+    def exposure(self, base_asset: str) -> Decimal:
+        """Value of the positions in ``base_asset``, at their marks."""
+        return sum((p.value for p in self.positions if p.base_asset == base_asset), Decimal(0))
+
+    @property
+    def open_risk(self) -> Decimal:
+        return sum((p.open_risk for p in self.positions), Decimal(0))
+
+
+class _Deposit(_Model):
+    amount: Notional
+    quote_currency: Currency
+
+
+_SELECT = """
+    SELECT id, quote_currency, cash, equity, high_water_mark, positions, as_of
+    FROM paper_account_snapshots ORDER BY id DESC LIMIT 1
+"""
+
+
+def _parse(row: Any) -> AccountState:
+    try:
+        return AccountState.model_validate(
+            {
+                "snapshot_id": row.id,
+                "quote_currency": row.quote_currency,
+                "cash": row.cash,
+                "equity": row.equity,
+                "high_water_mark": row.high_water_mark,
+                "positions": row.positions,
+                "as_of": row.as_of,
+            }
+        )
+    except ValidationError as exc:
+        errors = "; ".join(e["msg"] for e in exc.errors()[:3])
+        raise RiskUnavailableError("invalid_account", f"snapshot {row.id}: {errors}") from exc
+
+
+async def account_state(
+    conn: AsyncConnection, *, now: datetime | None = None, max_age_seconds: int | None = None
+) -> AccountState:
+    """The newest snapshot, verified. With ``max_age_seconds`` (the policy's), a snapshot
+    holding positions must be younger than that at ``now``. Cash alone needs no prices, so a
+    cash-only account does not go stale."""
+    row = (await conn.execute(text(_SELECT))).one_or_none()
+    if row is None:
+        raise RiskUnavailableError("no_account", "the owner has not funded the paper account")
+    state = _parse(row)
+    if max_age_seconds is not None and state.positions:
+        if now is None:
+            raise ValueError("now is required with max_age_seconds")
+        if now - state.as_of > timedelta(seconds=max_age_seconds):
+            raise RiskUnavailableError(
+                "stale_account",
+                f"positions valued at {state.as_of.isoformat()}, older than {max_age_seconds}s",
+            )
+    return state
+
+
+async def load_account_state(
+    engine: AsyncEngine, *, now: datetime | None = None, max_age_seconds: int | None = None
+) -> AccountState:
+    """``account_state`` on its own connection; a database failure is a
+    ``RiskUnavailableError`` too."""
+    try:
+        async with engine.connect() as conn:
+            return await account_state(conn, now=now, max_age_seconds=max_age_seconds)
+    except (DBAPIError, OSError) as exc:
+        raise RiskUnavailableError("database_unavailable", type(exc).__name__) from exc
+
+
+async def deposit(
+    conn: AsyncConnection,
+    principal: Principal,
+    *,
+    amount: Decimal,
+    quote_currency: str,
+    note: str,
+    now: datetime,
+) -> AccountState:
+    """Add paper cash. The amount raises cash, equity and the high-water mark alike. Owner
+    only; the API re-authenticates first, and the trigger checks the owner and the sums."""
+    if not principal.is_owner:
+        raise PermissionError("only the owner may fund the paper account")
+    note = note.strip()
+    if not 1 <= len(note) <= MAX_NOTE:
+        raise ValueError(f"a note of 1 to {MAX_NOTE} characters is required")
+    checked = _Deposit.model_validate({"amount": amount, "quote_currency": quote_currency})
+    amount, quote_currency = checked.amount, checked.quote_currency
+
+    await conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('paper_account'))"))
+    row = (await conn.execute(text(_SELECT))).one_or_none()
+    if row is None:
+        cash = equity = hwm = amount
+    else:
+        prev = _parse(row)
+        if prev.quote_currency != quote_currency:
+            raise AccountConflictError(f"the account is in {prev.quote_currency}")
+        if prev.positions:
+            raise AccountConflictError("deposits wait until every position is closed")
+        cash, equity, hwm = prev.cash + amount, prev.equity + amount, prev.high_water_mark + amount
+    if cash > MAX_NOTIONAL:
+        raise AccountConflictError(f"the balance may not exceed {MAX_NOTIONAL:f}")
+
+    await conn.execute(
+        text(
+            "INSERT INTO paper_account_snapshots (quote_currency, cash, equity, "
+            "high_water_mark, positions, as_of, source, amount, note, principal_id) "
+            "VALUES (:q, :c, :e, :h, '[]'::jsonb, :t, 'deposit', :a, :n, :p)"
+        ),
+        {
+            "q": quote_currency,
+            "c": cash,
+            "e": equity,
+            "h": hwm,
+            "t": now,
+            "a": amount,
+            "n": note,
+            "p": principal.id,
+        },
+    )
+    await audit(
+        conn,
+        actor=principal.name,
+        action="risk.account_deposit",
+        payload={
+            "amount": format(amount, "f"),
+            "quote_currency": quote_currency,
+            "cash": format(cash, "f"),
+            "note": note,
+        },
+    )
+    return await account_state(conn)
+
+
+async def instrument_rules(
+    conn: AsyncConnection, instrument: str, at: datetime
+) -> InstrumentRules | None:
+    """The venue rules for ``instrument`` in force at ``at``, as last synced from the
+    provider; None if the instrument or its rules are unknown (callers refuse to size)."""
+    iid = await market_repo.get_instrument_id(conn, provider=PROVIDER, symbol=instrument)
+    return None if iid is None else await market_repo.rules_at(conn, iid, at)

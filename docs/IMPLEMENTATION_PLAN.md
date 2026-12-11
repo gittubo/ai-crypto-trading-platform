@@ -184,7 +184,12 @@ Slices ([ADR 0009](ADR/0009-risk-gateway.md)):
   - it fails closed when its state is unknown.
 
   Engage routes: API, CLI or SQL, with an exchange-side backstop ([runbook](runbooks/kill-switch.md)).
-- **C** Trusted paper account state, instrument rules, `Decimal` sizing; property tests.
+- **C ✅** Trusted paper account state:
+  - append-only snapshots funded by re-authenticated owner deposits;
+  - a trigger checks the owner, the currency and each deposit's sums;
+  - loading fails closed: no, invalid or stale account.
+
+  Venue instrument rules apply point in time. Sizing is pure `Decimal`: the smallest of six caps, rounded down to the size increment, using adverse prices and costs. Property tests check every limit exactly.
 - **D** Pre-trade checks and circuit breakers that record approvals or rejections; duplicate and conflicting intents rejected; every outage case **(A5)** blocks.
 - **E** Web views: policy publishing with re-authentication, history, kill switch, risk checks.
 

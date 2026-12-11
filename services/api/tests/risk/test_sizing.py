@@ -1,0 +1,278 @@
+"""Sizing a long spot entry from trusted state (ADR 0009 §5). Pure: no database."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from fractions import Fraction
+from typing import Any
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from pydantic import ValidationError
+
+from app.market_data.types import InstrumentRules
+from app.risk.account import AccountState, Position
+from app.risk.policy import RiskPolicy
+from app.risk.sizing import LIMITS, Sized, SizingInput, Unsized, size_long, unit_cash, unit_risk
+from tests.risk.test_policy import example
+
+D = Decimal
+NOW = datetime(2026, 12, 11, 12, tzinfo=UTC)
+
+
+def policy(**over: Any) -> RiskPolicy:
+    return RiskPolicy.model_validate(example(**over))
+
+
+def account(cash: str | Decimal = "10000", positions: list[Position] | None = None) -> AccountState:
+    positions = positions or []
+    equity = D(cash) + sum((p.value for p in positions), D(0))
+    return AccountState(
+        snapshot_id=1,
+        quote_currency="USDT",
+        cash=D(cash),
+        equity=equity,
+        high_water_mark=max(equity, D(1)),
+        positions=positions,
+        as_of=NOW,
+    )
+
+
+def rules(
+    increment: str = "0.01", min_notional: str | None = None, enabled: bool = True
+) -> InstrumentRules:
+    return InstrumentRules(
+        price_increment=D("0.01"),
+        size_increment=D(increment),
+        min_notional=None if min_notional is None else D(min_notional),
+        status="online",
+        trading_enabled=enabled,
+    )
+
+
+def request(
+    price: str = "100", stop: str = "2", costs: str = "20", inst: str = "BTC-USDT"
+) -> SizingInput:
+    return SizingInput(inst, D(price), D(stop), D(costs))
+
+
+def position(inst: str, qty: str, mark: str, stop: str) -> Position:
+    return Position(
+        instrument=inst,
+        quantity=D(qty),
+        entry_price=D(mark),
+        stop_price=D(stop),
+        mark_price=D(mark),
+    )
+
+
+def test_risk_per_trade_sets_the_size_and_rounds_down() -> None:
+    # Risk budget 0.5% of 10 000 = 50. Per unit: 2% of 100 plus 20 bps of 100 = 2.2.
+    # 50 / 2.2 = 22.7272..., down to the 0.01 increment.
+    result = size_long(policy(), account(), rules(), request())
+    assert isinstance(result, Sized)
+    assert result.binding == "risk_per_trade"
+    assert result.quantity == D("22.72")
+    assert result.notional == D("2272.00")
+    assert result.risk_amount == D("22.72") * D("2.2") <= D(50)
+    assert result.cash_required == D("22.72") * D("100.1")
+
+
+def test_a_tight_stop_is_capped_by_notional() -> None:
+    # Risk alone would allow 50 / 0.3 = 166 units; 25% of equity at 100 allows 25.
+    result = size_long(policy(), account(), rules(), request(stop="0.1"))
+    assert isinstance(result, Sized)
+    assert (result.binding, result.quantity) == ("position_notional_pct", D("25"))
+
+
+def test_the_absolute_notional_limit_applies() -> None:
+    capped = policy(max_position_notional="1000")
+    result = size_long(capped, account(), rules(), request(stop="0.1"))
+    assert isinstance(result, Sized)
+    assert (result.binding, result.quantity) == ("position_notional", D("10"))
+
+
+def test_cash_limits_a_buy_without_leverage() -> None:
+    # Equity is mostly an ETH position: cash 500 buys 500 / 100.1 = 4.995 BTC.
+    eth = position("ETH-USDT", "10", "950", "940")
+    result = size_long(policy(), account("500", [eth]), rules(), request(stop="0.1"))
+    assert isinstance(result, Sized)
+    assert (result.binding, result.quantity) == ("cash", D("4.99"))
+
+
+def test_open_positions_use_up_open_risk() -> None:
+    # Open risk allowed: 2% of equity 10 000 = 200, and one position already risks 200.
+    eth = position("ETH-USDT", "10", "100", "80")
+    result = size_long(policy(), account("9000", [eth]), rules(), request())
+    assert isinstance(result, Unsized)
+    assert (result.reason, result.caps["open_risk"]) == ("no_capacity", D(0))
+
+
+def test_a_stop_above_the_mark_carries_no_open_risk() -> None:
+    eth = position("ETH-USDT", "10", "100", "120")
+    assert eth.open_risk == 0
+    assert isinstance(size_long(policy(), account("9000", [eth]), rules(), request()), Sized)
+
+
+def test_exposure_in_the_same_asset_is_counted() -> None:
+    # 30% of 10 000 = 3000 in BTC; 2900 already held leaves room for 1 unit at 100.
+    btc = position("BTC-USDT", "29", "100", "99")
+    result = size_long(policy(), account("7100", [btc]), rules(), request(stop="0.1"))
+    assert isinstance(result, Sized)
+    assert (result.binding, result.quantity) == ("asset_exposure", D("1"))
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "reason"),
+    [
+        ({"increment": "100"}, "below_size_increment"),
+        ({"min_notional": "5000"}, "below_min_notional"),
+        ({"enabled": False}, "trading_disabled"),
+    ],
+)
+def test_venue_rules_can_refuse_a_size(kwargs: dict[str, Any], reason: str) -> None:
+    result = size_long(policy(), account(), rules(**kwargs), request())
+    assert isinstance(result, Unsized) and result.reason == reason
+
+
+def test_currencies_must_agree() -> None:
+    result = size_long(policy(), account(), rules(), request(inst="BTC-USD"))
+    assert isinstance(result, Unsized) and result.reason == "currency_mismatch"
+
+
+def test_an_empty_account_sizes_nothing() -> None:
+    result = size_long(policy(), account("0"), rules(), request())
+    assert isinstance(result, Unsized) and result.reason == "no_equity"
+
+
+@pytest.mark.parametrize(
+    ("price", "stop", "costs"),
+    [("0", "2", "0"), ("100", "0", "0"), ("100", "100", "0"), ("100", "2", "-1")],
+)
+def test_a_malformed_request_is_an_error(price: str, stop: str, costs: str) -> None:
+    with pytest.raises(ValueError):
+        request(price, stop, costs)
+
+
+def _state(cash: str, equity: str, hwm: str) -> AccountState:
+    return AccountState(
+        snapshot_id=1,
+        quote_currency="USDT",
+        cash=D(cash),
+        equity=D(equity),
+        high_water_mark=D(hwm),
+        positions=[],
+        as_of=NOW,
+    )
+
+
+def test_account_state_must_add_up() -> None:
+    with pytest.raises(ValidationError, match="equity must equal"):
+        _state("100", "101", "101")
+    with pytest.raises(ValidationError, match="high-water mark"):
+        _state("100", "100", "99")
+    with pytest.raises(ValidationError, match="not quoted in USDT"):
+        account("100", [position("ETH-USD", "1", "10", "9")])
+    with pytest.raises(ValidationError, match="one position per instrument"):
+        eth = position("ETH-USDT", "1", "10", "9")
+        account("100", [eth, eth])
+
+
+# -- properties ---------------------------------------------------------------------------
+
+INSTRUMENTS = ["BTC-USDT", "ETH-USDT", "SOL-USDT"]
+INCREMENTS = ["0.00000001", "0.00001", "0.001", "0.01", "0.5", "1", "10"]
+
+
+def dec(lo: str, hi: str, places: int) -> st.SearchStrategy[Decimal]:
+    return st.decimals(D(lo), D(hi), places=places, allow_nan=False, allow_infinity=False)
+
+
+@st.composite
+def positions(draw: st.DrawFn) -> list[Position]:
+    names = draw(st.lists(st.sampled_from(INSTRUMENTS), unique=True, max_size=3))
+    out = []
+    for name in names:
+        mark = draw(dec("0.01", "100000", 2))
+        stop = max((mark * draw(dec("0.5", "1.2", 3))).quantize(D("0.01")), D("0.01"))
+        qty = draw(dec("0.0001", "100", 4))
+        out.append(position(name, str(qty), str(mark), str(stop)))
+    return out
+
+
+@st.composite
+def policies(draw: st.DrawFn) -> RiskPolicy:
+    per_trade = draw(dec("0.01", "5", 2))
+    return policy(
+        max_risk_per_trade_pct=str(per_trade),
+        max_open_risk_pct=str(min(per_trade + draw(dec("0", "15", 2)), D(20))),
+        max_position_notional_pct=str(draw(dec("0.01", "100", 2))),
+        max_position_notional=str(draw(dec("1", "1000000", 2))),
+        max_asset_exposure_pct=str(draw(dec("0.01", "100", 2))),
+    )
+
+
+def fr(value: Decimal) -> Fraction:
+    return Fraction(value)
+
+
+@settings(max_examples=400, deadline=None)
+@given(
+    p=policies(),
+    cash=dec("0", "10000000", 2),
+    held=positions(),
+    increment=st.sampled_from(INCREMENTS),
+    min_notional=st.none() | dec("1", "100", 2),
+    inst=st.sampled_from(INSTRUMENTS),
+    price=dec("0.01", "100000", 4),
+    stop=dec("0.1", "50", 2),
+    costs=dec("0", "200", 1),
+)
+def test_sizing_never_breaks_a_limit_and_rounds_down(
+    p: RiskPolicy,
+    cash: Decimal,
+    held: list[Position],
+    increment: str,
+    min_notional: Decimal | None,
+    inst: str,
+    price: Decimal,
+    stop: Decimal,
+    costs: Decimal,
+) -> None:
+    acct = account(cash, held)
+    venue = rules(increment, None if min_notional is None else str(min_notional))
+    result = size_long(p, acct, venue, SizingInput(inst, price, stop, costs))
+    if isinstance(result, Unsized):
+        refusals = ("no_equity", "no_capacity", "below_size_increment", "below_min_notional")
+        assert result.reason in refusals
+        return
+
+    q, inc = fr(result.quantity), fr(D(increment))
+    assert q > 0 and (q / inc).denominator == 1  # a whole number of increments
+
+    eq, price_f = fr(acct.equity), fr(price)
+    risk = fr(unit_risk(price, stop, costs))
+    assert risk == price_f * fr(stop) / 100 + price_f * fr(costs) / 10000  # computed exactly
+    cash_unit = fr(unit_cash(price, costs))
+    assert cash_unit == price_f * (1 + fr(costs) / 20000)
+    base = inst.split("-")[0]
+    held_in_base = sum((fr(h.value) for h in held if h.base_asset == base), Fraction(0))
+    limits = {
+        "risk_per_trade": (q * risk, eq * fr(p.max_risk_per_trade_pct) / 100),
+        "open_risk": (q * risk, eq * fr(p.max_open_risk_pct) / 100 - fr(acct.open_risk)),
+        "position_notional_pct": (q * price_f, eq * fr(p.max_position_notional_pct) / 100),
+        "position_notional": (q * price_f, fr(p.max_position_notional)),
+        "asset_exposure": (q * price_f, eq * fr(p.max_asset_exposure_pct) / 100 - held_in_base),
+        "cash": (q * cash_unit, fr(acct.cash)),
+    }
+    assert set(limits) == set(LIMITS)
+    for name, (used, allowed) in limits.items():
+        assert used <= allowed, name
+    # Rounded down, not merely under: one more increment breaks some limit.
+    more = q + inc
+    assert any(used / q * more > allowed for used, allowed in limits.values())
+    assert fr(result.notional) == q * price_f
+    if min_notional is not None:
+        assert fr(result.notional) >= fr(min_notional)

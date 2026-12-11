@@ -1,6 +1,6 @@
 # ADR 0009: Milestone 6: risk gateway
 
-- Status: Accepted (slices A–B implemented; C–E planned)
+- Status: Accepted (slices A–C implemented; D–E planned)
 - Date: 2026-12-11
 - Context: M5 produces trade intents that carry no size. M6 is the independent,
   deterministic gate every intent must pass before M7's paper executor may act on it.
@@ -109,15 +109,54 @@ table (A4), so it works without the API. Each row records:
   CLI and SQL routes and the exchange-side backstop (revoke the key, stop the worker) are in
   [the runbook](../runbooks/kill-switch.md).
 
-## 5. Planned slices
+## 5. Account state and sizing (implemented in slice C)
 
-- **C** Trusted account state and sizing:
-  - a paper account the owner funds (equity, cash, positions, high-water mark), with its
-    `as_of` time;
-  - instrument rules: minimum size, tick and quantity precision;
-  - quantity computed with `Decimal` from equity, stop distance and the limits, rounded
-    down;
-  - property tests for rounding and limits.
+**The paper account.** It is an append-only list of snapshots (`paper_account_snapshots`).
+Each snapshot holds cash, equity, the high-water mark and the open positions, valued at
+marks taken at `as_of`. Risk reads only the newest snapshot, and never an account figure
+from an intent or a model.
+- Until M7 the only writer is the owner's deposit (`POST /risk/account/deposits`). The
+  amount is capital, which is the owner's to choose (blueprint §15.6), so the API
+  re-authenticates first.
+- A deposit adds its amount to cash, equity and the high-water mark alike. New money is
+  not a gain, so it cannot hide a drawdown.
+- A trigger allows only the owner to write, fixes the account currency, and keeps `as_of`
+  from going backwards. It checks each deposit's sums, and refuses a deposit while
+  positions are open. The table is append-only.
+- M7 adds fills, marks and reconciliation as further snapshot sources, by migration.
+
+**Loading fails closed** with `RiskUnavailableError`:
+- `no_account`: the owner has not funded it;
+- `invalid_account`: the snapshot does not parse, or equity is not cash plus the positions
+  at their marks, or the high-water mark is below equity;
+- `stale_account`: positions are valued at marks older than the policy's
+  `max_state_age_seconds`. A cash-only account needs no prices and does not go stale.
+
+**Instrument rules** are the venue's point-in-time rules (migration 0002): price and size
+increments, minimum notional, and whether trading is enabled. An unknown instrument, or a
+time before the first observation, gives no rules, and nothing is sized.
+
+**Sizing** (`app/risk/sizing.py`) is pure. Each limit gives a cap on quantity:
+- risk per trade and the open risk left, using the loss per unit if the stop is hit, with
+  round-trip costs;
+- position notional as a share of equity, and as an absolute amount;
+- the exposure left in the base asset;
+- cash, including the entry-side cost, because there is no leverage.
+
+The quantity is the smallest cap rounded down to the size increment. The result is refused
+below one increment or below the venue minimum notional.
+
+Prices are adverse on purpose:
+- the entry is the intent's worst acceptable price;
+- the stop is re-measured from that price;
+- open risk is measured from each position's mark to its stop.
+
+Every step but division is exact, and division rounds toward zero. Property tests check
+with exact fractions that no limit is ever exceeded, and that one more increment would
+exceed one.
+
+## 6. Planned slices
+
 - **D** Pre-trade checks and circuit breakers over stored paper intents:
   - an append-only `risk_checks` record that approves with a computed quantity, or rejects
     with every failed check;

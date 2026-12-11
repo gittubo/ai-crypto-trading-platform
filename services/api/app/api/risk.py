@@ -1,8 +1,9 @@
-"""The owner's risk policy (ADR 0009 §2) and the kill switch (§4).
+"""The owner's risk policy (ADR 0009 §2), the kill switch (§4) and the paper account (§5).
 
 Every route is owner-only: agent tokens are never the owner, and no scope grants risk
-access. Engaging the kill switch needs nothing more. Publishing a policy and releasing the
-switch also re-authenticate with the owner's password and a fresh TOTP code.
+access. Engaging the kill switch needs nothing more. Publishing a policy, releasing the
+switch and funding the paper account also re-authenticate with the owner's password and a
+fresh TOTP code.
 The credentials are unconstrained strings in the request model, so a validation error can
 never echo them; ``authenticate_owner`` does the checking.
 """
@@ -21,8 +22,8 @@ from app.auth import service as auth_service
 from app.auth.deps import OwnerPrincipal, get_auth_keys, get_engine, utcnow
 from app.auth.service import AuthError, AuthKeys, Principal
 from app.core.logging import get_logger
-from app.risk import kill_switch
-from app.risk.policy import RiskPolicy
+from app.risk import account, kill_switch
+from app.risk.policy import Currency, Notional, RiskPolicy
 from app.risk.service import (
     MAX_RATIONALE,
     PolicyConflictError,
@@ -247,3 +248,73 @@ async def kill_switch_release(
             return await _kill_switch_out(conn)
     except kill_switch.KillSwitchConflictError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+
+# -- the paper account (ADR 0009 §5) ---------------------------------------------------------
+
+
+class AccountView(BaseModel):
+    available: bool  # False: nothing can be sized
+    unavailable_reason: str | None
+    detail: str | None
+    account: dict[str, Any] | None  # AccountState, with decimals as strings
+
+
+class DepositIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    amount: Notional
+    quote_currency: Currency
+    note: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=account.MAX_NOTE)
+    ]
+    password: str
+    totp_code: str
+
+
+def _account_view(state: account.AccountState) -> AccountView:
+    return AccountView(
+        available=True,
+        unavailable_reason=None,
+        detail=None,
+        account=state.model_dump(mode="json"),
+    )
+
+
+@router.get("/account", response_model=AccountView)
+async def account_view(_: OwnerPrincipal, engine: Engine) -> Any:
+    """The newest paper account snapshot, or why there is none. Staleness is judged when a
+    trade is checked, against the policy then active."""
+    try:
+        return _account_view(await account.load_account_state(engine))
+    except RiskUnavailableError as exc:
+        return AccountView(
+            available=False, unavailable_reason=exc.reason, detail=exc.detail, account=None
+        )
+
+
+@router.post("/account/deposits", response_model=AccountView, status_code=status.HTTP_201_CREATED)
+async def account_deposit(
+    body: DepositIn,
+    principal: OwnerPrincipal,
+    request: Request,
+    engine: Engine,
+    keys: Keys,
+) -> Any:
+    """Add paper cash. The amount is capital the owner chooses (blueprint §15.6), so the
+    owner re-authenticates first."""
+    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    try:
+        async with engine.begin() as conn:
+            state = await account.deposit(
+                conn,
+                principal,
+                amount=body.amount,
+                quote_currency=body.quote_currency,
+                note=body.note,
+                now=utcnow(),
+            )
+    except account.AccountConflictError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except RiskUnavailableError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, exc.reason) from exc
+    return _account_view(state)
