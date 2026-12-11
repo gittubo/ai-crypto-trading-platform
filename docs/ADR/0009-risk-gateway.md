@@ -1,0 +1,112 @@
+# ADR 0009: Milestone 6: risk gateway
+
+- Status: Accepted (slice A implemented; B–E planned)
+- Date: 2026-12-11
+- Context: M5 produces trade intents that carry no size. M6 is the independent,
+  deterministic gate every intent must pass before M7's paper executor may act on it.
+  CLAUDE.md §2 and blueprint §4.7 set the rules:
+  - risk limits are external to agents and immutable to them;
+  - changes need explicit owner action and re-authentication;
+  - quantity is computed from trusted account state, never from an intent;
+  - an unavailable risk service blocks new orders.
+
+  Blueprint §15.6 makes the initial limits and capital budget the owner's to set, not
+  something to infer. The plan's amendments A4 (a kill switch stored in the database) and
+  A5 (outage semantics inside a monolith) are delivered here.
+
+## 1. Risk policy v1 (implemented in slice A)
+
+A risk policy is a typed, versioned document (`app.risk.policy.RiskPolicy`, contract
+version 1). Every number is a `Decimal`; unknown fields are refused. It states:
+
+| Field | Meaning |
+|---|---|
+| `environment` | `paper` only. A live policy cannot be expressed in v1; enabling live needs a new contract version and a migration, both reviewed. |
+| `quote_currency` | The currency equity, notional and losses are measured in. |
+| `allowed_instruments` | Instruments that may be traded. Each must be quoted in `quote_currency`. |
+| `max_leverage` | Fixed at 1: spot only, no leverage. |
+| `max_risk_per_trade_pct` | Equity lost if a position's stop is hit. |
+| `max_open_risk_pct` | The sum of that loss across open positions. |
+| `max_position_notional_pct` | One position's notional, as a share of equity. |
+| `max_position_notional` | The same, as an absolute amount. |
+| `max_asset_exposure_pct` | All positions in one base asset, as a share of equity. |
+| `max_concurrent_positions` | How many positions may be open at once. |
+| `max_daily_loss_pct` | Loss since 00:00 UTC that stops new orders for the rest of the day. |
+| `max_drawdown_pct` | Fall from the equity high-water mark that stops new orders. |
+| `max_state_age_seconds` | Account state older than this counts as an outage. |
+
+The schema has **validation bounds**, not recommendations. They refuse values no
+plausible policy needs and so catch typos:
+- per-trade risk at most 5%;
+- open risk at most 20%;
+- daily loss at most 20%;
+- drawdown at most 50%;
+- notional at most 100% of equity, so there is no leverage.
+
+Two consistency rules also apply:
+- per-trade risk may not exceed open risk;
+- the daily loss limit may not exceed the drawdown limit.
+
+**No policy ships with the code.** The values are the owner's (blueprint §15.6): until the
+owner publishes one, the risk gateway has nothing to approve against and approves nothing.
+
+## 2. Publishing a policy: owner only, re-authenticated, append-only
+
+- **Owner only.** `POST /risk/policies` takes an owner session; agent tokens can never be
+  the owner, and there is no risk scope to grant. Each publish re-authenticates with the
+  owner's password and a fresh TOTP code. That step uses the login's checks: a reused code
+  step is refused, failed attempts count towards the lock-out, and both outcomes are audited
+  as `auth.reauth_*`. Credentials are plain strings in the request model, so no validation
+  error can echo them back.
+- **Versioned.** Each publish names the version it replaces (`expected_version`, `null` for
+  the first). A stale value is refused with 409, so two edits cannot silently overwrite
+  each other. A policy identical to the active one is refused as unchanged.
+- **Append-only.** `risk_policies` refuses UPDATE, DELETE and TRUNCATE (trigger). It only
+  accepts an owner as publisher, and only the next version number. Each row stores the
+  SHA-256 of the policy's canonical JSON and a required rationale. The publish is audited
+  as `risk.policy_published`.
+- **Fail closed on load.** The active policy is the newest version. Loading re-parses it
+  under the contract and recomputes its hash. `RiskUnavailableError` is raised, with a reason,
+  when:
+  - there is no policy (`no_policy`);
+  - the policy does not parse or its hash differs (`invalid_policy`);
+  - the database cannot be reached (`database_unavailable`).
+
+  Callers treat every one of these as "approve nothing" (A5).
+
+## 3. Agents have no path to risk
+
+An import-linter contract forbids the model layer from importing `app.risk`. The model
+layer is `app.knowledge`, `app.research`, `app.decisions` and `app.explanations`, the same
+sources as the execution contract. A second contract keeps `app.risk` from importing model
+clients or the code that calls them. `tests/test_architecture.py` checks both against the
+real import graph, so the model layer cannot reach risk by moving code.
+
+## 4. Planned slices
+
+- **B** Kill switch stored in the database (A4): owner and operator controls; checked
+  first by every risk evaluation; an exchange-side runbook (revoke the key) as the
+  independent backstop. Engaging it never closes positions unless a configured policy says
+  so.
+- **C** Trusted account state and sizing:
+  - a paper account the owner funds (equity, cash, positions, high-water mark), with its
+    `as_of` time;
+  - instrument rules: minimum size, tick and quantity precision;
+  - quantity computed with `Decimal` from equity, stop distance and the limits, rounded
+    down;
+  - property tests for rounding and limits.
+- **D** Pre-trade checks and circuit breakers over stored paper intents:
+  - an append-only `risk_checks` record that approves with a computed quantity, or rejects
+    with every failed check;
+  - duplicate and conflicting intents are rejected;
+  - daily-loss and drawdown breakers;
+  - each outage case (A5) tested to block.
+- **E** Web views: publish a policy with re-authentication, see the active policy and its
+  history, the kill switch, and risk checks.
+
+## Consequences
+
+- Nothing can be approved until the owner publishes a policy. That is deliberate.
+- A live policy needs a contract change, so it cannot be enabled by data alone.
+- Re-authentication consumes a TOTP step. A publish that then fails (for example on a
+  version conflict) needs a new code.

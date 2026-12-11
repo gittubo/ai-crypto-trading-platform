@@ -82,3 +82,34 @@ def test_no_import_chain_joins_the_model_layer_and_execution() -> None:
     for client in ("anthropic", "openai"):
         if client in graph.modules:
             assert not graph.chain_exists(EXECUTION, client, as_packages=True), client
+
+
+# -- ADR 0009 §3: risk limits are immutable to agents ----------------------------------------
+
+RISK = "app.risk"
+
+
+def test_the_risk_contract_covers_the_same_model_layer_as_execution() -> None:
+    execution = _contract("The model layer has no import path to execution")["source_modules"]
+    risk = _contract("The model layer has no import path to risk")["source_modules"]
+    assert sorted(risk) == sorted(execution)
+    assert "app.risk.service" in _graph().modules
+
+
+def test_no_import_chain_joins_the_model_layer_and_risk() -> None:
+    graph = _graph()
+    sources = _contract("The model layer has no import path to risk")["source_modules"]
+    for package in sources:
+        assert not graph.chain_exists(package, RISK, as_packages=True), package
+        assert not graph.chain_exists(RISK, package, as_packages=True), package
+    for client in MODEL_CLIENTS:
+        if client in graph.modules:
+            assert not graph.chain_exists(RISK, client, as_packages=True), client
+
+
+def test_no_route_both_holds_a_model_client_and_imports_risk() -> None:
+    graph = _graph()
+    for module in _model_callers():
+        if module.startswith("app.api."):
+            imported = graph.find_modules_directly_imported_by(module)
+            assert not any(_inside(m, [RISK]) for m in imported), module

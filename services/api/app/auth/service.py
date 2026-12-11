@@ -209,10 +209,14 @@ async def authenticate_owner(
     totp_code: str,
     now: datetime,
     client: dict[str, Any],
+    event: str = "login",
 ) -> int | AuthError:
     """Verify password + TOTP. Returns the principal id, or an AuthError describing the
     failure. It returns rather than raises so the caller commits the failure counters and
     audit rows written here; the caller then answers with one generic error.
+
+    ``event`` names the audit actions (``auth.<event>_failed`` / ``_succeeded``): "login"
+    for a sign-in, "reauth" for the fresh check an owner-only change requires.
     """
     row = (
         await conn.execute(
@@ -233,7 +237,7 @@ async def authenticate_owner(
         await audit(
             conn,
             actor=name[:100] if principal_id else "anonymous",
-            action="auth.login_failed",
+            action=f"auth.{event}_failed",
             payload={"reason": reason, "principal_id": principal_id, **client},
         )
         return AuthError(reason)
@@ -288,7 +292,10 @@ async def authenticate_owner(
             {"h": _hasher.hash(password), "id": row.id},
         )
     await audit(
-        conn, actor=name, action="auth.login_succeeded", payload={"principal_id": row.id, **client}
+        conn,
+        actor=name,
+        action=f"auth.{event}_succeeded",
+        payload={"principal_id": row.id, **client},
     )
     return int(row.id)
 

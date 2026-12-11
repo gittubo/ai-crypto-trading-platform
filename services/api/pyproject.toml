@@ -78,6 +78,7 @@ type = "layers"
 layers = [
     "app.main | app.cli",
     "app.api",
+    "app.risk",
     "app.explanations",
     "app.decisions",
     "app.research",
@@ -172,6 +173,27 @@ forbidden_modules = [
 name = "Execution never imports a model client or the code that calls one"
 type = "forbidden"
 source_modules = ["app.execution"]
+forbidden_modules = [
+    "app.knowledge",
+    "app.research",
+    "app.explanations",
+    "anthropic",
+    "openai",
+]
+
+[[tool.importlinter.contracts]]
+# ADR 0009 §3: risk limits are immutable to agents. Nothing in the model layer (the same
+# sources as the execution contract; tests/test_architecture.py keeps them equal) has an
+# import path to the risk gateway.
+name = "The model layer has no import path to risk"
+type = "forbidden"
+source_modules = ["app.knowledge", "app.research", "app.decisions", "app.explanations"]
+forbidden_modules = ["app.risk"]
+
+[[tool.importlinter.contracts]]
+name = "Risk never imports a model client or the code that calls one"
+type = "forbidden"
+source_modules = ["app.risk"]
 forbidden_modules = [
     "app.knowledge",
     "app.research",

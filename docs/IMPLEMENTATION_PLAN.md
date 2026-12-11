@@ -168,6 +168,20 @@ Versioned risk policy (owner-only, re-auth), sizing from trusted state using `De
 pre-trade checks, circuit breakers, kill switch stored in the DB **(+A4)**, outage
 semantics defined and tested **(+A5)**, property tests for rounding and limits.
 
+Slices ([ADR 0009](ADR/0009-risk-gateway.md)):
+- **A ✅** Risk policy v1 with these properties:
+  - typed, `Decimal`, paper only, leverage fixed at 1;
+  - validation bounds rather than defaults;
+  - owner-only and re-authenticated with password and a fresh TOTP;
+  - append-only, versioned, and hash-checked when loaded;
+  - fails closed (`RiskUnavailableError`) on no policy, an invalid policy or an unreachable database.
+
+  Import contracts give the model layer no path to `app.risk`. No policy ships: the limits are the owner's.
+- **B** Kill switch stored in the database **(A4)**, checked first; exchange-side runbook.
+- **C** Trusted paper account state, instrument rules, `Decimal` sizing; property tests.
+- **D** Pre-trade checks and circuit breakers that record approvals or rejections; duplicate and conflicting intents rejected; every outage case **(A5)** blocks.
+- **E** Web views: policy publishing with re-authentication, history, kill switch, risk checks.
+
 ### M7: Paper execution and reconciliation
 Paper adapter behind the same interface as live adapters, order state machine, idempotent
 client order IDs, partial fills, reconciliation, PnL attribution, alerting channel

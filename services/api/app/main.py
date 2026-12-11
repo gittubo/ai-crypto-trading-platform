@@ -17,6 +17,7 @@ from app.api.drafts import router as drafts_router
 from app.api.health import router as health_router
 from app.api.knowledge import router as knowledge_router
 from app.api.research import router as research_router
+from app.api.risk import router as risk_router
 from app.api.strategies import router as strategies_router
 from app.core.config import AppEnv, Settings, get_settings
 from app.core.logging import configure_logging, get_logger
@@ -111,4 +112,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(research_router)
     app.include_router(drafts_router)
     app.include_router(decisions_router)
+    app.include_router(risk_router)
     return app
