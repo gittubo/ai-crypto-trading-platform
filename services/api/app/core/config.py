@@ -127,10 +127,10 @@ class Settings(BaseSettings):
         except RuntimeError as exc:
             raise ValueError(str(exc)) from exc
 
-    @field_validator("code_revision", mode="before")
+    @field_validator("code_revision", "telegram_bot_token", "telegram_chat_id", mode="before")
     @classmethod
-    def _blank_revision_is_unset(cls, value: object) -> object:
-        # docker compose passes CODE_REVISION through as "" when it is not set.
+    def _blank_is_unset(cls, value: object) -> object:
+        # docker compose passes an unset variable through as "".
         return None if value == "" else value
 
     @field_validator("log_level")

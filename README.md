@@ -46,6 +46,15 @@ docker compose up --build
 Compose runs `alembic upgrade head` in a one-shot `migrate` service before starting the API
 and the market-data `worker`. All ports bind to 127.0.0.1 only.
 
+The `execution` service is the paper execution worker
+([ADR 0010 §13](docs/ADR/0010-paper-execution.md)): once a minute it matches, reconciles,
+accounts and places paper orders for approved risk checks. It runs on paper only and gets no
+model keys. Paper PnL per strategy version, labelled simulated:
+
+```bash
+docker compose run --rm execution python -m app.execution.worker pnl
+```
+
 ## Market data
 
 Operated through a CLI; see the [market-data runbook](docs/runbooks/market-data.md) and

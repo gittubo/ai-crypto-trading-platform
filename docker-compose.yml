@@ -83,6 +83,30 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # Paper execution (ADR 0010 §13, plan amendment A3): the only process that places
+  # orders, one execution cycle a minute. Its environment is its own: no model keys, and
+  # it is where exchange keys would go, never the API's or the worker's.
+  execution:
+    build:
+      context: .
+      dockerfile: infra/docker/api.Dockerfile
+    environment:
+      APP_ENV: local
+      TRADING_MODE: ${TRADING_MODE:-paper}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-trading}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-trading}
+      # Alert delivery is off unless both are set in .env (ADR 0010 §12).
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+    command: ["python", "-m", "app.execution.worker", "run"]
+    # The image's HTTP healthcheck targets the API; this process serves no HTTP.
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
   web:
     build:
       context: .

@@ -1,6 +1,6 @@
 # ADR 0010: Milestone 7: paper execution and reconciliation
 
-- Status: Accepted (slices A-D implemented)
+- Status: Accepted (slices A-E implemented)
 - Date: 2026-12-11
 - Context: M6 approves or rejects each paper trade intent and sizes the approvals. M7
   turns approvals into simulated orders and fills, keeps the paper account from those
@@ -150,7 +150,7 @@ All arithmetic is exact `Decimal`. Prices round against the trader, and fees rou
 | **B** ✅ | Migration: the local `orders`, `order_events` and `fills` tables, append-only, and the paper venue's own book. The paper adapter. The executor: it acts only on an unexpired approval, checks the kill switch before recording and again before sending, writes ahead, then sends. |
 | **C** ✅ | Portfolio accounting. Fills, marks, stops and take profits become paper account snapshots (new sources, by migration). Fees and realised and unrealised PnL are kept per strategy version. |
 | **D** ✅ | Reconciliation and alerts (A12, D11). Unknown and open orders are looked up by client order id, and fills and balances are compared with the venue. A mismatch records an alert and stops new orders. Owner acknowledgement. Telegram delivery is designed but needs an owner-provided bot token. |
-| **E** | The execution worker process (A3): its own CLI command and compose service, running only the execution job kinds. A test checks that its import closure holds no model client. PnL attribution reports. |
+| **E** ✅ | The execution worker process (A3): its own CLI command and compose service, running only the execution job kinds. A test checks that its import closure holds no model client. PnL attribution reports. |
 | **F** | Web views: orders, fills, positions, PnL and alerts, each labelled "Simulated (paper)". |
 
 ## 7. The executor and the paper venue (slice B)
@@ -256,8 +256,7 @@ stops reserving once its order is terminal and every fill of that order is in th
 (§9). Until both hold it still reserves, so exposure is never missing from both the
 reservations and the account.
 
-Nothing calls `apply_fills` or `mark` on a schedule yet: the execution worker (slice E)
-will.
+The execution worker (slice E, §13) calls `apply_fills` and `mark` once a minute.
 
 ## 9. Protective orders (slice C)
 
@@ -377,7 +376,7 @@ A pass runs these steps:
 
 Repeated findings count occurrences on the open alert. Reconciliation never cancels,
 sends or sells anything for a finding: it reports, and the owner decides (CLAUDE.md §9).
-Slice E's worker runs it on a schedule.
+The execution worker (§13) runs it once a minute.
 
 ## 12. Telegram delivery (slice D3)
 
@@ -399,7 +398,53 @@ exists, and the alert row stays the record.
 - **The token never leaks.** It is part of the Bot API URL, so errors carry only an HTTP
   status or an exception type, and are raised `from None` so no chained exception repeats
   the URL.
-- Slice E's worker calls it after each reconciliation pass.
+- The execution worker (§13) calls it at the end of each cycle.
+
+## 13. The execution worker (slice E)
+
+**Its own process (A3).** `python -m app.execution.worker` is the only process that places
+orders, and the compose service `execution` runs it. Its environment is its own: the
+database, the trading mode, logging and the optional Telegram settings. It has no model
+keys, and any future exchange keys go here, never to the API or the general worker.
+- `run` enqueues one `execution.cycle` job a minute, keyed by the minute and never
+  retried, since the next cycle redoes it. It runs only that job kind; the general worker
+  has no handler for it.
+- `once` runs one cycle now; `pnl` prints the attribution report (below).
+- It refuses to start in any mode but `paper`, before it opens a connection.
+- Nothing that calls a model is in its import closure. `tests/execution/test_worker.py`
+  imports the worker in a fresh interpreter and finds no model client, no knowledge,
+  research, decision or explanation module, and no other entry point. An import-linter
+  contract forbids `app.cli` from importing `app.execution`.
+
+**One cycle** (`app/execution/cycle.py`), in order:
+1. the paper venue matches open orders against closed bars;
+2. reconciliation (§11);
+3. recorded fills are applied to the account, in batches until none are left;
+4. protection (§9) for the newest filled entry in each instrument, while it has none or has
+   some still unsent. Only the newest, since an older entry's position closed before it;
+5. every approved, unexpired risk check that has no order is executed (§7);
+6. the account is marked (§8);
+7. open alerts are delivered (§12), when Telegram is configured.
+
+Steps 4 and 5 place orders. A halt, whether the kill switch or an alert awaiting the owner,
+skips both for that cycle and is not an error. A protection or approval that is not
+executable is skipped and logged, and the rest go on. Any other failure stops the cycle
+where it is, so nothing is executed after a failed reconciliation. Alerts are still
+delivered, and the error goes to the job record. Every step is idempotent, so the next
+cycle continues from where this one stopped.
+
+Who approves: risk checks are created only by the owner (`POST /risk/checks`), and the risk
+gateway sizes and approves them (ADR 0009). The worker executes what is approved, on paper,
+until it expires.
+
+**PnL attribution reports.** `python -m app.execution.worker pnl` prints `pnl_by_version`
+(§8) per strategy version and instrument: open quantity, fees, realised, unrealised and
+net. The report is headed "Basis: simulated (paper). Not live results." An open lot without
+a mark shows `n/a`, not a guessed figure. `--json` gives one object per row, each with its
+`basis`. The web views come in slice F.
+
+**Limits.** One execution worker is expected. A second one is safe, since every order write
+is conditional (§7), but it does the same work twice.
 
 ## Consequences
 

@@ -51,6 +51,8 @@ def test_telegram_is_off_unless_configured(make_settings: Callable[..., Settings
     assert configured is not None and configured.channel == "telegram"
     assert TOKEN not in repr(configured)
     assert TOKEN not in repr(make_settings(telegram_bot_token=TOKEN, telegram_chat_id=CHAT))
+    # docker compose passes unset variables through as "".
+    assert notifier_from(make_settings(telegram_bot_token="", telegram_chat_id="")) is None
 
 
 @pytest.mark.parametrize(

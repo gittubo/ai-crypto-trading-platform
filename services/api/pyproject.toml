@@ -184,6 +184,15 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
+# ADR 0010 §13 (plan amendment A3): orders are placed only by the execution worker
+# (`python -m app.execution.worker`). The general worker and the CLI load model code, so
+# they never import execution, and so can never run an execution job.
+name = "Only the execution worker runs execution"
+type = "forbidden"
+source_modules = ["app.cli"]
+forbidden_modules = ["app.execution"]
+
+[[tool.importlinter.contracts]]
 # ADR 0010 §4-5: the order state machine and the paper fill model are pure functions, so
 # they are tested exhaustively without a database and behave the same in every caller.
 name = "The execution core is pure: no database, jobs, network or model clients"

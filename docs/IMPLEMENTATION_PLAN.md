@@ -245,7 +245,13 @@ Slices ([ADR 0010](ADR/0010-paper-execution.md)):
     Telegram confirms it. A failure is retried on the next run. It is off until the owner
     sets `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, and the token never appears in an
     error or a log.
-- **E** Execution worker process **(A3)** and PnL attribution.
+- **E ✅** Execution worker process **(A3)** and PnL attribution. `python -m
+  app.execution.worker` is its own process and compose service. It claims only the
+  `execution.cycle` job, runs once a minute, and loads no model code (checked in a fresh
+  interpreter, and the CLI may not import execution). Each cycle matches, reconciles,
+  applies fills, protects filled entries, executes approved risk checks, marks, and
+  delivers alerts. A halt skips new orders. A failure stops the cycle but still alerts. The
+  `pnl` command reports per strategy version, labelled simulated (paper).
 - **F** Web views labelled "Simulated (paper)".
 
 The VPS deployment (D4) waits for D1b, which is the owner's decision.
