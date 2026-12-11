@@ -1,6 +1,6 @@
 # ADR 0009: Milestone 6: risk gateway
 
-- Status: Accepted (slices A–D implemented; E planned)
+- Status: Accepted (slices A–E implemented)
 - Date: 2026-12-11
 - Context: M5 produces trade intents that carry no size. M6 is the independent,
   deterministic gate every intent must pass before M7's paper executor may act on it.
@@ -214,10 +214,30 @@ write to it. A constraint ties each outcome to its shape:
 The constraint is wrapped in `coalesce(…, false)`, because a CHECK whose expression is NULL
 passes.
 
-## 7. Planned slices
+## 7. Web views (implemented in slice E)
 
-- **E** Web views: publish a policy with re-authentication, see the active policy and its
-  history, the kill switch, and risk checks.
+The `/risk` page shows the owner the kill switch, the paper policy, the paper account and
+pre-trade checks. It sends the owner's requests. The API enforces every rule; the page
+only reports what the API says.
+- The browser reaches the risk endpoints through the same-origin proxy. Its allowlist now
+  includes `risk`. As before, it passes only the session cookie and the CSRF header, never
+  an Authorization header.
+- An outage is stated in plain words: no policy, an invalid policy, no account, or a stale
+  account. Nothing on the page suggests a trade can pass while one holds.
+- **No default limits.** The first policy form is blank, and an empty field is refused with
+  "there is no default". A later version starts from the active policy. The page checks
+  the API's bounds and cross-field rules before sending, so a typo does not spend a TOTP
+  code. Decimals are compared as strings, never as floating point.
+- Publishing a policy, releasing the kill switch and depositing paper cash ask for the
+  password and a fresh code. These are read from the form when it is sent and kept nowhere.
+  After a refusal both fields are cleared, because a code is single-use. Engaging the kill
+  switch asks only for a reason.
+- Checks are run by decision number, and the page lists each verdict with every failed
+  check and its detail. An approval is shown as valid until its intent expires, then as
+  expired.
+- Pure helpers in `apps/web/lib/risk.ts` have unit tests. A browser smoke run against a
+  live API covered sign-in, the outage messages, a refused re-authentication, publishing,
+  a deposit, engaging and releasing the kill switch, and an unknown decision.
 
 ## Consequences
 

@@ -5,7 +5,7 @@ export const SESSION_COOKIE = "__Host-session";
 
 // Only these API areas are reachable from the browser. Market data, health internals and
 // anything added later stay unreachable until listed here on purpose.
-const ALLOWED_ROOTS = new Set(["auth", "knowledge", "strategies", "strategy-drafts"]);
+const ALLOWED_ROOTS = new Set(["auth", "knowledge", "risk", "strategies", "strategy-drafts"]);
 
 const REQUEST_HEADERS = ["accept", "content-type", "content-length", "x-csrf-token", "user-agent"];
 // content-disposition lets a report export download as a file.

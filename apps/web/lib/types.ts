@@ -364,3 +364,102 @@ export type ExplanationRun = {
   started_at: string | null;
   finished_at: string | null;
 };
+
+// Shapes returned by the risk endpoints (services/api/app/api/risk.py, ADR 0009). Decimals
+// arrive as strings and are shown as given; the browser never does money arithmetic.
+
+export type RiskPolicy = {
+  contract_version: "1";
+  environment: "paper";
+  quote_currency: string;
+  allowed_instruments: string[];
+  max_leverage: 1;
+  max_risk_per_trade_pct: string;
+  max_open_risk_pct: string;
+  max_position_notional_pct: string;
+  max_position_notional: string;
+  max_asset_exposure_pct: string;
+  max_concurrent_positions: number;
+  max_daily_loss_pct: string;
+  max_drawdown_pct: string;
+  max_state_age_seconds: number;
+};
+
+export type StoredPolicy = {
+  id: number;
+  environment: string;
+  version: number;
+  verified: boolean;
+  content_sha256: string;
+  policy: RiskPolicy | null;
+  rationale: string;
+  created_by: string;
+  created_at: string;
+};
+
+export type ActivePolicy = {
+  environment: string;
+  available: boolean;
+  unavailable_reason: string | null;
+  detail: string | null;
+  active: StoredPolicy | null;
+};
+
+export type KillSwitchEvent = {
+  id: number;
+  action: "engage" | "release";
+  reason: string;
+  open_positions: string;
+  via: string;
+  by: string;
+  created_at: string;
+};
+
+export type KillSwitch = {
+  engaged: boolean;
+  changed: boolean | null;
+  last: KillSwitchEvent | null;
+  history: KillSwitchEvent[];
+};
+
+export type Position = {
+  instrument: string;
+  quantity: string;
+  entry_price: string;
+  stop_price: string;
+  mark_price: string;
+};
+
+export type AccountView = {
+  available: boolean;
+  unavailable_reason: string | null;
+  detail: string | null;
+  account: {
+    snapshot_id: number;
+    quote_currency: string;
+    cash: string;
+    equity: string;
+    high_water_mark: string;
+    positions: Position[];
+    as_of: string;
+  } | null;
+};
+
+export type RiskCheck = {
+  id: number;
+  decision_id: number;
+  instrument: string;
+  action: "open_long" | "close_long";
+  outcome: "approved" | "rejected";
+  quantity: string | null;
+  notional: string | null;
+  risk_amount: string | null;
+  cash_required: string | null;
+  binding_limit: string | null;
+  failures: { check: string; detail: string }[];
+  inputs: Record<string, unknown>;
+  expires_at: string | null;
+  evaluated_at: string;
+  by: string;
+  created: boolean;
+};

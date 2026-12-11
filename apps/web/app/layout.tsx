@@ -19,6 +19,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           <Link href="/knowledge">Sources</Link>
           <Link href="/knowledge/claims">Claims</Link>
           <Link href="/strategies">Strategies</Link>
+          <Link href="/risk">Risk</Link>
           <Link href="/login">Sign in</Link>
         </nav>
         {children}

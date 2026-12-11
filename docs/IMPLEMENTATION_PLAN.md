@@ -195,7 +195,11 @@ Slices ([ADR 0009](ADR/0009-risk-gateway.md)):
   - duplicate and conflicting intents are rejected, and pending approvals reserve capacity;
   - daily-loss and drawdown breakers, which never block an exit;
   - every outage case **(A5)** blocks.
-- **E** Web views: policy publishing with re-authentication, history, kill switch, risk checks.
+- **E ✅** Web views on `/risk`:
+  - the kill switch: engage, and release with re-authentication;
+  - the active policy and its history, and publishing with re-authentication and no default limits;
+  - the paper account and deposits;
+  - pre-trade checks with every failed check shown.
 
 ### M7: Paper execution and reconciliation
 Paper adapter behind the same interface as live adapters, order state machine, idempotent
