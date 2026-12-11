@@ -179,10 +179,8 @@ def hold(
     hwm: str | None = None,
     at: datetime = CHECK_AT,
 ) -> None:
-    """Append a snapshot holding ``positions``, as M7's executor will. Until then only
-    deposits are allowed, so the test lifts the deposit-only constraints."""
-    for name in ("ck_paper_account_source", "ck_paper_account_deposit"):
-        env.sql(f"ALTER TABLE paper_account_snapshots DROP CONSTRAINT IF EXISTS {name}")
+    """Append a snapshot holding ``positions``, as if marked by the execution service
+    (bypassing the trigger, which would require the fills that built them)."""
     equity = Decimal(cash) + sum(
         (Decimal(p["quantity"]) * Decimal(p["mark_price"]) for p in positions), Decimal(0)
     )
@@ -191,7 +189,7 @@ def hold(
         "paper_account_snapshots",
         "INSERT INTO paper_account_snapshots (quote_currency, cash, equity, high_water_mark, "
         "positions, as_of, source, note, principal_id) VALUES ('USD', :c, :e, :h, "
-        "CAST(:p AS jsonb), :t, 'fill', 'test', :o)",
+        "CAST(:p AS jsonb), :t, 'mark', 'test', :o)",
         c=Decimal(cash),
         e=equity,
         h=Decimal(hwm) if hwm else max(equity, Decimal(10000)),

@@ -190,10 +190,8 @@ def test_a_snapshot_that_does_not_add_up_makes_the_account_unavailable(owner: RE
 
 
 def _with_position(env: REnv, as_of: datetime) -> None:
-    """A snapshot holding a position. Only M7 will write these, so the test drops the
-    deposit-only constraints and bypasses the trigger."""
-    env.sql("ALTER TABLE paper_account_snapshots DROP CONSTRAINT ck_paper_account_source")
-    env.sql("ALTER TABLE paper_account_snapshots DROP CONSTRAINT ck_paper_account_deposit")
+    """A snapshot holding a position, as if marked by the execution service (bypassing
+    the trigger, which would require the fills that built it)."""
     position = (
         '[{"instrument": "BTC-USDT", "quantity": "1", "entry_price": "100", '
         '"stop_price": "90", "mark_price": "100"}]'
@@ -203,7 +201,7 @@ def _with_position(env: REnv, as_of: datetime) -> None:
         env.sql(
             "INSERT INTO paper_account_snapshots (quote_currency, cash, equity, "
             "high_water_mark, positions, as_of, source, note, principal_id) "
-            "VALUES ('USDT', 900, 1000, 1000, CAST(:p AS jsonb), :t, 'fill', 'test', :o)",
+            "VALUES ('USDT', 900, 1000, 1000, CAST(:p AS jsonb), :t, 'mark', 'test', :o)",
             p=position,
             t=as_of,
             o=_principal(env, "owner").id,

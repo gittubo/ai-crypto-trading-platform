@@ -1,6 +1,6 @@
 # ADR 0010: Milestone 7: paper execution and reconciliation
 
-- Status: Accepted (slices A-B implemented)
+- Status: Accepted (slices A-B implemented; slice C in progress: accounting done, protective orders next)
 - Date: 2026-12-11
 - Context: M6 approves or rejects each paper trade intent and sizes the approvals. M7
   turns approvals into simulated orders and fills, keeps the paper account from those
@@ -198,6 +198,64 @@ read in, so a second writer fails (`ConcurrentOrderUpdateError`) instead of over
 
 The stop and take-profit orders that protect a filled entry are placed in slice C, with
 the accounting that knows the position.
+
+## 8. Paper accounting (slice C)
+
+Slice C lands in two parts: accounting first (this section), then the protective stop and
+take-profit orders.
+
+**Sources** (migration 0024). `paper_account_snapshots` gains two sources beside the owner's
+`deposit`:
+- `fill`: one snapshot per recorded fill. `fill_id` references `fills` and is unique, so a
+  fill is applied at most once.
+- `mark`: the open positions revalued at stored prices.
+
+Both are written by the system principal `paper-execution`, seeded by the migration.
+Risk still reads only the newest snapshot (ADR 0009 §5), so the account it checks against
+is the one the fills produced.
+
+**What the database checks.** The trigger re-checks every snapshot, whoever writes it:
+- deposits come only from the owner, and fills and marks only from a system principal;
+- equity is cash plus each position's quantity times its mark (the deposit rules of
+  migration 0021 are kept and checked first);
+- the high-water mark is the greater of the previous one and the new equity;
+- a mark changes prices only: cash and every position's quantity, entry and stop stay;
+- a fill moves cash by its notional and fee (out for a buy, in for a sell), moves its own
+  instrument's quantity by the fill's quantity, and leaves every other position as it was.
+
+**Applying fills** (`apply_fills`). Fills are applied in the order they were recorded,
+under the same advisory lock the trigger takes. A buy:
+- needs the stop distance of the intent that led to it; without one it is refused;
+- may not spend more cash than the account holds;
+- sets the average entry, rounded up to 1e-12, and re-measures the stop from that entry,
+  rounded down to the instrument's tick. The stop protects what was actually paid, not
+  the price the intent expected;
+- marks its instrument at the fill price.
+
+A sell reduces the position and may never sell more than is held. Quantities, prices and
+fees come from the venue's fills; nothing from the intent but its stop distance is used.
+
+**`as_of`** is the time of the oldest mark in the snapshot. A fill sets it to the fill's
+time only when no other position is open; otherwise it stays where it was, so a fill never
+makes an older mark look fresh. It never goes backwards.
+
+**Marks** (`mark`). Each open position is marked at the close of the newest closed M5 bar
+of its instrument within the last day. If any position has no such bar, or the oldest of
+the new prices is no newer than the current `as_of`, nothing is written: a missing price is
+never filled in or carried forward.
+
+**Attribution** (`attribute`, `pnl_by_version`). Fills are grouped by strategy version and
+instrument and costed at average cost. Realised PnL is the sale price less the average
+cost; fees are reported on their own, and `net` is realised plus unrealised less fees. An
+open quantity without a mark has no unrealised figure, rather than a guessed one. Every
+row carries the basis `simulated (paper)`.
+
+**Known caveat.** An approval reserves cash and risk until its intent expires, even after
+its fill has been applied to the account. For at most one bar the same exposure is
+counted twice, which can only make the risk checks stricter.
+
+Nothing calls `apply_fills` or `mark` on a schedule yet: the execution worker (slice E)
+will.
 
 ## Consequences
 
