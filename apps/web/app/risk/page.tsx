@@ -162,8 +162,9 @@ export default function RiskPage() {
       <h1>Risk</h1>
       <p>
         Paper trading only. Nothing on this page places an order: a check approves or rejects a
-        stored paper intent, and only the paper executor (not built yet) will act on an
-        approval.
+        stored paper intent, and only the execution worker acts on an approval, on paper,
+        until it expires. Its orders, fills, PnL and alerts are on{" "}
+        <Link href="/paper">Paper trading</Link>.
       </p>
       {message && <p role="alert">{message}</p>}
       {view === null && <p>Loading…</p>}

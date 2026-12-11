@@ -154,6 +154,38 @@ async def list_orders(conn: AsyncConnection, limit: int = 100) -> list[StoredOrd
     return [_stored(r) for r in rows]
 
 
+@dataclass(frozen=True)
+class RecordedFill:
+    """A recorded fill with what its order was for, for reports."""
+
+    id: int
+    order_id: int
+    client_order_id: str
+    purpose: str
+    version_id: int
+    instrument: str
+    side: str
+    quantity: Decimal
+    price: Decimal
+    fee: Decimal
+    fee_currency: str
+    liquidity: str
+    filled_at: datetime
+
+
+async def list_fills(conn: AsyncConnection, limit: int = 100) -> list[RecordedFill]:
+    """The newest recorded fills, newest first."""
+    rows = await conn.execute(
+        text(
+            "SELECT f.id, f.order_id, o.client_order_id, o.purpose, o.version_id, o.instrument, "
+            "o.side, f.quantity, f.price, f.fee, f.fee_currency, f.liquidity, f.filled_at "
+            "FROM fills f JOIN orders o ON o.id = f.order_id ORDER BY f.id DESC LIMIT :n"
+        ),
+        {"n": limit},
+    )
+    return [RecordedFill(**r._mapping) for r in rows]
+
+
 async def recorded_fills(conn: AsyncConnection, order_id: int) -> list[VenueFill]:
     rows = await conn.execute(
         text(

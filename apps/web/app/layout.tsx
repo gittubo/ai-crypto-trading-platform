@@ -20,6 +20,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           <Link href="/knowledge/claims">Claims</Link>
           <Link href="/strategies">Strategies</Link>
           <Link href="/risk">Risk</Link>
+          <Link href="/paper">Paper trading</Link>
           <Link href="/login">Sign in</Link>
         </nav>
         {children}

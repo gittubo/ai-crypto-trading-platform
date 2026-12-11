@@ -463,3 +463,85 @@ export type RiskCheck = {
   by: string;
   created: boolean;
 };
+
+// -- paper execution (ADR 0010 §10, §14) -------------------------------------------------
+
+export type AlertKind =
+  | "order_mismatch"
+  | "unknown_venue_order"
+  | "holdings_mismatch"
+  | "reconciliation_failed"
+  | "unprotected_position";
+
+export type Alert = {
+  id: number;
+  kind: AlertKind;
+  severity: "critical" | "warning";
+  halts: boolean;
+  subject: string;
+  detail: string;
+  raised_by: string;
+  raised_at: string;
+  last_seen_at: string;
+  occurrences: number;
+  acknowledged_at: string | null;
+  acknowledged_by: string | null;
+  ack_note: string | null;
+};
+
+export type AlertsView = { halted: boolean; open: number; alerts: Alert[] };
+
+export type PaperOrder = {
+  id: number;
+  client_order_id: string;
+  purpose: "decision" | "stop" | "take_profit";
+  version_id: number;
+  decision_id: number | null;
+  risk_check_id: number | null;
+  parent_order_id: number | null;
+  instrument: string;
+  side: "buy" | "sell";
+  order_type: string;
+  quantity: string;
+  filled_quantity: string;
+  limit_price: string | null;
+  stop_price: string | null;
+  state: string;
+  reason: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type PaperFill = {
+  id: number;
+  order_id: number;
+  client_order_id: string;
+  purpose: PaperOrder["purpose"];
+  version_id: number;
+  instrument: string;
+  side: "buy" | "sell";
+  quantity: string;
+  price: string;
+  fee: string;
+  fee_currency: string;
+  liquidity: string;
+  filled_at: string;
+};
+
+export type PnlRow = {
+  version_id: number;
+  instrument: string;
+  bought: string;
+  sold: string;
+  open_quantity: string;
+  average_cost: string | null;
+  fees: string;
+  realised: string;
+  unrealised: string | null;
+  net: string | null;
+};
+
+/** Every execution report names its basis; the page refuses one that is not paper. */
+export type OrdersReport = { basis: string; orders: PaperOrder[] };
+export type FillsReport = { basis: string; fills: PaperFill[] };
+export type PnlReport = { basis: string; rows: PnlRow[] };

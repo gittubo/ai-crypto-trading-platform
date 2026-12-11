@@ -1,6 +1,6 @@
 # ADR 0010: Milestone 7: paper execution and reconciliation
 
-- Status: Accepted (slices A-E implemented)
+- Status: Accepted (slices A-F implemented)
 - Date: 2026-12-11
 - Context: M6 approves or rejects each paper trade intent and sizes the approvals. M7
   turns approvals into simulated orders and fills, keeps the paper account from those
@@ -151,7 +151,7 @@ All arithmetic is exact `Decimal`. Prices round against the trader, and fees rou
 | **C** ✅ | Portfolio accounting. Fills, marks, stops and take profits become paper account snapshots (new sources, by migration). Fees and realised and unrealised PnL are kept per strategy version. |
 | **D** ✅ | Reconciliation and alerts (A12, D11). Unknown and open orders are looked up by client order id, and fills and balances are compared with the venue. A mismatch records an alert and stops new orders. Owner acknowledgement. Telegram delivery is designed but needs an owner-provided bot token. |
 | **E** ✅ | The execution worker process (A3): its own CLI command and compose service, running only the execution job kinds. A test checks that its import closure holds no model client. PnL attribution reports. |
-| **F** | Web views: orders, fills, positions, PnL and alerts, each labelled "Simulated (paper)". |
+| **F** ✅ | Web views: orders, fills, positions, PnL and alerts, each labelled "Simulated (paper)". |
 
 ## 7. The executor and the paper venue (slice B)
 
@@ -441,10 +441,31 @@ until it expires.
 (§8) per strategy version and instrument: open quantity, fees, realised, unrealised and
 net. The report is headed "Basis: simulated (paper). Not live results." An open lot without
 a mark shows `n/a`, not a guessed figure. `--json` gives one object per row, each with its
-`basis`. The web views come in slice F.
+`basis`. The web views are §14.
 
 **Limits.** One execution worker is expected. A second one is safe, since every order write
 is conditional (§7), but it does the same work twice.
+
+## 14. Paper reports and the web views (slice F)
+
+**The API** (`app/api/execution.py`). It is read only and owner only, so agents get 403.
+- `GET /execution/orders` and `GET /execution/fills`: the newest first, `limit` 1 to 500,
+  default 100. Each fill carries its order's purpose, side, instrument and version.
+- `GET /execution/pnl`: the attribution of §8 and §13.
+- Every response carries `basis: "simulated (paper)"`. Nothing here places, changes or
+  cancels an order.
+
+**The page** (`/paper`, `apps/web/app/paper/page.tsx`).
+- It shows the alerts, the positions (from `/risk/account`), PnL per strategy version, the
+  orders and the fills.
+- The title and every section carry the label "Simulated (paper)". The page says that
+  nothing on it is a real order or a live result.
+- A report whose `basis` is anything but `simulated (paper)` is refused, and none of its
+  figures are shown (`requirePaper`).
+- A missing figure, such as an unmarked lot, shows as n/a, never as zero.
+- The only thing it can send is an alert acknowledgement. That needs a note, the owner's
+  password and a fresh code, as in §10.
+- The proxy allows `/execution` as a new API root.
 
 ## Consequences
 

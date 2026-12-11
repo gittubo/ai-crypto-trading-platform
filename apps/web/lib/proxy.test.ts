@@ -11,6 +11,7 @@ test("only allowlisted API areas are reachable", () => {
   assert.equal(apiPath(["strategies", "3", "report.md"]), "/strategies/3/report.md");
   assert.equal(apiPath(["strategy-drafts"]), "/strategy-drafts");
   assert.equal(apiPath(["risk", "kill-switch", "engage"]), "/risk/kill-switch/engage");
+  assert.equal(apiPath(["execution", "pnl"]), "/execution/pnl");
   for (const bad of [[], ["health", "ready"], ["market_data", "candles"], ["knowledge", ".."],
     ["knowledge", "."], ["knowledge", ""], ["knowledge", "a/../../x"], ["knowledge", "a\\b"],
     ["knowledge", "a?b"], ["Knowledge"]]) {

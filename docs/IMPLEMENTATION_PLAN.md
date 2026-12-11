@@ -252,7 +252,10 @@ Slices ([ADR 0010](ADR/0010-paper-execution.md)):
   applies fills, protects filled entries, executes approved risk checks, marks, and
   delivers alerts. A halt skips new orders. A failure stops the cycle but still alerts. The
   `pnl` command reports per strategy version, labelled simulated (paper).
-- **F** Web views labelled "Simulated (paper)".
+- **F ✅** Web views labelled "Simulated (paper)". Owner-only, read-only report endpoints
+  (`/execution/orders`, `/fills`, `/pnl`) each carry their basis. The `/paper` page shows
+  alerts (with acknowledgement), positions, PnL per strategy version, orders and fills. Each
+  section is labelled, and a report not marked paper is not shown at all.
 
 The VPS deployment (D4) waits for D1b, which is the owner's decision.
 
