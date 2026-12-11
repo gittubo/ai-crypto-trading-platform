@@ -21,6 +21,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.auth.service import Principal, PrincipalKind, audit
+from app.risk import alerts
 
 CLI_PRINCIPAL: Final = "kill-switch-cli"
 OPEN_POSITIONS: Final = "leave_open"  # the only handling v1 knows
@@ -84,14 +85,20 @@ async def history(conn: AsyncConnection, limit: int = HISTORY_LIMIT) -> list[Kil
 
 
 async def ensure_trading_allowed(engine: AsyncEngine) -> None:
-    """Raise ``TradingHaltedError`` unless the switch is known to be released."""
+    """Raise ``TradingHaltedError`` unless the switch is known to be released and no
+    halting alert is waiting for the owner (ADR 0010 §10)."""
     try:
         async with engine.connect() as conn:
             state = await current_state(conn)
+            halting = await alerts.first_halting(conn)
     except (DBAPIError, OSError) as exc:
-        raise TradingHaltedError(f"kill switch state unknown ({type(exc).__name__})") from exc
+        raise TradingHaltedError(f"trading state unknown ({type(exc).__name__})") from exc
     if state.last is not None and state.engaged:
         raise TradingHaltedError(f"kill switch engaged by {state.last.by}: {state.last.reason}")
+    if halting is not None:
+        raise TradingHaltedError(
+            f"alert {halting.id} ({halting.kind}) awaits the owner: {halting.subject}"
+        )
 
 
 def _reason(reason: str) -> str:

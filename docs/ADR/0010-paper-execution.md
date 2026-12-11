@@ -1,6 +1,6 @@
 # ADR 0010: Milestone 7: paper execution and reconciliation
 
-- Status: Accepted (slices A-C implemented)
+- Status: Accepted (slices A-C and D1 implemented)
 - Date: 2026-12-11
 - Context: M6 approves or rejects each paper trade intent and sizes the approvals. M7
   turns approvals into simulated orders and fills, keeps the paper account from those
@@ -303,6 +303,48 @@ exits a strategy decides, through a `close_long` intent. They are not venue orde
 nothing here places them. Positions left unprotected (for example a stop the venue
 rejects, or protection the kill switch withdrew between recording and sending) are a reconciliation
 finding for slice D.
+
+## 10. Alerts (slice D1)
+
+Alerts are durable records first (A12, D11). Migration 0026 adds an `alerts` table, and
+`app/risk/alerts.py` raises, lists and acknowledges them.
+
+- **Raised by a system service only.** The trigger refuses any other principal, and so does
+  the code. The reconciler (D2) is the first caller.
+- **Each kind has one severity, and whether it halts is part of the kind.** A check
+  constraint holds the mapping, so no caller can raise an order mismatch that lets trading
+  go on.
+
+  | Kind | Severity | Halts |
+  |---|---|---|
+  | `order_mismatch` | critical | yes |
+  | `unknown_venue_order` | critical | yes |
+  | `holdings_mismatch` | critical | yes |
+  | `reconciliation_failed` | critical | yes |
+  | `unprotected_position` | warning | no |
+
+- **Halting.** `ensure_trading_allowed`, the gate every risk check and the executor run,
+  reads the oldest open halting alert beside the kill switch. While one is open, no new
+  order is approved, recorded or sent. If the gate cannot read either, it halts. Open
+  positions and their protective orders are left alone, as with the kill switch.
+- **One open alert per problem.** Each alert carries a `dedupe_key`, unique among open
+  alerts. Raising the same problem again counts another occurrence and moves
+  `last_seen_at` forward. It never moves it back, and it writes no new audit event.
+- **Owner acknowledgement.** The API asks for the owner's password and a fresh TOTP code,
+  as releasing the kill switch does, and a note is required. An acknowledgement is final:
+  the trigger refuses any later change to that alert, and any delete or truncate of the
+  table. Acknowledging records that the owner has looked. It does not clear the problem:
+  if the next pass still finds it, a new alert is raised and trading stops again.
+- **Audit.** `alerts.raised` (once per alert) and `alerts.acknowledged`.
+- **API.**
+  - `GET /risk/alerts` returns whether trading is halted, the open count, and the newest
+    alerts first.
+  - `POST /risk/alerts/{id}/acknowledge` takes `{note, password, totp_code}`.
+
+  Both are owner only.
+
+Telegram delivery (D3) sends what this table holds. A lost notification never loses an
+alert.
 
 ## Consequences
 

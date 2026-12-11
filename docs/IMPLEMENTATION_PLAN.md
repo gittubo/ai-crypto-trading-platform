@@ -233,6 +233,13 @@ Slices ([ADR 0010](ADR/0010-paper-execution.md)):
     held, so an exit cancels the protection first and fails closed if it cannot. An
     approval stops reserving once its order is done and in the account.
 - **D** Reconciliation and alerts **(A12, D11)**: mismatches record an alert and stop new orders.
+  - **D1 ✅** Alerts. Durable alert records, raised only by a system service. A halting
+    kind stops every new order through the kill switch's gate until the owner, after
+    re-authenticating, acknowledges it with a note. Repeats of an open problem count
+    occurrences. Acknowledged alerts never change, and none are deleted.
+  - **D2** Reconciliation: sync working orders, compare holdings with the venue, find
+    unknown venue orders and unprotected positions, and raise each finding as an alert.
+  - **D3** Telegram delivery of alerts, off until the owner provides a bot token.
 - **E** Execution worker process **(A3)** and PnL attribution.
 - **F** Web views labelled "Simulated (paper)".
 

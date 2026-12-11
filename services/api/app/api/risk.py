@@ -1,10 +1,10 @@
-"""The owner's risk policy (ADR 0009 §2), the kill switch (§4), the paper account (§5) and
-pre-trade checks (§6).
+"""The owner's risk policy (ADR 0009 §2), the kill switch (§4), the paper account (§5),
+pre-trade checks (§6) and alerts (ADR 0010 §10).
 
 Every route is owner-only: agent tokens are never the owner, and no scope grants risk
 access. Engaging the kill switch needs nothing more. Publishing a policy, releasing the
-switch and funding the paper account also re-authenticate with the owner's password and a
-fresh TOTP code.
+switch, funding the paper account and acknowledging an alert also re-authenticate with the
+owner's password and a fresh TOTP code.
 The credentials are unconstrained strings in the request model, so a validation error can
 never echo them; ``authenticate_owner`` does the checking.
 """
@@ -24,7 +24,7 @@ from app.auth import service as auth_service
 from app.auth.deps import OwnerPrincipal, get_auth_keys, get_engine, utcnow
 from app.auth.service import AuthError, AuthKeys, Principal
 from app.core.logging import get_logger
-from app.risk import account, checks, kill_switch
+from app.risk import account, alerts, checks, kill_switch
 from app.risk.policy import Currency, Notional, RiskPolicy
 from app.risk.service import (
     MAX_RATIONALE,
@@ -250,6 +250,83 @@ async def kill_switch_release(
             return await _kill_switch_out(conn)
     except kill_switch.KillSwitchConflictError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+
+# -- alerts (ADR 0010 §10) -----------------------------------------------------------------
+
+
+class AlertOut(BaseModel):
+    id: int
+    kind: str
+    severity: str
+    halts: bool
+    subject: str
+    detail: str
+    raised_by: str
+    raised_at: datetime
+    last_seen_at: datetime
+    occurrences: int
+    acknowledged_at: datetime | None
+    acknowledged_by: str | None
+    ack_note: str | None
+
+
+class AlertsOut(BaseModel):
+    halted: bool  # an open halting alert stops every new order
+    open: int
+    alerts: list[AlertOut]
+
+
+class AcknowledgeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=alerts.MAX_NOTE)
+    ]
+    password: str
+    totp_code: str
+
+
+def _alert_out(a: alerts.Alert) -> AlertOut:
+    return AlertOut(**{k: v for k, v in a.__dict__.items() if k != "dedupe_key"})
+
+
+@router.get("/alerts", response_model=AlertsOut)
+async def list_alerts(
+    _: OwnerPrincipal, engine: Engine, open_only: Annotated[bool, Query()] = False
+) -> Any:
+    """Newest first, with whether an open alert is halting trading."""
+    async with engine.connect() as conn:
+        opened = await alerts.list_alerts(conn, open_only=True)
+        listed = opened if open_only else await alerts.list_alerts(conn)
+    return AlertsOut(
+        halted=any(a.halts for a in opened),
+        open=len(opened),
+        alerts=[_alert_out(a) for a in listed],
+    )
+
+
+@router.post("/alerts/{alert_id}/acknowledge", response_model=AlertOut)
+async def acknowledge_alert(
+    alert_id: int,
+    body: AcknowledgeIn,
+    principal: OwnerPrincipal,
+    request: Request,
+    engine: Engine,
+    keys: Keys,
+) -> Any:
+    """The owner has looked. A halting alert stops trading until this; if the problem is
+    still there, the next reconciliation raises it again. Owner only, re-authenticated."""
+    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    try:
+        async with engine.begin() as conn:
+            alert = await alerts.acknowledge(
+                conn, principal, alert_id, note=body.note, now=utcnow()
+            )
+    except LookupError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except alerts.AlertConflictError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    return _alert_out(alert)
 
 
 # -- the paper account (ADR 0009 §5) ---------------------------------------------------------
