@@ -107,6 +107,13 @@ def test_no_import_chain_joins_the_model_layer_and_risk() -> None:
             assert not graph.chain_exists(RISK, client, as_packages=True), client
 
 
+def test_the_monitoring_contract_covers_the_same_model_layer_as_execution() -> None:
+    execution = _contract("The model layer has no import path to execution")["source_modules"]
+    monitoring = _contract("The model layer has no import path to monitoring")["source_modules"]
+    assert sorted(monitoring) == sorted(execution)
+    assert "app.monitoring.store" in _graph().modules
+
+
 def test_no_route_both_holds_a_model_client_and_imports_risk() -> None:
     graph = _graph()
     for module in _model_callers():

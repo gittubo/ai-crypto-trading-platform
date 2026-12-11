@@ -269,7 +269,10 @@ Slices ([ADR 0011](ADR/0011-monitoring-and-research-loop.md)):
   owner releases, re-authenticated; agents may do neither. A hold fails `open_long` risk
   checks and stops the executor placing an entry approved before the hold. Exits, stops
   and the lifecycle state are untouched, so a hold is never a route to live.
-- **B** Monitoring policy v1 (owner-only, no defaults) and per-version health snapshots.
+- **B ✅** Monitoring policy v1: owner-only, re-authenticated, append-only and hash-checked,
+  with bounds and no defaults. Per-version paper health (PnL, drawdown from the version's
+  own peak, consecutive losses, decision gap, data no-trades), labelled simulated, and the
+  breaches of the active policy, read-only at `/monitoring/health`. Nothing holds yet.
 - **C** The monitor: holds a version on a policy breach, alerts and notifies; holds web view.
 - **D** Drift against the walk-forward expectation, with sample sizes stated.
 - **E** Research tasks that draft new versions only, and pause/retire recommendations.

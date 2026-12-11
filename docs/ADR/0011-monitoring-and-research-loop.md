@@ -1,6 +1,6 @@
 # ADR 0011: Milestone 8: monitoring and the research loop
 
-- Status: Accepted (slice A implemented)
+- Status: Accepted (slices A and B implemented)
 - Date: 2026-12-11
 - Context: M7 trades approved paper intents and keeps a paper account per strategy
   version. M8 watches those versions, stops one that misbehaves, and feeds what it learns
@@ -26,7 +26,7 @@
 - It does not close positions. A held version keeps its open positions and their
   protective stops, and may still exit (§2), as with the kill switch (ADR 0009 §4).
 - It does not choose thresholds. The numbers that trigger an automatic hold are the
-  owner's, in an owner-only monitoring policy (slice B). None ships.
+  owner's, in an owner-only monitoring policy (§4). None ships.
 - It does not change a running version. Research output is a new DRAFT version or a
   report, never an edit.
 
@@ -72,13 +72,57 @@ Rules, each enforced by the service and by a database trigger:
 Routes: `GET /risk/holds`, `POST /risk/holds` (owner), `POST /risk/holds/release` (owner,
 re-authenticated).
 
-## 3. Slices
+## 4. Monitoring policy and version health (slice B)
+
+**The policy.** `monitoring_policies` holds the owner's thresholds, stored like the risk
+policy (ADR 0009 §2): append-only versions per environment (only `paper` in v1), accepted
+only from the owner, only as the next version, with a content hash checked on load. The
+API re-authenticates the owner (password and fresh TOTP) to publish, and the caller names
+the version it replaces. A policy that does not parse or match its hash is never used,
+and no older version is used in its place. No default policy ships; with none, nothing is
+evaluated. Contract v1 (`app.monitoring.policy`), each threshold a `hold_at_*` value that
+a measured value breaches once it **reaches** it:
+
+| Field | Measured |
+|---|---|
+| `hold_at_version_drawdown` | the version's net paper PnL below its own peak, in quote currency |
+| `hold_at_consecutive_losses` | closed trades in a row, most recent last, each a net loss after fees (1–100) |
+| `hold_at_consecutive_data_no_trades` | newest decisions in a row that were no-trades for stale, invalid or too-short data (1–1000) |
+| `hold_at_decision_gap_bars` | closed bars of the version's timeframe since its newest decision, or since it entered its state (1–1000) |
+
+The bounds only refuse values no plausible policy needs; they are not recommendations.
+A drawdown in quote currency, not percent, because a paper version has no capital of its
+own: its account is shared, and a percentage of the account would move with the other
+versions.
+
+**Health** (`app.monitoring.health`, pure functions). For every version in a paper state,
+or with orders (a version moved back to research may still hold a position), from its
+fills, its newest 1000 paper decisions and the account's marks:
+- trades are round trips per instrument, net of fees on both sides;
+- net PnL is realised (average cost) less fees plus unrealised at the marks. An open
+  position without a mark leaves net PnL and drawdown unmeasured (null), never guessed,
+  and an unmeasured drawdown is not a breach: the risk gateway already refuses entries
+  while the account's marks are stale;
+- the peak is taken over the net after each fill and the net now, starting from zero, so
+  price swings between fills are not seen.
+
+Every figure is labelled `simulated (paper)`. `GET /monitoring/health` (owner) shows each
+version's health and which conditions of the active policy it has reached, or why no
+policy is in force. Evaluating a breach is a pure function of the policy and the health,
+so slice C's monitor and this view always agree; nothing in slice B holds a version.
+
+Routes: `GET /monitoring/policy`, `GET /monitoring/policies`, `POST /monitoring/policies`
+(owner, re-authenticated), `GET /monitoring/health` (owner). `app.monitoring` sits above
+`app.risk` and below `app.execution`; import contracts keep the model layer from reaching
+it and keep the policy and health modules free of database, network and model clients.
+
+## 5. Slices
 
 | Slice | Delivers |
 |---|---|
 | **A** ✅ | This ADR. Strategy holds: migration, `app.risk.holds`, the `strategy_hold` risk check, the executor's entry refusal, owner API routes. |
-| **B** | Monitoring policy v1: owner-only, re-authenticated, append-only and hash-checked like the risk policy, with validation bounds and no defaults. Health snapshots per paper version: paper PnL and drawdown, trade count, consecutive losses, decision freshness and the share of stale or refused decisions. |
-| **C** | The monitor: a job in the execution worker that evaluates each paper version against the active policy, holds a version on a breach (source `monitor`, the condition named), raises a non-halting alert and notifies. With no policy it holds nothing and raises one `monitoring_unconfigured` warning. A web view of holds, with release. |
+| **B** ✅ | Monitoring policy v1 (§4): owner-only, re-authenticated, append-only and hash-checked like the risk policy, with validation bounds and no defaults. Per-version paper health (PnL, drawdown, trades, consecutive losses, decision gap, consecutive data no-trades) and breach evaluation, shown read-only at `/monitoring/health`. |
+| **C** | The monitor: a job in the execution worker that takes each version's breaches (§4), holds a version on a breach (source `monitor`, the condition named), raises a non-halting alert and notifies. With no policy it holds nothing and raises one `monitoring_unconfigured` warning. A web view of holds, with release. |
 | **D** | Drift: paper results compared with the walk-forward expectation the version was promoted on (trade frequency, expectancy per trade, cost per trade), with the sample size stated and no verdict below the policy's minimum trade count. A drift breach is a condition the policy may make holding. |
 | **E** | Research tasks and recommendations: a drift or health finding opens a research hypothesis and may draft a child version in DRAFT through the existing drafting path; it never edits or moves the running version. Pause and retirement recommendations for the owner. Reports state that observed associations are not shown to be causes. |
 | **F** | Version comparison: API and web view setting two versions side by side (spec diff, backtest and walk-forward metrics, paper results), each figure labelled by basis (backtest, paper). |

@@ -79,6 +79,7 @@ layers = [
     "app.main | app.cli",
     "app.api",
     "app.execution",
+    "app.monitoring",
     "app.risk",
     "app.explanations",
     "app.decisions",
@@ -227,6 +228,45 @@ forbidden_modules = [
     "app.knowledge",
     "app.research",
     "app.explanations",
+    "anthropic",
+    "openai",
+]
+
+[[tool.importlinter.contracts]]
+# ADR 0011 §2: holds and the monitoring policy are immutable to agents, as risk limits are.
+# The same sources as the execution and risk contracts (tests/test_architecture.py).
+name = "The model layer has no import path to monitoring"
+type = "forbidden"
+source_modules = ["app.knowledge", "app.research", "app.decisions", "app.explanations"]
+forbidden_modules = ["app.monitoring"]
+
+[[tool.importlinter.contracts]]
+# ADR 0011: the monitor holds strategy versions on the owner's conditions. It runs in the
+# execution worker and is deterministic: no model client, nor the code that calls one.
+name = "Monitoring never imports a model client or the code that calls one"
+type = "forbidden"
+source_modules = ["app.monitoring"]
+forbidden_modules = [
+    "app.knowledge",
+    "app.research",
+    "app.decisions",
+    "app.explanations",
+    "anthropic",
+    "openai",
+]
+
+[[tool.importlinter.contracts]]
+# The monitoring policy and the health figures are pure functions of their inputs.
+name = "Monitoring policy and health are pure: no database, jobs, network or model clients"
+type = "forbidden"
+source_modules = ["app.monitoring.policy", "app.monitoring.health"]
+forbidden_modules = [
+    "app.db",
+    "app.jobs",
+    "app.auth",
+    "app.core.config",
+    "sqlalchemy",
+    "httpx",
     "anthropic",
     "openai",
 ]
