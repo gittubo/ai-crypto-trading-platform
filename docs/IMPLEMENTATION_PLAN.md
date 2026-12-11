@@ -125,7 +125,9 @@ Slices ([ADR 0007](ADR/0007-backtesting-and-validation.md)):
 - **A ✅** Pure event-driven engine in `app.quant`. Next-open fills, a conservative cost
   and fill model, refusal of gaps and impossible candles, look-ahead property tests,
   and a pinned regression fixture.
-- **B** Metrics and baselines (no-trade, buy-and-hold).
+- **B ✅** Metrics with their caveats (no annualising under a year, no Sharpe on few
+  returns, a warning under 30 trades), and no-trade and buy-and-hold baselines under the
+  same costs.
 - **C** Chronological splits, walk-forward and parameter sensitivity as counted trials,
   with evidence thresholds declared in a versioned policy.
 - **D** Backtest jobs from hash-checked snapshots, with results stored in the ledger and

@@ -11,7 +11,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from app.quant.backtest import BacktestResult, CostModel, run_backtest
+from app.quant.backtest import BacktestResult, CostModel, Trade, run_backtest
 from app.strategies.evaluate import Bar
 from app.strategies.spec import StrategySpec
 
@@ -244,8 +244,13 @@ def test_no_result_depends_on_a_later_bar(steps: list[Any], data: st.DataObject)
     prefix = run_backtest(CROSS_SPEC, full_bars[:k])
     assert prefix.equity == full.equity[:k]
     assert prefix.in_position == full.in_position[:k]
-    closed = [t for t in prefix.trades if t.exit_reason != "end_of_data"]
-    assert closed == [t for t in full.trades if t.exit_index <= k - 1]
+
+    # Trades closed by a real exit up to bar k-1 are the same; only the forced close at
+    # the end of the data differs, and it belongs to whichever run ends there.
+    def closed(trades: tuple[Trade, ...]) -> list[Trade]:
+        return [t for t in trades if t.exit_index <= k - 1 and t.exit_reason != "end_of_data"]
+
+    assert closed(prefix.trades) == closed(full.trades)
 
     # Rewriting every bar after k-1 changes nothing up to k-1.
     future = walk([(-s[0], s[2], s[1]) for s in steps])[k:]

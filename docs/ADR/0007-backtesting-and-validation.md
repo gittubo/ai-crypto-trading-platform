@@ -1,6 +1,6 @@
 # ADR 0007: Milestone 4: backtesting and validation
 
-- Status: Accepted (section 2 implemented; 3–6 planned)
+- Status: Accepted (sections 2–3 implemented; 4–6 planned)
 - Date: 2026-12-11
 - Context: M4 turns an executable `StrategySpec` (ADR 0006) into simulated results that
   can be trusted not to flatter it. CLAUDE.md §7 and blueprint §4.5, §13 require: no
@@ -74,13 +74,57 @@ Negative gates (each sabotage makes a test fail):
 - checking the target before the stop;
 - filling a gapped stop at its level.
 
-## 3. Metrics and baselines (slice B, planned)
+## 3. Metrics and baselines (implemented in slice B)
 
-Net and annualised return, maximum drawdown and its duration, exposure, turnover, trade
-count, expectancy, profit factor, average win and loss, win rate (labelled insufficient
-alone), Sharpe and Sortino with the sample size and a caveat, worst trades and the
-return distribution. Every run is compared with no-trade and buy-and-hold under the same
-cost model.
+`app/quant/metrics.py`: `compute_metrics(result, timeframe)` and
+`compare(result, bars, timeframe)`.
+
+**What is measured:**
+- **Account curve.** The curve is the account as it went: starting equity, the
+  marks at each close, and then final equity after exit costs in place of the last
+  close's pre-cost mark.
+- **Returns:** net return, and an annualised return only for at least a year of data
+  (bars are 24/7, as crypto trades every day). For a shorter run it is absent and a
+  caveat says why. A short run is never scaled up to a year.
+- **Drawdown:** maximum depth in percent and its duration in bars (the longest stretch
+  below a previous high).
+- **Activity:** exposure, turnover (traded value over average equity) and trade count.
+- **Per trade:** win rate, average win and loss, expectancy (currency and percent),
+  profit factor (absent when nothing lost), the three worst trades, and nearest-rank
+  percentiles of trade returns. Nearest rank means every percentile is a return that
+  actually occurred.
+- **Sharpe and Sortino:** from per-bar returns, annualised. They are absent below 30
+  returns, or when dispersion is under 1e-12, because rounding noise would otherwise
+  produce absurd ratios.
+- **Fees paid.**
+
+**Caveats travel with the numbers:**
+- Win rate is labelled insufficient on its own.
+- Sharpe and Sortino carry a fat-tails warning and their sample size.
+- A strategy with fewer than 30 trades is told it cannot yet tell an edge from luck.
+
+**Baselines.** `compare` runs no-trade and buy-and-hold on the same bars, under the same
+cost model, from the strategy's first possible entry. Buy-and-hold is fully invested:
+the plain alternative to running the strategy at all. It reports `beats_buy_and_hold`
+and `beats_no_trade` on net return after costs. Neither is evidence by itself; §4
+decides what is. Comparing a result against bars it was not computed on is refused.
+
+Tests: `tests/quant/test_metrics.py`, 9 tests:
+- hand-checked metrics for a losing trade, drawdown depth and duration, annualisation,
+  and Sharpe and Sortino;
+- percentiles and buy-and-hold by hand;
+- baselines on the same costs and start, and refusals.
+
+Negative gates (each sabotage makes a test fail):
+- annualising under a year;
+- giving ratios on 2 returns;
+- running baselines on default costs;
+- starting buy-and-hold at bar 0;
+- keeping the pre-cost last mark.
+
+Slice A's look-ahead property test had a defect: when the prefix was the whole series,
+the forced end-of-data close was compared on one side only. Hypothesis found it in CI.
+The test now excludes that close from both sides. The engine was not at fault.
 
 ## 4. Validation (slice C, planned)
 
