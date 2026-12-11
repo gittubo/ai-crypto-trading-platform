@@ -130,7 +130,7 @@ Slices ([ADR 0007](ADR/0007-backtesting-and-validation.md)):
   same costs.
 - **C ✅** Chronological splits, walk-forward and parameter sensitivity as counted trials,
   with evidence thresholds declared in a versioned policy.
-- **D** Backtest jobs from hash-checked snapshots, with results stored in the ledger and
+- **D ✅** Backtest jobs from hash-checked snapshots, with results stored in the ledger and
   shown in the research report.
 - **E** Web views.
 

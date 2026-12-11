@@ -103,3 +103,13 @@ def test_llm_is_off_by_default_and_needs_model_and_key(
     assert "dummy-not-a-real-key" not in repr(settings)
     llm = llm_from_settings(settings)
     assert llm is not None and llm.model == "m" and llm.provider == "anthropic"
+
+
+def test_code_revision_blank_is_unset_and_validated(
+    make_settings: Callable[..., Settings],
+) -> None:
+    assert make_settings().code_revision is None
+    assert make_settings(code_revision="").code_revision is None
+    assert make_settings(code_revision="2c73be2").code_revision == "2c73be2"
+    with pytest.raises(ValidationError):
+        make_settings(code_revision="abc; rm -rf")

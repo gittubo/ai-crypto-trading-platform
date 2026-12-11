@@ -1,6 +1,6 @@
 # ADR 0007: Milestone 4: backtesting and validation
 
-- Status: Accepted (sections 2–4 implemented; 5–6 planned)
+- Status: Accepted (sections 2–5 implemented; 6 planned)
 - Date: 2026-12-11
 - Context: M4 turns an executable `StrategySpec` (ADR 0006) into simulated results that
   can be trusted not to flatter it. CLAUDE.md §7 and blueprint §4.5, §13 require: no
@@ -187,13 +187,82 @@ requirement names match the lifecycle's; slice D maps them onto it, since `quant
 import `research`. Beating buy-and-hold is reported but is not a condition, because one
 period's benchmark says little about edge, as §3 notes.
 
-## 5. Runs from snapshots (slice D, planned)
+## 5. Runs from snapshots (implemented in slice D)
 
-- A backtest job runs a version on a named dataset snapshot. It verifies the snapshot's
-  hash first and refuses a mismatch.
-- It records the code version, spec hash, snapshot hash, cost model and parameters, then
-  stores the result as the trial's result through the SYSTEM-only path.
-- The research report then lists these results under "backtest".
+`app/research/backtests.py`, with the `backtest_runs` table from migration 0015. It sits
+in `research` because it writes the ledger and the lifecycle's evidence; the engine and
+the policy stay pure in `quant`.
+
+### 5.1 Requesting a run
+
+`POST /strategies/{id}/experiments/{x}/backtests` takes a version number, a snapshot name
+and optional costs. Writers may call it; an agent's read-only scope gets 403. Before
+anything is recorded, the request is refused if:
+
+- the spec is not executable, or the version is DRAFT or RETIRED;
+- the experiment's search space does not bind to the spec (422, as in §4.1);
+- the snapshot does not exist (404), or holds another instrument or interval than the
+  spec trades (409);
+- any cost is below the `CostModel` default (422). A run may assume dearer trading, never
+  cheaper;
+- the trial plan does not fit the experiment's remaining budget (409).
+
+The trial plan is fixed up front: for the split and for each walk-forward fold, one trial
+per grid configuration in sample plus one for the holdout. Every trial is registered in
+one statement, all or none, with parameters naming its window, segment and
+configuration. Only then is the run inserted as `queued` and a `quant.backtest` job
+enqueued. The registration and the request each write an audit event.
+
+Each run records its provenance: the version and its spec hash, the snapshot name and
+SHA-256, the engine version (`app.quant.ENGINE_VERSION`, bumped whenever results would
+change), the code revision (`CODE_REVISION`, null when not configured), the cost model,
+the policy version, the search space, and the trial range.
+
+### 5.2 Running it
+
+The worker locks the run and marks it `running`. Before computing anything it checks
+that the policy version and the engine version are the ones it applies, that the
+version's spec hash is unchanged, and that the snapshot still hashes to the recorded
+SHA-256. It then loads the snapshot's candles (re-verifying the hash), refuses gaps and
+impossible candles (§2), and runs the split and the walk-forward off the event loop.
+
+- On success, each trial's result is stored through `ledger.record_trial_results`, which
+  only the SYSTEM principal `quant-pipeline` may call. A holdout that never ran because
+  no configuration qualified (§4.2) is recorded as ABANDONED with that reason, not
+  dropped. The run stores the report and one verdict per requirement.
+- On any input failure (hash mismatch, changed spec, other engine or policy, bad bars),
+  every trial of the run is marked FAILED and the run `failed` with the reason. The
+  trials still count against the budget. Nothing fails open.
+
+### 5.3 Evidence
+
+The lifecycle reads evidence from the strategy version's latest succeeded run, and
+only when that run was assessed under the current policy version. A later run that
+fails a requirement therefore withdraws it: the owner cannot keep an older, better run
+as evidence. This narrows cherry-picking. It does not eliminate it, which is why every
+trial is counted and shown. Evidence satisfies a requirement only for an executable
+spec. The quant pipeline attaches results; it moves no strategy between states.
+
+### 5.4 Integrity in the database
+
+A trigger on `backtest_runs` allows an INSERT only as `queued` with every outcome column
+empty, and an UPDATE only from `queued` or `running`, changing only outcome columns.
+Rows are never deleted, and a statement-level trigger refuses TRUNCATE. Check
+constraints tie `result` and `verdicts` to `succeeded`, `error` to `failed`, and
+`finished_at` to a final status.
+
+### 5.5 Reading results
+
+`GET /strategies/{id}/backtests` and `GET /strategies/{id}/backtests/{run_id}` are
+available to readers. Every run is labelled `backtest`. The research report lists the
+runs under `results.backtest`. Once one has succeeded, its statement says that these
+are simulations, that no paper or live result exists, and that a backtest alone does not
+show a strategy works. The markdown gives each run its own "(simulated)" section with
+provenance, costs, the in-sample and holdout segments kept apart, the walk-forward
+windows, the caveats, and each requirement as met or not met, with reasons.
+
+Known limits: real snapshots with gaps fail the run rather than being patched, and the
+code revision is recorded only when the deployment sets it.
 
 ## 6. Web views (slice E, planned)
 

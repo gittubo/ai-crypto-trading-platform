@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.auth.service import Principal, audit
 from app.core.safety import LIVE_TRADING_SUPPORTED
+from app.quant.validation import DEFAULT_POLICY
 from app.research.lifecycle import Decision, Requirement, State, decide
 from app.strategies.spec import StrategySpec
 
@@ -105,16 +106,53 @@ def spec_diff(old: Any, new: Any, path: str = "") -> list[dict[str, Any]]:
     return [{"path": path or "$", "op": "changed", "old": old, "new": new}]
 
 
-def satisfied_requirements(spec: StrategySpec) -> frozenset[Requirement]:
-    """What is true of a version now. Evidence cannot exist before the backtester (M4)
-    and paper engine (M7), and owner re-authentication is built with the step that first
-    needs it (M8), so those stay unmet: the transitions that need them fail closed."""
+BACKTEST_REQUIREMENTS: Final = frozenset(
+    {
+        Requirement.BACKTEST_EVIDENCE,
+        Requirement.OUT_OF_SAMPLE_EVIDENCE,
+        Requirement.WALK_FORWARD_EVIDENCE,
+    }
+)
+
+
+def satisfied_requirements(
+    spec: StrategySpec, evidence: frozenset[Requirement] = frozenset()
+) -> frozenset[Requirement]:
+    """What is true of a version now. ``evidence`` is what its latest backtest showed
+    (``backtest_evidence``). Paper evidence cannot exist before the paper engine (M7), and
+    owner re-authentication is built with the step that first needs it (M8), so those stay
+    unmet: the transitions that need them fail closed."""
     have: set[Requirement] = set()
     if spec.is_executable:
         have.add(Requirement.EXECUTABLE)
+        have |= evidence & BACKTEST_REQUIREMENTS
     if LIVE_TRADING_SUPPORTED:
         have.add(Requirement.LIVE_TRADING_SUPPORTED)
     return frozenset(have)
+
+
+async def backtest_evidence(conn: AsyncConnection, version_id: int) -> frozenset[Requirement]:
+    """The requirements the version's latest successful backtest satisfied under the
+    current evidence policy. Only the latest counts, so a later run that fails a threshold
+    withdraws what an earlier one showed; a run judged under another policy version shows
+    nothing until it is run again."""
+    row = (
+        await conn.execute(
+            text(
+                "SELECT verdicts, policy_version FROM backtest_runs WHERE version_id = :v "
+                "AND status = 'succeeded' ORDER BY id DESC LIMIT 1"
+            ),
+            {"v": version_id},
+        )
+    ).one_or_none()
+    if row is None or row.policy_version != DEFAULT_POLICY.version:
+        return frozenset()
+    names = {r.value for r in BACKTEST_REQUIREMENTS}
+    return frozenset(
+        Requirement(v["requirement"])
+        for v in row.verdicts
+        if v["satisfied"] and v["requirement"] in names
+    )
 
 
 _VERSION_SELECT: Final = """
@@ -352,7 +390,8 @@ async def transition(
     version = await get_version(conn, strategy_id, number, for_update=True)
     if version.state is not from_state:
         raise ConflictError(f"version is {version.state.value}, not {from_state.value}")
-    decision = decide(from_state, to_state, principal.kind, satisfied_requirements(version.spec))
+    have = satisfied_requirements(version.spec, await backtest_evidence(conn, version.id))
+    decision = decide(from_state, to_state, principal.kind, have)
     payload = {
         "strategy_id": strategy_id,
         "version_id": version.id,

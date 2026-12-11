@@ -85,6 +85,7 @@ class SplitReport:
 @dataclass(frozen=True, slots=True)
 class Fold:
     train_end: int
+    candidates: tuple[Evaluation, ...]  # every configuration, in sample, in grid order
     chosen: Evaluation | None  # in sample, on bars [0, train_end)
     test: Evaluation | None  # out of sample, on bars [train_end, test end)
 
@@ -303,7 +304,7 @@ def walk_forward(
             trials += 1
             growth *= 1 + test.comparison.strategy.net_return_pct / 100
             trades += test.comparison.strategy.trade_count
-        folds.append(Fold(train_end, chosen, test))
+        folds.append(Fold(train_end, tuple(candidates), chosen, test))
     profitable = sum(
         f.test is not None and f.test.comparison.strategy.net_return_pct > 0 for f in folds
     )

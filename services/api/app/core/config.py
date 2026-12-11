@@ -105,6 +105,11 @@ class Settings(BaseSettings):
     # Spending cap per extraction run, in characters of source text sent (about 4 per token).
     llm_max_input_chars_per_run: Annotated[int, Field(ge=1000, le=5_000_000)] = 400_000
 
+    # The deployed source revision (for example a git commit), recorded with every backtest
+    # so a result can be traced to the code that produced it. Unset means "unknown", and
+    # reports say so.
+    code_revision: Annotated[str | None, Field(max_length=64, pattern=r"^[0-9A-Za-z._-]+$")] = None
+
     @field_validator("trading_mode")
     @classmethod
     def _trading_mode_must_be_permitted(cls, value: TradingMode) -> TradingMode:
@@ -114,6 +119,12 @@ class Settings(BaseSettings):
             return validate_trading_mode(value)
         except RuntimeError as exc:
             raise ValueError(str(exc)) from exc
+
+    @field_validator("code_revision", mode="before")
+    @classmethod
+    def _blank_revision_is_unset(cls, value: object) -> object:
+        # docker compose passes CODE_REVISION through as "" when it is not set.
+        return None if value == "" else value
 
     @field_validator("log_level")
     @classmethod

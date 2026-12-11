@@ -44,6 +44,8 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       LLM_EFFORT: ${LLM_EFFORT:-medium}
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-52428800}
+      # Recorded with each backtest run; blank means "not recorded".
+      CODE_REVISION: ${CODE_REVISION:-}
     command: ["alembic", "upgrade", "head"]
     depends_on:
       db:

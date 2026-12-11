@@ -53,6 +53,7 @@ from app.market_data.providers.coinbase import CoinbaseExchangeClient
 from app.market_data.quality import gap_report, record_gap_report
 from app.market_data.snapshots import create_snapshot, get_snapshot, load_snapshot_candles
 from app.market_data.types import Interval, floor_to_interval
+from app.research.backtests import Backtester
 from app.research.drafting import SpecDrafter
 from app.strategies.spec import json_schema_text
 
@@ -300,7 +301,11 @@ async def _run(args: argparse.Namespace) -> int:
                         cpu_threads=settings.transcription_cpu_threads,
                     ),
                 )
-                handlers = {**ingestor.handlers(), **knowledge.handlers()}
+                handlers = {
+                    **ingestor.handlers(),
+                    **knowledge.handlers(),
+                    **Backtester().handlers(),
+                }
                 llm = llm_from_settings(settings)
                 if llm is not None:  # AI runs stay queued until a model is configured
                     handlers |= ClaimExtractor(

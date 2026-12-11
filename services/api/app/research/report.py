@@ -2,9 +2,9 @@
 platform knows about it, as JSON and as Markdown for export.
 
 The report states what has *not* been shown as plainly as what has: its results section
-says outright that no backtest, paper or live result exists (none can before M4 and M7),
-and each version lists the evidence its next lifecycle step still needs. Nothing in it is
-evidence that a strategy works.
+labels every result by kind and says outright which kinds do not exist (paper and live
+results cannot before M7), and each version lists the evidence its next lifecycle step
+still needs. A backtest is a simulation: nothing in the report shows that a strategy works.
 
 Cited text from the knowledge base (claim statements and quotes) is included only for a
 reader who may read the knowledge base.
@@ -19,20 +19,26 @@ from typing import Any, Final
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.auth.service import Principal, Scope
-from app.research import drafting, ledger, registry
-from app.research.lifecycle import EXPLANATIONS, RULES, Refusal, decide
+from app.research import backtests, drafting, ledger, registry
+from app.research.lifecycle import EXPLANATIONS, RULES, Refusal, Requirement, decide
 
 REPORT_VERSION: Final = "1"
 NO_RESULTS: Final = (
-    "No backtest, paper-trading or live result exists for this strategy. Backtests arrive "
-    "with M4 and paper trading with M7. Nothing in this report is evidence that the "
-    "strategy works."
+    "No backtest, paper-trading or live result exists for this strategy. Paper trading "
+    "arrives with M7. Nothing in this report is evidence that the strategy works."
+)
+BACKTESTS_ONLY: Final = (
+    "The results below are backtests: simulations on historical data under modelled costs, "
+    "not trading. No paper-trading or live result exists for this strategy. A backtest "
+    "alone does not show that a strategy works."
 )
 
 
-def _next_steps(version: registry.Version, principal: Principal) -> list[dict[str, Any]]:
+def _next_steps(
+    version: registry.Version, principal: Principal, evidence: frozenset[Requirement]
+) -> list[dict[str, Any]]:
     """Every move this reader may make from the version's state, and what each still needs."""
-    have = registry.satisfied_requirements(version.spec)
+    have = registry.satisfied_requirements(version.spec, evidence)
     steps = []
     for rule in RULES:
         if rule.source is not version.state:
@@ -61,6 +67,33 @@ def _evidence(e: ledger.Evidence, may_read_knowledge: bool) -> dict[str, Any]:
     return out
 
 
+def _backtest(run: dict[str, Any]) -> dict[str, Any]:
+    keys = (
+        "id",
+        "label",
+        "version_number",
+        "experiment_id",
+        "snapshot",
+        "snapshot_sha256",
+        "spec_hash",
+        "engine_version",
+        "code_revision",
+        "costs",
+        "policy_version",
+        "search_space",
+        "first_ordinal",
+        "trial_count",
+        "status",
+        "result",
+        "verdicts",
+        "error",
+        "requested_by",
+        "created_at",
+        "finished_at",
+    )
+    return {k: run[k] for k in keys}
+
+
 async def build_report(
     conn: AsyncConnection, principal: Principal, strategy_id: int
 ) -> dict[str, Any]:
@@ -71,6 +104,7 @@ async def build_report(
     may_read = principal.has_scope(Scope.KNOWLEDGE_READ)
     summary = await ledger.ledger_summary(conn, strategy_id)
     experiments = await ledger.list_experiments(conn, strategy_id)
+    runs = await backtests.list_runs(conn, strategy_id)
 
     version_out = []
     for v in versions:
@@ -94,7 +128,9 @@ async def build_report(
                 "created_by": v.created_by,
                 "created_at": v.created_at,
                 "transitions": [asdict(t) for t in transitions],
-                "next_steps": _next_steps(v, principal),
+                "next_steps": _next_steps(
+                    v, principal, await registry.backtest_evidence(conn, v.id)
+                ),
                 "spec": v.spec.model_dump(mode="json"),
             }
         )
@@ -107,7 +143,14 @@ async def build_report(
             "created_by": strategy.created_by,
             "created_at": strategy.created_at,
         },
-        "results": {"backtest": [], "paper": [], "live": [], "statement": NO_RESULTS},
+        "results": {
+            "backtest": [_backtest(r) for r in runs],
+            "paper": [],
+            "live": [],
+            "statement": BACKTESTS_ONLY
+            if any(r["status"] == "succeeded" for r in runs)
+            else NO_RESULTS,
+        },
         "versions": version_out,
         "hypotheses": [
             {
@@ -168,6 +211,60 @@ def _line(text: str | None) -> str:
     return " ".join((text or "").split())
 
 
+def _pct(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.2f}%"
+
+
+def _segment_line(name: str, e: dict[str, Any] | None) -> str:
+    if e is None:
+        return f"- {name}: not run"
+    s = e["strategy"]
+    return (
+        f"- {name} ({e['from'][:10]} to {e['to'][:10]}): net {_pct(s['net_return_pct'])}, "
+        f"max drawdown {_pct(s['max_drawdown_pct'])}, {s['trade_count']} trades, "
+        f"buy-and-hold {_pct(e['buy_and_hold_net_return_pct'])}"
+    )
+
+
+def _backtest_lines(run: dict[str, Any]) -> list[str]:
+    head = (
+        f"### Backtest {run['id']} (simulated): version {run['version_number']}, "
+        f"snapshot {_line(run['snapshot'])}"
+    )
+    costs = run["costs"]
+    lines = [
+        head,
+        "",
+        f"- Status: {run['status']}; {run['trial_count']} trials counted in experiment "
+        f"{run['experiment_id']}",
+        f"- Snapshot hash `{run['snapshot_sha256'][:16]}`, spec hash `{run['spec_hash'][:16]}`, "
+        f"engine {run['engine_version']}, code {run['code_revision'] or 'unknown'}, "
+        f"policy {run['policy_version']}",
+        f"- Costs per side: fee {costs['fee_bps']:g} bps, half-spread "
+        f"{costs['half_spread_bps']:g} bps, slippage {costs['slippage_bps']:g} bps",
+    ]
+    if run["status"] == "failed":
+        return [*lines, f"- Failed: {_line(run['error'])}"]
+    result = run["result"]
+    if result is None:
+        return lines
+    split, walk = result["split"], result["walk_forward"]
+    lines += [
+        _segment_line("In sample, chosen configuration", split["in_sample"]),
+        _segment_line("Out of sample", split["out_of_sample"]),
+        f"- Walk-forward: {len(walk['folds'])} windows compounded "
+        f"{_pct(walk['stitched_return_pct'])}, {walk['test_trades']} trades, "
+        f"{walk['profitable_fold_fraction']:.0%} of windows profitable",
+    ]
+    lines += [f"- Caveat: {_line(c)}" for c in split["caveats"]]
+    for v in run["verdicts"]:
+        if v["satisfied"]:
+            lines.append(f"- {v['requirement']}: met")
+        else:
+            lines.append(f"- {v['requirement']}: not met ({_line('; '.join(v['reasons']))})")
+    return lines
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     s = report["strategy"]
     out = [
@@ -179,9 +276,10 @@ def render_markdown(report: dict[str, Any]) -> str:
         "## Results",
         "",
         f"**{report['results']['statement']}**",
-        "",
-        "## Versions",
     ]
+    for run in report["results"]["backtest"]:
+        out += ["", *_backtest_lines(run)]
+    out += ["", "## Versions"]
     for v in report["versions"]:
         out += [
             "",

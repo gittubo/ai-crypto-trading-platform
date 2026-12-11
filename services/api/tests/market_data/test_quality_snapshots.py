@@ -219,7 +219,8 @@ async def test_snapshot_detects_tampered_data(engine: AsyncEngine) -> None:
     [
         "UPDATE dataset_snapshots SET row_count = 0",
         "DELETE FROM dataset_snapshots",
-        "TRUNCATE dataset_snapshots",
+        # CASCADE: a plain TRUNCATE is already refused by backtest_runs' foreign key.
+        "TRUNCATE dataset_snapshots CASCADE",
     ],
 )
 async def test_snapshots_are_immutable(engine: AsyncEngine, stmt: str) -> None:

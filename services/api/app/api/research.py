@@ -1,7 +1,8 @@
 """Hypotheses, evidence and the experiment ledger (ADR 0006 §6).
 
-There is deliberately no endpoint that records a trial's result: results come only from
-the quant pipeline (M4), so no client can type in performance.
+There is deliberately no endpoint that records a trial's result: a client may request a
+backtest, but its results come only from the quant pipeline (ADR 0007 §5), so no client
+can type in performance.
 """
 
 from __future__ import annotations
@@ -9,14 +10,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.api.strategies import Reader, Writer
 from app.auth.deps import get_engine
 from app.auth.service import Principal, Scope
-from app.research import ledger, registry, report
+from app.research import backtests, ledger, registry, report
 from app.research.ledger import Outcome, Stance
 
 router = APIRouter(prefix="/strategies/{strategy_id}", tags=["research"])
@@ -56,6 +57,23 @@ class TrialIn(BaseModel):
 
 class ReasonIn(BaseModel):
     reason: Text2000
+
+
+Bps = Annotated[float, Field(ge=0, le=500)]
+
+
+class CostsIn(BaseModel):
+    """Per-side costs in basis points. None may be below the default model."""
+
+    fee_bps: Bps
+    half_spread_bps: Bps
+    slippage_bps: Bps
+
+
+class BacktestIn(BaseModel):
+    version_number: Annotated[int, Field(ge=1)]
+    snapshot: Annotated[str, Field(min_length=1, max_length=200)]
+    costs: CostsIn | None = None
 
 
 class EvidenceOut(BaseModel):
@@ -326,6 +344,51 @@ async def abandon_trial(
     except ERRORS as exc:
         raise _http(exc) from exc
     return _trial(t)
+
+
+@router.post("/experiments/{experiment_id}/backtests", status_code=status.HTTP_201_CREATED)
+async def request_backtest(
+    strategy_id: int,
+    experiment_id: int,
+    body: BacktestIn,
+    principal: Writer,
+    engine: Engine,
+    request: Request,
+) -> dict[str, Any]:
+    """Queue a backtest of a version on a snapshot. Every backtest it will make is counted
+    as a trial of the experiment now, before it runs; results come only from the pipeline."""
+    try:
+        async with engine.begin() as conn:
+            return await backtests.request_backtest(
+                conn,
+                principal,
+                strategy_id=strategy_id,
+                experiment_id=experiment_id,
+                version_number=body.version_number,
+                snapshot_name=body.snapshot,
+                costs=body.costs.model_dump() if body.costs else None,
+                code_revision=request.app.state.settings.code_revision,
+            )
+    except ERRORS as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/backtests")
+async def list_backtests(strategy_id: int, _: Reader, engine: Engine) -> list[dict[str, Any]]:
+    try:
+        async with engine.connect() as conn:
+            return await backtests.list_runs(conn, strategy_id)
+    except ERRORS as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/backtests/{run_id}")
+async def get_backtest(strategy_id: int, run_id: int, _: Reader, engine: Engine) -> dict[str, Any]:
+    try:
+        async with engine.connect() as conn:
+            return await backtests.get_run(conn, strategy_id, run_id)
+    except ERRORS as exc:
+        raise _http(exc) from exc
 
 
 @router.get("/ledger", response_model=LedgerOut)

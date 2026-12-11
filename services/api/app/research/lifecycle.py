@@ -62,9 +62,9 @@ class Requirement(StrEnum):
 
 EXPLANATIONS: Final[dict[Requirement, str]] = {
     Requirement.EXECUTABLE: "the spec has open questions; resolve them in a new version",
-    Requirement.BACKTEST_EVIDENCE: "needs an in-sample backtest result (backtester: M4)",
-    Requirement.OUT_OF_SAMPLE_EVIDENCE: "needs an out-of-sample result (M4)",
-    Requirement.WALK_FORWARD_EVIDENCE: "needs a walk-forward result (M4)",
+    Requirement.BACKTEST_EVIDENCE: "the latest backtest must meet the in-sample policy",
+    Requirement.OUT_OF_SAMPLE_EVIDENCE: "the latest backtest must meet the out-of-sample policy",
+    Requirement.WALK_FORWARD_EVIDENCE: "the latest backtest must meet the walk-forward policy",
     Requirement.PAPER_EVIDENCE: "needs forward paper-trading results (M7)",
     Requirement.OWNER_REAUTHENTICATION: (
         "needs the owner to re-authenticate for this step (built with M8, when the step "

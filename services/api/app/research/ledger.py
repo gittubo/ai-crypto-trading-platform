@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -573,6 +574,146 @@ async def register_trial(
         },
     )
     return await _get_trial(conn, experiment_id, ordinal)
+
+
+async def register_trials(
+    conn: AsyncConnection,
+    principal: Principal,
+    *,
+    strategy_id: int,
+    experiment_id: int,
+    version_number: int,
+    parameters: Sequence[dict[str, Any]],
+) -> list[int]:
+    """Register several trials at once, all or none: a run that needs more trials than
+    the budget has left is refused, never cut short. Returns their ordinals in order."""
+    if not parameters:
+        raise ValueError("register at least one trial")
+    experiment = await _lock_experiment(conn, strategy_id, experiment_id)
+    if experiment.status != "open":
+        raise ConflictError("experiment is closed")
+    left = experiment.trial_budget - experiment.trials_used
+    if len(parameters) > left:
+        raise ConflictError(
+            f"this needs {len(parameters)} trials but only {left} of the experiment's "
+            f"{experiment.trial_budget} remain; declare a new experiment with a larger budget"
+        )
+    version_id = (
+        await conn.execute(
+            text("SELECT id FROM strategy_versions WHERE strategy_id = :s AND number = :n"),
+            {"s": strategy_id, "n": version_number},
+        )
+    ).scalar_one_or_none()
+    if version_id is None:
+        raise NotFoundError("strategy version not found")
+    first = experiment.trials_used + 1
+    ordinals = list(range(first, first + len(parameters)))
+    await conn.execute(
+        text(
+            "INSERT INTO experiment_trials (experiment_id, ordinal, version_id, parameters, "
+            "created_by) VALUES (:x, :o, :v, CAST(:params AS jsonb), :p)"
+        ),
+        [
+            {
+                "x": experiment_id,
+                "o": ordinal,
+                "v": version_id,
+                "params": _json_object(params, "parameters"),
+                "p": principal.id,
+            }
+            for ordinal, params in zip(ordinals, parameters, strict=True)
+        ],
+    )
+    await audit(
+        conn,
+        actor=principal.name,
+        action="research.trials_registered",
+        payload={
+            "strategy_id": strategy_id,
+            "experiment_id": experiment_id,
+            "first_ordinal": first,
+            "count": len(ordinals),
+            "version_number": version_number,
+        },
+    )
+    return ordinals
+
+
+@dataclass(frozen=True, slots=True)
+class TrialResult:
+    ordinal: int
+    outcome: Outcome
+    result: dict[str, Any] | None
+    note: str | None = None
+
+
+async def record_trial_results(
+    conn: AsyncConnection,
+    principal: Principal,
+    *,
+    strategy_id: int,
+    experiment_id: int,
+    results: Sequence[TrialResult],
+) -> None:
+    """The pipeline's batch form of ``record_trial_result``, all or none. A trial the
+    pipeline registered but did not run (a holdout with nothing chosen) is abandoned,
+    with the reason, and still counts."""
+    if principal.kind is not PrincipalKind.SYSTEM:
+        raise ForbiddenError("only the quant pipeline records trial results")
+    for r in results:
+        if r.outcome is Outcome.COMPLETED and r.result is None:
+            raise ValueError("a completed trial needs a result")
+        if r.outcome is not Outcome.COMPLETED and r.result is not None:
+            raise ValueError(f"a {r.outcome.value} trial has no result")
+        if r.outcome is Outcome.ABANDONED and not r.note:
+            raise ValueError("an abandoned trial needs a reason")
+        if r.outcome is Outcome.REGISTERED:
+            raise ValueError("a result is a final outcome")
+    ordinals = [r.ordinal for r in results]
+    if not ordinals or len(set(ordinals)) != len(ordinals):
+        raise ValueError("give each trial once")
+    await _lock_experiment(conn, strategy_id, experiment_id)
+    pending = (
+        await conn.execute(
+            text(
+                "SELECT count(*) FROM experiment_trials WHERE experiment_id = :x "
+                "AND ordinal = ANY(:o) AND outcome = 'registered'"
+            ),
+            {"x": experiment_id, "o": ordinals},
+        )
+    ).scalar_one()
+    if pending != len(ordinals):
+        raise ConflictError("every trial must exist and still be registered")
+    await conn.execute(
+        text(
+            "UPDATE experiment_trials SET outcome = :o, result = CAST(:r AS jsonb), "
+            "note = :n, finished_at = now() WHERE experiment_id = :x AND ordinal = :ord"
+        ),
+        [
+            {
+                "o": r.outcome.value,
+                "r": _json_object(r.result, "result") if r.result is not None else None,
+                "n": _text(r.note, "note", 2000) if r.note else None,
+                "x": experiment_id,
+                "ord": r.ordinal,
+            }
+            for r in results
+        ],
+    )
+    counts: dict[str, int] = {}
+    for r in results:
+        counts[r.outcome.value] = counts.get(r.outcome.value, 0) + 1
+    await audit(
+        conn,
+        actor=principal.name,
+        action="research.trials_finished",
+        payload={
+            "strategy_id": strategy_id,
+            "experiment_id": experiment_id,
+            "ordinals": [min(ordinals), max(ordinals)],
+            "outcomes": counts,
+        },
+    )
 
 
 async def _finish(
