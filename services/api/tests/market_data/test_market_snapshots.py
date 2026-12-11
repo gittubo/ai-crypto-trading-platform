@@ -235,7 +235,9 @@ async def test_tampered_candles_fail_verification(engine: AsyncEngine) -> None:
     [
         "UPDATE market_snapshots SET bar_count = 1",
         "DELETE FROM market_snapshots",
-        "TRUNCATE market_snapshots",
+        # trade_decisions' foreign key refuses a plain TRUNCATE before any trigger runs;
+        # CASCADE gets past it, and the trigger must still refuse.
+        "TRUNCATE market_snapshots CASCADE",
     ],
 )
 async def test_snapshots_are_immutable(engine: AsyncEngine, stmt: str) -> None:

@@ -78,6 +78,7 @@ type = "layers"
 layers = [
     "app.main | app.cli",
     "app.api",
+    "app.decisions",
     "app.research",
     "app.knowledge | app.market_data | app.quant",
     "app.strategies | app.contracts",
@@ -149,8 +150,16 @@ forbidden_modules = [
 # inside these source packages.
 name = "The model layer has no import path to execution"
 type = "forbidden"
-source_modules = ["app.knowledge", "app.research"]
+source_modules = ["app.knowledge", "app.research", "app.decisions"]
 forbidden_modules = ["app.execution"]
+
+[[tool.importlinter.contracts]]
+# ADR 0008 §4: a decision is a deterministic function of spec, snapshot, costs and
+# policy. No model client, nor the code that calls one, is reachable from it.
+name = "Decisions are made without models"
+type = "forbidden"
+source_modules = ["app.decisions"]
+forbidden_modules = ["app.knowledge", "app.research.drafting", "anthropic", "openai"]
 
 [[tool.importlinter.contracts]]
 name = "Execution never imports a model client or the code that calls one"

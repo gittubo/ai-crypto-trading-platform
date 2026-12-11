@@ -84,7 +84,6 @@ Dec = Annotated[
 ]
 PositiveDec = Annotated[Dec, Field(gt=0)]
 Bps = Annotated[Dec, Field(ge=0, le=500)]
-Percent = Annotated[Dec, Field(gt=0, le=100)]
 UtcTime = Annotated[datetime, AfterValidator(_utc)]
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 Instrument = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]{2,10}-[A-Z]{2,6}$")]
@@ -168,7 +167,7 @@ class Level(_Model):
     from the reference price. Execution re-measures it from the actual fill."""
 
     kind: Literal["percent", "atr_multiple", "r_multiple"]
-    distance_pct: Percent
+    distance_pct: PositiveDec  # a target may be more than 100% away; a stop may not
     indicative_price: PositiveDec
 
 
@@ -177,6 +176,14 @@ class ExitPolicy(_Model):
     take_profit: Level | None
     exit_rule: bool  # the spec has an exit_when rule
     max_holding_bars: Annotated[int, Field(ge=1, le=10_000)] | None
+
+    @model_validator(mode="after")
+    def _stop_below_zero_loss(self) -> ExitPolicy:
+        if self.stop_loss.kind == "r_multiple":
+            raise ValueError("a stop is a percent or ATR distance, never an R multiple")
+        if self.stop_loss.distance_pct >= 100:
+            raise ValueError("a long stop must be less than 100% below the entry")
+        return self
 
 
 class RiskBudget(_Model):

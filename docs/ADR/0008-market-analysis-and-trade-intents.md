@@ -1,6 +1,6 @@
 # ADR 0008: Milestone 5: market analysis and trade intents
 
-- Status: Accepted (slices A–B implemented; C–E planned)
+- Status: Accepted (slices A–C implemented; D–E planned)
 - Date: 2026-12-11
 - Context: M5 turns a strategy version and fresh market data into a decision for each
   closed bar: a trade intent or an explicit no-trade with its reason. CLAUDE.md §3 and §6
@@ -113,27 +113,52 @@ overwritten and every bucket is already present. `load_market_snapshot` still re
 and checks the hash, and raises if they differ. Rows are never updated, deleted or
 truncated (row and statement triggers).
 
-## 4. The decision engine (slice C, planned)
+## 4. The decision engine (implemented in slice C)
 
 `app.decisions` evaluates a strategy version's rules on a snapshot with the same
-evaluator the backtest uses, and emits exactly one decision per key. Decisions are
-stored append-only, keyed by `decision_key`, with the canonical JSON and its hash.
+indicator code the backtest uses, and stores exactly one decision per `decision_key` in
+`trade_decisions` (migration 0017): the canonical JSON, its hash, the engine and policy
+versions, and the snapshot an intent was made from. Rows are append-only (triggers refuse
+UPDATE, DELETE and TRUNCATE) and a row whose body no longer matches its hash is refused on
+read. The first stored answer for a bar is the answer: asking again returns it unchanged.
+A newly stored intent writes the audit event `decision.trade_intent`.
 
-- **paper** mode runs as a scheduled, idempotent job after each bar closes, for versions
-  in `PAPER_TRADING` or later. It records intents; it does not fill them (M7).
-- **research** mode runs on demand for any version, through the API, and is labelled as
-  such everywhere it is shown.
+- **Stateless about positions.** The engine does not know whether a position is open;
+  that is execution's state (M7). The entry rule gives `open_long`, `exit_when` gives
+  `close_long`, both give `conflicting_signals`, neither gives `no_signal`. Stops,
+  targets and the holding limit travel in the intent's exit policy for execution to
+  enforce. A `close_long` with no open position is a no-op, which its invalidation says.
+- **Prices.** The reference is the decision bar's close; the worst acceptable price is
+  that close moved against the trade by twice the modelled half-spread plus slippage. A
+  stop may be a percent or an ATR distance, never an R multiple, and must be below 100%;
+  a take-profit may be further than 100% away (a contract change in this slice: the
+  distance is any positive percent, and the exit policy validates the stop).
+- **Costs gate opens only.** `DecisionPolicy` v1: an open needs a modelled round trip of
+  at most 100 bps (else `excessive_costs`), and a reward of at least 2× that round trip,
+  measured by the take-profit distance, or the stop distance as 1R where there is none
+  (else `insufficient_edge`). A close is never withheld for cost.
+- **paper** mode is made only by the worker's scheduled `decide` job, for versions in
+  `paper_trading`, `eligible_for_review` or `approved_for_live`. A bar's job becomes due
+  at its close plus the provider's settle delay plus the poll slack, so a decision is not
+  recorded as stale because ingestion had not caught up; timeframes the source cannot
+  store before the next bar closes (5m on Coinbase) are not scheduled, with a warning.
+  Paper decisions record intents; nothing fills them until M7.
+- **research** mode runs on demand for any version through
+  `POST /strategies/{id}/versions/{n}/decisions` (`strategies:write`). The endpoint
+  accepts only an instrument: no client can choose the mode, the bar or the content.
+  `GET /strategies/{id}/decisions` lists both modes, labelled, newest first.
+- **Evidence** is the version's latest ten succeeded backtest runs.
 
 Which producer emits each no-trade reason:
 
 | Reason | Producer |
 |---|---|
-| `stale_data`, `invalid_data`, `insufficient_history` | snapshot service (B) |
-| `strategy_not_eligible` | engine: paper mode for a version before `PAPER_TRADING` |
-| `outside_strategy_scope` | engine: instrument or timeframe not in the spec |
+| `stale_data`, `invalid_data`, `insufficient_history` | snapshot service (B); `stale_data` also when the instrument was never ingested |
+| `strategy_not_eligible` | engine: open questions in the spec, or paper mode outside the paper states |
+| `outside_strategy_scope` | engine: instrument not in the spec |
 | `no_signal` | engine: no rule fired |
 | `conflicting_signals` | engine: entry and exit both true on one bar |
-| `excessive_costs`, `insufficient_edge` | engine, against thresholds set in a versioned policy in slice C |
+| `excessive_costs`, `insufficient_edge` | engine, against `DecisionPolicy` v1 |
 | `risk_budget_exhausted` | risk gateway (M6), never the engine |
 
 ## 5. Explanations (slice D, planned)

@@ -26,6 +26,7 @@ from app.contracts.intents import json_schema_text as decision_schema_text
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import create_engine
+from app.decisions.jobs import DecisionScheduler
 from app.jobs import queue
 from app.jobs.worker import Worker
 from app.knowledge.blobs import LocalBlobStore
@@ -303,10 +304,12 @@ async def _run(args: argparse.Namespace) -> int:
                         cpu_threads=settings.transcription_cpu_threads,
                     ),
                 )
+                decisions = DecisionScheduler(provider=PROVIDER, settle_delay=client.settle_delay)
                 handlers = {
                     **ingestor.handlers(),
                     **knowledge.handlers(),
                     **Backtester().handlers(),
+                    **decisions.handlers(),
                 }
                 llm = llm_from_settings(settings)
                 if llm is not None:  # AI runs stay queued until a model is configured
@@ -327,6 +330,7 @@ async def _run(args: argparse.Namespace) -> int:
 
                 async def tick() -> None:
                     await ingestor.schedule_due(engine)
+                    await decisions.schedule_due(engine)
 
                 await worker.run_forever(stop, tick=None if args.no_schedule else tick)
             return 0

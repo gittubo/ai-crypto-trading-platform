@@ -198,6 +198,12 @@ def test_an_open_needs_a_stop_below_and_a_target_above() -> None:
     _refused(open_long(exit_policy=no_stop), "stop_loss")
     cheap = {"order": "market_next_open", "reference_price": "100", "worst_price": "99"}
     _refused(open_long(entry=cheap), "worst price")
+    far = {**ep["take_profit"], "distance_pct": "150", "indicative_price": "250"}
+    assert parse_decision(open_long(exit_policy={**ep, "take_profit": far}))
+    whole = {**ep["stop_loss"], "distance_pct": "100"}
+    _refused(open_long(exit_policy={**ep, "stop_loss": whole}), "less than 100%")
+    r_stop = {**ep["stop_loss"], "kind": "r_multiple"}
+    _refused(open_long(exit_policy={**ep, "stop_loss": r_stop}), "never an R multiple")
     rb = open_long()["proposed_risk_budget"]
     _refused(open_long(proposed_risk_budget={**rb, "advisory": False}), "advisory")
     _refused(open_long(proposed_risk_budget={**rb, "fraction": "1.5"}), "fraction")

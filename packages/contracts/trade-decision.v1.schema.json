@@ -220,7 +220,6 @@
             }
           ],
           "gt": 0,
-          "le": 100,
           "title": "Distance Pct"
         },
         "indicative_price": {

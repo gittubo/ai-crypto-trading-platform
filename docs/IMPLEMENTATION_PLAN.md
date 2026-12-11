@@ -149,8 +149,10 @@ Slices ([ADR 0008](ADR/0008-market-analysis-and-trade-intents.md)):
   import-graph test keep the model layer and execution apart.
 - **B ✅** Market snapshots: closed candles only, freshness and gap checks, hashed and
   immutable. 5m bars cannot be decided from Coinbase candles (stored after their window).
-- **C** Deterministic decision engine with append-only decisions, a scheduled paper job
-  for versions in `PAPER_TRADING` or later, on-demand research decisions, and API.
+- **C ✅** Deterministic, position-stateless decision engine with a versioned cost and
+  edge policy; append-only, hash-checked decisions; a scheduled paper job for versions in
+  `PAPER_TRADING` or later, due once the bar can have been stored; on-demand research
+  decisions and a listing through the API.
 - **D** LLM explanations, stored separately and schema-validated, unable to change a
   decision.
 - **E** Web views of decisions and their reasons.
