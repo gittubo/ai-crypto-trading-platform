@@ -1,6 +1,6 @@
 # ADR 0008: Milestone 5: market analysis and trade intents
 
-- Status: Accepted (slices A–D implemented; E planned)
+- Status: Accepted (slices A–E implemented)
 - Date: 2026-12-11
 - Context: M5 turns a strategy version and fresh market data into a decision for each
   closed bar: a trade intent or an explicit no-trade with its reason. CLAUDE.md §3 and §6
@@ -192,10 +192,35 @@ packages execution may not reach, and is forbidden to `app.decisions` by contrac
   decision. It cannot change the decision, adds no evidence and is not advice." The
   decision's own `ai_contribution` stays empty: the explanation is not part of it.
 
-## 6. Web views (slice E, planned)
+## 6. Web views (implemented in slice E)
 
-A per-version view of recent decisions, with reasons, snapshot freshness, and any
-explanation shown as such. Research and paper decisions are never mixed without labels.
+The strategy page lists the newest 50 decisions across its versions. Each card states its
+version, instrument, bar and mode:
+- research: made on request, not a paper-trading record;
+- paper: made on schedule and recorded, with nothing filled.
+
+Research and paper decisions are never shown without that label.
+- **A no-trade** shows its reason in plain words, plus the engine's detail.
+- **A trade intent** shows:
+  - the thesis;
+  - the entry and worst price;
+  - the stop, target and holding limit;
+  - the expected costs;
+  - the advisory risk budget, noting that the risk service sizes any order;
+  - the invalidation conditions and evidence;
+  - its expiry, marked once passed.
+- **Provenance** shows the engine, policy and contract versions, when the data is as of, the snapshot, the spec hash and the decision key.
+
+The form asks for a research decision on the newest closed bar for an executable version. The view has no control that places, sizes or approves anything.
+
+AI explanations sit in a collapsed panel under each decision:
+- They are shown under the API's label: the explanation cannot change the decision, adds no evidence and is not advice.
+- Each explanation point shows the decision or spec paths it cites.
+- The run's status, model, prompt version and token counts are shown.
+- The page reloads while a run is pending. It offers a new run only when none is pending or done.
+- Without an LLM provider, it says explanations are unavailable.
+
+Display rules live in `apps/web/lib/decisions.ts` and are unit-tested.
 
 ## Consequences
 

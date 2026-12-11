@@ -15,6 +15,7 @@ import {
 } from "@/lib/types";
 
 import { BacktestSection } from "./backtests";
+import { DecisionSection } from "./decisions";
 
 const REFRESH_MS = 5000;
 
@@ -115,6 +116,7 @@ export default function StrategyPage() {
       ))}
 
       <BacktestSection report={report} onSend={send} />
+      <DecisionSection strategyId={report.strategy.id} versions={report.versions} />
 
       <h2>Hypotheses</h2>
       {!report.knowledge_text_included && (

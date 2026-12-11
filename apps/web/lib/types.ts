@@ -252,3 +252,115 @@ export type BacktestRun = {
   created_at: string;
   finished_at: string | null;
 };
+
+// -- Decisions (services/api app/contracts/intents.py, app/api/decisions.py) ---------------
+// Decimals arrive as strings: the API never rounds them through a float.
+
+export type DecisionMode = "research" | "paper";
+
+export const NO_TRADE_REASONS = [
+  "no_signal",
+  "stale_data",
+  "invalid_data",
+  "insufficient_history",
+  "strategy_not_eligible",
+  "outside_strategy_scope",
+  "conflicting_signals",
+  "excessive_costs",
+  "insufficient_edge",
+  "risk_budget_exhausted",
+] as const;
+export type NoTradeReason = (typeof NO_TRADE_REASONS)[number];
+
+type SnapshotRef = { snapshot_id: number; content_sha256: string };
+type EvidenceRef = { kind: "backtest_run" | "hypothesis"; id: number };
+type Level = { kind: "percent" | "atr_multiple" | "r_multiple"; distance_pct: string; indicative_price: string };
+
+type DecisionCommon = {
+  contract_version: "1";
+  mode: DecisionMode;
+  decision_key: string;
+  strategy: { strategy_id: number; version_number: number; spec_hash: string };
+  instrument: string;
+  market_type: "spot";
+  timeframe: string;
+  bar_open_time: string;
+  decided_at: string;
+};
+
+export type TradeIntent = DecisionCommon & {
+  kind: "trade_intent";
+  action: "open_long" | "close_long";
+  side: "buy" | "sell";
+  entry: { order: "market_next_open"; reference_price: string; worst_price: string };
+  exit_policy: {
+    stop_loss: Level;
+    take_profit: Level | null;
+    exit_rule: boolean;
+    max_holding_bars: number | null;
+  } | null;
+  data_as_of: string;
+  expires_at: string;
+  market_snapshot: SnapshotRef;
+  thesis: string;
+  invalidation_conditions: string[];
+  evidence_refs: EvidenceRef[];
+  proposed_risk_budget: { basis: string; fraction: string; advisory: true } | null;
+  expected_costs: {
+    fee_bps: string;
+    half_spread_bps: string;
+    slippage_bps: string;
+    round_trip_bps: string;
+  };
+  expected_holding_bars: number | null;
+  ai_contribution: { provider: string; model: string; prompt_version: string } | null;
+};
+
+export type NoTrade = DecisionCommon & {
+  kind: "no_trade";
+  reason: NoTradeReason;
+  detail: string;
+  data_as_of: string | null;
+  market_snapshot: SnapshotRef | null;
+};
+
+export type Decision = TradeIntent | NoTrade;
+
+export type StoredDecision = {
+  id: number;
+  created: boolean;
+  engine_version: string;
+  policy_version: string;
+  created_at: string;
+  decision: Decision;
+};
+
+export type ExplanationStatus = "queued" | "running" | "succeeded" | "failed" | "rejected";
+
+export type ExplanationRun = {
+  id: number;
+  decision_id: number;
+  decision_sha256: string;
+  label: string;
+  status: ExplanationStatus;
+  provider: string;
+  requested_model: string;
+  served_model: string | null;
+  prompt_version: string;
+  effort: string;
+  input_sha256: string;
+  model_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  explanation: {
+    summary: string;
+    points: { text: string; cites: string[] }[];
+    caveats: string[];
+  } | null;
+  content_sha256: string | null;
+  outcome_detail: string | null;
+  requested_by: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+};

@@ -156,7 +156,12 @@ Slices ([ADR 0008](ADR/0008-market-analysis-and-trade-intents.md)):
 - **D ✅** LLM explanations, stored separately and schema-validated, unable to change a
   decision: tied to it by id and hash, every citation and number checked against the
   decision and spec, final once finished.
-- **E** Web views of decisions and their reasons.
+- **E ✅** Web views of decisions and their reasons:
+  - research and paper decisions each carry a label;
+  - a no-trade shows its reason in plain words;
+  - a trade intent shows its prices, exits, costs, expiry and provenance;
+  - on-demand research decisions can be requested;
+  - AI explanations are shown under their label, with each cited path and the model provenance.
 
 ### M6: Risk gateway
 Versioned risk policy (owner-only, re-auth), sizing from trusted state using `Decimal`,
