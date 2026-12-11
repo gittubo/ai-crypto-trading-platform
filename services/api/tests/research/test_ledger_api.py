@@ -3,7 +3,6 @@ trial budget up front, every trial counts, and only the quant pipeline records r
 
 from __future__ import annotations
 
-import hashlib
 from typing import Any
 
 import pytest
@@ -16,50 +15,9 @@ from app.research.registry import ConflictError
 from tests.auth.test_auth_api import OWNER, _run
 from tests.conftest import requires_db
 from tests.research.conftest import REnv
+from tests.research.conftest import insert_claim as _claim
 
 pytestmark = requires_db
-
-
-def _claim(env: REnv, review_status: str = "accepted", title: str = "My notes") -> int:
-    """A claim on a one-chunk source, inserted directly: the knowledge pipeline has its
-    own tests, and the ledger only reads these rows."""
-    digest = hashlib.sha256(f"{title}{review_status}".encode()).hexdigest()
-    source = env.sql(
-        "INSERT INTO knowledge_sources (title, source_kind, media_type, blob_sha256, "
-        "size_bytes, rights_basis, allow_ai_processing, uploaded_by) VALUES (:t, 'text', "
-        "'text/plain', :d, 40, 'own_work', true, 1) RETURNING id",
-        t=title,
-        d=digest,
-    ).scalar_one()
-    extraction = env.sql(
-        "INSERT INTO knowledge_extractions (source_id, extractor, text_sha256, char_count, "
-        "chunk_count) VALUES (:s, 'plain', :d, 40, 1) RETURNING id",
-        s=source,
-        d=digest,
-    ).scalar_one()
-    chunk = env.sql(
-        "INSERT INTO knowledge_chunks (extraction_id, source_id, ordinal, text, char_start, "
-        "char_end, line_start, line_end) VALUES (:e, :s, 0, "
-        "'Risk at most 1% of equity per trade.', 0, 36, 3, 4) RETURNING id",
-        e=extraction,
-        s=source,
-    ).scalar_one()
-    run = env.sql(
-        "INSERT INTO knowledge_claim_runs (source_id, provider, requested_model, "
-        "prompt_version, effort, requested_by) VALUES (:s, 'fake', 'm', 'claims-v1', 'low', 1) "
-        "RETURNING id",
-        s=source,
-    ).scalar_one()
-    claim: int = env.sql(
-        "INSERT INTO knowledge_claims (run_id, source_id, chunk_id, kind, statement, quote, "
-        "review_status) VALUES (:r, :s, :c, 'risk_rule', 'Risk one percent per trade.', "
-        "'Risk at most 1% of equity per trade.', :rs) RETURNING id",
-        r=run,
-        s=source,
-        c=chunk,
-        rs=review_status,
-    ).scalar_one()
-    return claim
 
 
 def _hypothesis(env: REnv) -> Any:

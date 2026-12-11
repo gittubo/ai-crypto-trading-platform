@@ -1,6 +1,6 @@
 # ADR 0006: Milestone 3: strategy specification and registry
 
-- Status: Accepted (sections 1–6.3 implemented; 6.4–6.5 planned for M3 slices E–F)
+- Status: Accepted (sections 1–6.4 implemented; 6.5 planned for M3 slice F)
 - Date: 2026-12-10
 - Context: M3 gives strategies a precise, machine-checkable form before any backtest (M4)
   or trade intent (M5) exists. CLAUDE.md requires deterministic strategy definitions,
@@ -232,10 +232,49 @@ each asserting the specific refusal. Negative gates (each protection removed in 
 makes a test fail): the service budget check, the trigger budget check, the
 SYSTEM-only result rule, and the `knowledge:read` check on citing.
 
-### 6.4 Slice E: LLM drafts (planned)
+### 6.4 AI drafts of specs from reviewed claims (implemented in slice E)
 
-The LLM drafts specs from reviewed claims. Drafts are schema-validated, enter as DRAFT,
-and must put anything unclear into `open_questions`.
+Migration 0014, `app/research/drafting.py`, `/strategy-drafts` in `app/api/drafts.py`.
+
+- **A draft run** names 1 to 30 claims and a target: a new strategy name, or an existing
+  strategy, for which the model revises the latest version. An optional guidance note
+  (at most 1000 characters) can be added. The run is asynchronous (202) and executes on
+  the job queue, like claim extraction.
+- **Who may ask.** `strategies:write` and `knowledge:read`, because the model reads the
+  claims' text. A version an agent's run creates records the agent as its creator.
+- **What may be sent.** Only claims the owner accepted or corrected, from sources that
+  allow AI processing. This is checked three times: when the run is requested (409, and
+  nothing is queued), before the model is called, and again before the version is
+  stored, so consent withdrawn while the model is answering still stops the run.
+- **Untrusted input and output.** The claims, the current spec and the guidance go in as
+  data elements the model is told never to obey, and none of them can close its element
+  early. The model returns the spec as a JSON string, a rationale, and the claim ids it
+  used. *Decision:* the spec is not passed as the provider's structured-output schema,
+  because the rule language is recursive and provider support for recursive schemas is
+  not something to depend on. Instead the string is validated here against
+  `StrategySpec`, the same validation every other version passes.
+- **One repair.** If the answer does not validate, or cites a claim it was not given, the
+  model gets one more call with its answer and the errors. A second failure, a refusal,
+  or a spec identical to an existing version ends the run as `rejected` with the reason,
+  and nothing is stored.
+- **What a success creates.** Exactly one new version, in DRAFT, linked from the run. Its
+  rationale starts with `AI draft (run N, model M, prompt P) from claims ...`. The system
+  prompt requires every unstated or unclear field (typically the stop, the take-profit
+  and the sizing) to become an open question, with a placeholder value. A spec with
+  open questions is not executable, so it cannot leave RESEARCH until a revised version
+  resolves them. The owner remains the only one who can promote past RESEARCH, and
+  every evidence gate still fails closed. The model can never mark anything as tested.
+- **Provenance.** Each run records provider, requested and served model, prompt version
+  (`spec-draft-v1`), effort, a SHA-256 of prompt plus input, model calls, tokens, the
+  cited claim ids, and the outcome. Requests and outcomes are audited
+  (`research.draft_requested`, `research.draft_finished`).
+- **Not yet verified against a real model.** Tests use a fake model; no API key is
+  available in development. How often a real model produces a valid spec at the first or
+  second attempt is unmeasured; the first real runs should be watched.
+
+Tests: `tests/research/test_drafting.py`, 22 tests. Negative gates (each check removed in
+turn makes a test fail): the request-time, pre-call and pre-store claim checks; the check
+that cited claims were given; the single repair; and the `knowledge:read` requirement.
 
 ### 6.5 Slice F: reports and web views (planned)
 
