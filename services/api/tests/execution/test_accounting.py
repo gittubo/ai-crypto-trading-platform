@@ -243,8 +243,12 @@ def test_a_fill_becomes_a_checked_account_snapshot(ready: REnv) -> None:
 def test_the_account_then_blocks_a_second_entry_in_the_same_instrument(ready: REnv) -> None:
     filled(ready)
     apply(ready)
-    result = check(ready, decide(ready, strategy_id=2).id, now=FIRST_BAR + timedelta(minutes=6))
-    assert result.outcome == "rejected" and "duplicate" in {f["check"] for f in result.failures}
+    at = FIRST_BAR + timedelta(minutes=6)
+    assert _run(lambda c: mark(c, now=at), ready.url) is not None  # fresh, so it is read
+    result = check(ready, decide(ready, strategy_id=2).id, now=at)
+    assert result.outcome == "rejected"
+    # The position does it: the entry's approval stopped reserving once applied.
+    assert {f["detail"] for f in result.failures} == {"a position in BTC-USD is already open"}
 
 
 @db

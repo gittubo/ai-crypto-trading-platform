@@ -222,13 +222,16 @@ Slices ([ADR 0010](ADR/0010-paper-execution.md)):
   The executor acts only on unexpired, hash-verified approvals. It checks the kill switch
   before recording and again before sending (an order caught in between is withdrawn), writes
   ahead, and after a timeout looks the order up before sending it again.
-- **C** Portfolio accounting from fills, marks, stops and take profits; fees and PnL per strategy version.
+- **C ✅** Portfolio accounting from fills, marks, stops and take profits; fees and PnL per strategy version.
   - **C1 ✅** Accounting. Each fill becomes one account snapshot and marks revalue positions
     at the newest closed M5 bar. The database re-checks every snapshot's arithmetic, and
     only the system principal may write fills and marks. Stops are re-measured from the
     actual entry, and PnL is attributed per strategy version, labelled simulated (paper).
-  - **C2** Protective stop and take-profit orders, one cancelling the other, never selling
-    more than is held.
+  - **C2 ✅** Protective orders. A filled entry gets a good-till-cancelled stop and, when
+    its intent has a target, a take profit. The first to fill cancels the other, and the
+    stop wins a bar that reaches both. A database trigger keeps every sale within what is
+    held, so an exit cancels the protection first and fails closed if it cannot. An
+    approval stops reserving once its order is done and in the account.
 - **D** Reconciliation and alerts **(A12, D11)**: mismatches record an alert and stop new orders.
 - **E** Execution worker process **(A3)** and PnL attribution.
 - **F** Web views labelled "Simulated (paper)".

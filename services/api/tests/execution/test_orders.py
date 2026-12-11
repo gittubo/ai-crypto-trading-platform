@@ -264,6 +264,9 @@ def test_a_changed_or_foreign_fill_is_a_mismatch() -> None:
 # -- requests ---------------------------------------------------------------------------
 
 
+OTHER = "6f1c2b9e-0000-5000-8000-000000000001"
+
+
 def request(**over: object) -> OrderRequest:
     fields: dict[str, object] = {
         "client_order_id": CID,
@@ -294,6 +297,10 @@ def request(**over: object) -> OrderRequest:
         {"order_type": "limit", "side": "buy"},  # long-only: limits are sells
         {"order_type": "limit", "side": "sell", "stop_price": D(90)},
         {"stop_price": D(90)},  # a market order has no stop
+        {"one_cancels_other": OTHER},  # only a take-profit limit is paired
+        {"order_type": "stop", "side": "sell", "limit_price": None, "stop_price": D(90)}
+        | {"one_cancels_other": OTHER},
+        {"order_type": "limit", "side": "sell", "one_cancels_other": CID},  # not with itself
     ],
 )
 def test_malformed_requests_are_refused(over: dict[str, object]) -> None:
@@ -305,6 +312,7 @@ def test_well_formed_requests() -> None:
     request()
     request(order_type="stop", side="sell", limit_price=None, stop_price=D(90))
     request(order_type="limit", side="sell", limit_price=D(120), expires_at=None)
+    request(order_type="limit", side="sell", limit_price=D(120), one_cancels_other=OTHER)
 
 
 # -- property: any delivery order of a true history ends at its newest snapshot ----------

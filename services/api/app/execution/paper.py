@@ -8,6 +8,9 @@ be against a real exchange. It sends nothing anywhere and holds no keys.
   opened before it reached the venue: its ``not_before`` moves up to the next bar boundary.
 * ``match`` applies every closed bar since the last one applied to each open order, through
   the conservative fill model. A market order gets one bar; what it does not fill expires.
+* A take profit paired with a stop (``one_cancels_other``) is matched with it, bar by bar.
+  The first leg to fill, even in part, cancels the other; on a bar that would fill both,
+  the stop wins. So the pair never sells the position twice.
 * Costs are the floor, or the costs the executor recorded with the order when higher, so
   paper is never more optimistic than the research that proposed the trade.
 """
@@ -78,6 +81,7 @@ def _request(row: Any) -> OrderRequest:
         stop_price=row.stop_price,
         not_before=row.not_before,
         expires_at=row.expires_at,
+        one_cancels_other=row.one_cancels_other,
     )
 
 
@@ -103,6 +107,7 @@ def _same_order(row: Any, request: OrderRequest) -> bool:
         row.limit_price,
         row.stop_price,
         row.expires_at,
+        row.one_cancels_other,
     ) == (
         request.instrument,
         request.side,
@@ -111,6 +116,7 @@ def _same_order(row: Any, request: OrderRequest) -> bool:
         request.limit_price,
         request.stop_price,
         request.expires_at,
+        request.one_cancels_other,
     )
 
 
@@ -160,14 +166,16 @@ class PaperVenue:
             not_before = max(request.not_before, ceil_to_interval(now, self.interval))
             if request.expires_at is not None and not_before >= request.expires_at:
                 raise OrderRefusedError("the order expires before it could trade")
+            if request.one_cancels_other is not None:
+                await self._check_pair(conn, request)
             costs = await self._costs(conn, cid)
             await conn.execute(
                 text(
                     "INSERT INTO paper_venue_orders (client_order_id, venue_order_id, "
                     "instrument, side, order_type, quantity, limit_price, stop_price, "
                     "not_before, expires_at, costs, status, filled_quantity, created_at, "
-                    "updated_at) VALUES (:c, :v, :i, :s, :t, :q, :l, :sp, :nb, :ex, "
-                    "CAST(:costs AS jsonb), 'open', 0, :now, :now) "
+                    "updated_at, one_cancels_other) VALUES (:c, :v, :i, :s, :t, :q, :l, :sp, "
+                    ":nb, :ex, CAST(:costs AS jsonb), 'open', 0, :now, :now, :oco) "
                     "ON CONFLICT (client_order_id) DO NOTHING"
                 ),
                 {
@@ -183,6 +191,7 @@ class PaperVenue:
                     "ex": request.expires_at,
                     "costs": json.dumps(costs_json(costs), sort_keys=True),
                     "now": now,
+                    "oco": request.one_cancels_other,
                 },
             )
             row = (await conn.execute(text(_SELECT), {"c": cid})).one()
@@ -260,8 +269,104 @@ class PaperVenue:
                         {"id": order_id},
                     )
                 ).one_or_none()
-                if row is not None:
-                    made += await self._match_one(conn, row, now)
+                if row is None:
+                    continue
+                if row.order_type == "stop":
+                    paired = (
+                        await conn.execute(
+                            text(
+                                "SELECT * FROM paper_venue_orders WHERE one_cancels_other = :c "
+                                "AND status = 'open' FOR UPDATE"
+                            ),
+                            {"c": row.client_order_id},
+                        )
+                    ).one_or_none()
+                    if paired is not None:
+                        made += await self._match_pair(conn, row, paired, now)
+                        continue
+                elif row.one_cancels_other is not None:
+                    stop_open = (
+                        await conn.execute(
+                            text(
+                                "SELECT 1 FROM paper_venue_orders WHERE client_order_id = :c "
+                                "AND status = 'open'"
+                            ),
+                            {"c": row.one_cancels_other},
+                        )
+                    ).one_or_none()
+                    if stop_open is not None:
+                        continue  # matched with its stop, which is locked first
+                made += await self._match_one(conn, row, now)
+        return made
+
+    async def _check_pair(self, conn: AsyncConnection, request: OrderRequest) -> None:
+        """A take profit pairs only with an untouched open stop on the same position."""
+        stop = (
+            await conn.execute(text(_SELECT + " FOR UPDATE"), {"c": request.one_cancels_other})
+        ).one_or_none()
+        if (
+            stop is None
+            or stop.status != "open"
+            or stop.order_type != "stop"
+            or stop.filled_quantity != 0
+            or (stop.instrument, stop.side, stop.quantity)
+            != (request.instrument, request.side, request.quantity)
+        ):
+            raise OrderRefusedError("a take profit pairs only with an untouched open stop")
+
+    def _start(self, row: Any) -> datetime:
+        """The open time of the first bar not yet applied to ``row``."""
+        start: datetime = (
+            row.not_before
+            if row.matched_through is None
+            else row.matched_through + self.interval.delta
+        )
+        return start
+
+    async def _match_pair(self, conn: AsyncConnection, stop: Any, take: Any, now: datetime) -> int:
+        """Find the first bar on which a leg fills, stop first; cancel the other leg, then
+        match the survivor as a single order."""
+        iid = await repo.get_instrument_id(conn, provider=self.provider, symbol=stop.instrument)
+        start = min(self._start(stop), self._start(take))
+        end = now - self.interval.delta + timedelta(microseconds=1)
+        bars = (
+            await repo.get_candles(conn, iid, self.interval, start, end)
+            if iid is not None and end > start
+            else []
+        )
+        loser = None
+        for bar in bars:
+            rules = await repo.rules_at(conn, iid, bar.open_time) if iid is not None else None
+            if rules is None:
+                continue
+            for leg, other in ((stop, take), (take, stop)):
+                if bar.open_time < self._start(leg):
+                    continue
+                result = simulate(
+                    _request(leg),
+                    leg.quantity - leg.filled_quantity,
+                    bar,
+                    rules,
+                    costs_from(leg.costs).at_least(COST_FLOOR),
+                    self.participation,
+                )
+                if isinstance(result, SimFill):
+                    loser = other
+                    break
+            if loser is not None:
+                break
+        if loser is not None:
+            await conn.execute(
+                text(
+                    "UPDATE paper_venue_orders SET status = 'cancelled', "
+                    "reason = 'one_cancels_other', updated_at = :now WHERE id = :id"
+                ),
+                {"id": loser.id, "now": max(now, loser.updated_at)},
+            )
+        made = 0
+        for leg in (stop, take):
+            if leg is not loser:
+                made += await self._match_one(conn, leg, now)
         return made
 
     async def _costs(self, conn: AsyncConnection, client_order_id: str) -> PaperCosts:
@@ -274,11 +379,7 @@ class PaperVenue:
 
     async def _bars(self, conn: AsyncConnection, iid: int, row: Any, now: datetime) -> list[Candle]:
         """The bars not yet applied to ``row`` that have closed by ``now``."""
-        start = (
-            row.not_before
-            if row.matched_through is None
-            else row.matched_through + self.interval.delta
-        )
+        start = self._start(row)
         end = now - self.interval.delta + timedelta(microseconds=1)
         return await repo.get_candles(conn, iid, self.interval, start, end) if end > start else []
 

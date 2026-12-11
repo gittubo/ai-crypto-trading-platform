@@ -153,8 +153,14 @@ class _Pending:
 async def _pending(conn: AsyncConnection, now: datetime) -> list[_Pending]:
     rows = await conn.execute(
         text(
-            "SELECT instrument, action, notional, risk_amount, cash_required FROM risk_checks "
-            "WHERE outcome = 'approved' AND expires_at > :now ORDER BY id"
+            "SELECT instrument, action, notional, risk_amount, cash_required FROM risk_checks rc "
+            "WHERE outcome = 'approved' AND expires_at > :now AND NOT EXISTS ("
+            # Done: its order is terminal and every fill is in the account, which now holds
+            # whatever it did. Until then it still reserves, so no exposure goes uncounted.
+            "SELECT 1 FROM orders o WHERE o.risk_check_id = rc.id "
+            "AND o.state IN ('filled', 'cancelled', 'rejected', 'expired') AND NOT EXISTS ("
+            "SELECT 1 FROM fills f WHERE f.order_id = o.id AND NOT EXISTS ("
+            "SELECT 1 FROM paper_account_snapshots s WHERE s.fill_id = f.id))) ORDER BY id"
         ),
         {"now": now},
     )

@@ -1,6 +1,6 @@
 # ADR 0010: Milestone 7: paper execution and reconciliation
 
-- Status: Accepted (slices A-B implemented; slice C in progress: accounting done, protective orders next)
+- Status: Accepted (slices A-C implemented)
 - Date: 2026-12-11
 - Context: M6 approves or rejects each paper trade intent and sizes the approvals. M7
   turns approvals into simulated orders and fills, keeps the paper account from those
@@ -148,7 +148,7 @@ All arithmetic is exact `Decimal`. Prices round against the trader, and fees rou
 |---|---|
 | **A** ✅ | This ADR; venue-neutral order types; the adapter protocol and `require_paper`; client order ids; the state machine; the paper fill model. Pure code, property tests. |
 | **B** ✅ | Migration: the local `orders`, `order_events` and `fills` tables, append-only, and the paper venue's own book. The paper adapter. The executor: it acts only on an unexpired approval, checks the kill switch before recording and again before sending, writes ahead, then sends. |
-| **C** | Portfolio accounting. Fills, marks, stops and take profits become paper account snapshots (new sources, by migration). Fees and realised and unrealised PnL are kept per strategy version. |
+| **C** ✅ | Portfolio accounting. Fills, marks, stops and take profits become paper account snapshots (new sources, by migration). Fees and realised and unrealised PnL are kept per strategy version. |
 | **D** | Reconciliation and alerts (A12, D11). Unknown and open orders are looked up by client order id, and fills and balances are compared with the venue. A mismatch records an alert and stops new orders. Owner acknowledgement. Telegram delivery is designed but needs an owner-provided bot token. |
 | **E** | The execution worker process (A3): its own CLI command and compose service, running only the execution job kinds. A test checks that its import closure holds no model client. PnL attribution reports. |
 | **F** | Web views: orders, fills, positions, PnL and alerts, each labelled "Simulated (paper)". |
@@ -250,12 +250,59 @@ cost; fees are reported on their own, and `net` is realised plus unrealised less
 open quantity without a mark has no unrealised figure, rather than a guessed one. Every
 row carries the basis `simulated (paper)`.
 
-**Known caveat.** An approval reserves cash and risk until its intent expires, even after
-its fill has been applied to the account. For at most one bar the same exposure is
-counted twice, which can only make the risk checks stricter.
+**Reservations.** An approval used to reserve cash and risk until its intent expired, even
+after its fill had been applied, which also blocked an exit until then. From C2 an approval
+stops reserving once its order is terminal and every fill of that order is in the account
+(§9). Until both hold it still reserves, so exposure is never missing from both the
+reservations and the account.
 
 Nothing calls `apply_fills` or `mark` on a schedule yet: the execution worker (slice E)
 will.
+
+## 9. Protective orders (slice C)
+
+**Placing them** (`Executor.protect(entry)`). An entry is protected once its order is
+terminal and its fill is in the account. Until then `protect` returns nothing and can be
+asked again. It records, then sends:
+- a **stop**: a stop sell for the quantity held, at the position's stop (re-measured from
+  the fill, §8);
+- a **take profit**, when the intent has a target: a limit sell for the same quantity, at
+  the target distance from the average entry, rounded up to the tick.
+
+Both are `good till cancelled` and name their entry (`parent_order_id`). Their client order
+ids are derived from the entry's, and an entry has at most one of each, so asking again
+returns the same orders and sends what is still unsent. Like every order, they are not
+recorded while the kill switch is engaged. `protect` refuses then, and works once the
+switch is released. The kill switch's `leave_open` policy leaves working protection in
+place.
+
+**One cancels the other.** The take profit names its stop (`one_cancels_other`), and is
+sent only once the stop is open at the venue. If the stop is gone or has traded, the take
+profit is withdrawn unsent. The paper venue matches the pair together, bar by bar:
+- the first leg to fill, even in part, cancels the other;
+- on a bar that reaches both levels, the stop wins. This is the pessimistic reading, since
+  a bar does not say which came first;
+- the venue refuses a take profit unless its stop is open, untouched, and for the same
+  instrument and quantity.
+
+**Never selling twice.** A trigger on every new sell (migration 0025) enforces, whoever
+writes the row:
+- working sells still offered, plus the new one, may not exceed the bought fills less the
+  sold fills in that instrument;
+- a take profit may only sit beside its entry's untouched working stop, for the same
+  quantity.
+
+So an exit (`close_long`) cannot be recorded while protection works. The executor cancels
+the take profit, then the stop, and records whatever they filled. It fails closed
+(`NotExecutableError`) if either cannot be confirmed cancelled. The exit then sells the
+smaller of the approved quantity and what is still held, since a stop may have sold part
+of the position.
+
+**Not yet handled.** A position's `max_holding_bars` and its spec's `exit_when` rule are
+exits a strategy decides, through a `close_long` intent. They are not venue orders, so
+nothing here places them. Positions left unprotected (for example a stop the venue
+rejects, or protection the kill switch withdrew between recording and sending) are a reconciliation
+finding for slice D.
 
 ## Consequences
 

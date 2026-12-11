@@ -58,6 +58,11 @@ class OrderRequest:
 
     A paper venue does not fill from a bar that opens before ``not_before``, nor from one
     that closes after ``expires_at``.
+
+    ``one_cancels_other`` pairs a take-profit limit with the stop protecting the same
+    position (the stop's client order id). The venue cancels whichever leg has not traded
+    as soon as the other one fills, even in part, so the pair never sells the position
+    twice. Only a limit sell carries it; the stop is placed first.
     """
 
     client_order_id: str
@@ -69,6 +74,7 @@ class OrderRequest:
     stop_price: Decimal | None
     not_before: datetime
     expires_at: datetime | None
+    one_cancels_other: str | None = None
 
     def __post_init__(self) -> None:
         if not self.client_order_id:
@@ -89,6 +95,10 @@ class OrderRequest:
                 raise ValueError("a limit is a sell with a limit price and no stop price")
         elif self.stop_price is not None:
             raise ValueError("a market order has no stop price")
+        if self.one_cancels_other is not None and (
+            self.order_type != "limit" or self.one_cancels_other == self.client_order_id
+        ):
+            raise ValueError("only a limit sell is paired, and never with itself")
 
 
 @dataclass(frozen=True, slots=True)

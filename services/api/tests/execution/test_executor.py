@@ -454,15 +454,19 @@ def test_a_terminal_order_cannot_change(ready: REnv) -> None:
 
 
 STOP_ORDER = (
-    "INSERT INTO orders (client_order_id, venue, purpose, version_id, instrument, side, "
-    "order_type, quantity, stop_price, not_before, costs, state, filled_quantity, "
-    "submit_attempts) SELECT :c, :v, 'stop', version_id, instrument, 'sell', 'stop', quantity, "
-    "95, not_before, costs, 'pending_submit', 0, 0 FROM orders LIMIT 1"
+    "INSERT INTO orders (client_order_id, venue, purpose, parent_order_id, version_id, "
+    "instrument, side, order_type, quantity, stop_price, not_before, costs, state, "
+    "filled_quantity, submit_attempts) SELECT :c, :v, 'stop', id, version_id, instrument, "
+    "'sell', 'stop', quantity / 2, 95, not_before, costs, 'pending_submit', 0, 0 "
+    "FROM orders WHERE purpose = 'decision'"
 )
 
 
 def test_only_paper_orders_can_be_stored(ready: REnv) -> None:
-    execute(ready, approved(ready))
+    # A stop protects a filled entry (0025): each row offers half of what was bought.
+    order = execute(ready, approved(ready))
+    bars(ready, m5(FIRST_BAR))
+    match_and_sync(ready, order.client_order_id, Clock(FIRST_BAR + timedelta(minutes=5)))
     ready.sql(STOP_ORDER, c="b1d6c2a4-0000-5000-8000-000000000001", v="paper")  # the control
     with pytest.raises(DBAPIError, match="ck_orders_paper_only"):
         ready.sql(STOP_ORDER, c="b1d6c2a4-0000-5000-8000-000000000002", v="binance")

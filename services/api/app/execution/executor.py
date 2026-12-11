@@ -23,6 +23,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any, Final
 
 from pydantic import ValidationError
@@ -39,7 +40,7 @@ from app.execution.adapter import (
     OrderRefusedError,
     require_paper,
 )
-from app.execution.fill_model import COST_FLOOR, PaperCosts
+from app.execution.fill_model import COST_FLOOR, PaperCosts, ceil_to
 from app.execution.orders import (
     LocalOrder,
     ReconciliationMismatchError,
@@ -55,6 +56,7 @@ from app.execution.orders import (
 )
 from app.execution.paper import costs_from, costs_json
 from app.execution.types import OrderRequest, OrderState, VenueFill, VenueOrder
+from app.risk.account import account_state, instrument_rules
 from app.risk.checks import get_check
 from app.risk.kill_switch import TradingHaltedError, ensure_trading_allowed
 
@@ -90,6 +92,7 @@ class StoredOrder:
     venue_order_id: str | None
     created_at: datetime
     updated_at: datetime
+    parent_order_id: int | None = None
 
     @property
     def client_order_id(self) -> str:
@@ -118,6 +121,7 @@ def _stored(row: Any) -> StoredOrder:
             stop_price=row.stop_price,
             not_before=row.not_before,
             expires_at=row.expires_at,
+            one_cancels_other=row.one_cancels_other,
         ),
         costs=costs_from(row.costs),
         local=LocalOrder(
@@ -132,6 +136,7 @@ def _stored(row: Any) -> StoredOrder:
         venue_order_id=row.venue_order_id,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        parent_order_id=row.parent_order_id,
     )
 
 
@@ -232,6 +237,28 @@ async def _save(
     return _stored(row)
 
 
+_HELD: Final = (
+    "SELECT coalesce(sum(CASE WHEN o.side = 'buy' THEN f.quantity ELSE -f.quantity END), 0) "
+    "FROM fills f JOIN orders o ON o.id = f.order_id WHERE o.instrument = :i"
+)
+_PROTECTION: Final = (
+    "SELECT * FROM orders WHERE parent_order_id = :p ORDER BY purpose = 'take_profit', id"
+)
+_WORKING_PROTECTION: Final = (
+    "SELECT * FROM orders WHERE instrument = :i AND purpose IN ('stop', 'take_profit') "
+    "AND state NOT IN ('filled', 'cancelled', 'rejected', 'expired') "
+    "ORDER BY purpose = 'stop', id"
+)
+_INSERT_PROTECTION: Final = (
+    "INSERT INTO orders (client_order_id, venue, purpose, parent_order_id, "
+    "one_cancels_other, version_id, instrument, side, order_type, quantity, limit_price, "
+    "stop_price, not_before, expires_at, costs, state, filled_quantity, submit_attempts, "
+    "created_at, updated_at) VALUES (:c, :venue, :purpose, :parent, :oco, :v, :i, 'sell', "
+    ":t, :q, :l, :sp, :nb, NULL, CAST(:costs AS jsonb), 'pending_submit', 0, 0, :now, :now) "
+    "ON CONFLICT DO NOTHING RETURNING *"
+)
+
+
 def _intent(row: Any) -> TradeIntent:
     """The stored intent, re-verified against its hash."""
     try:
@@ -288,12 +315,23 @@ class Executor:
 
         await ensure_trading_allowed(self.engine)  # before anything is recorded
 
+        quantity = check.quantity
+        if intent.side == "sell":
+            # The protective orders hold the position: they go first, and the exit sells
+            # no more than is then held (a stop may have filled meanwhile).
+            await self._clear_protection(intent.instrument)
+            async with self.engine.connect() as conn:
+                held = (await conn.execute(text(_HELD), {"i": intent.instrument})).scalar_one()
+            quantity = min(quantity, held)
+            if quantity <= 0:
+                raise NotExecutableError(f"nothing is held in {intent.instrument}")
+
         request = OrderRequest(
             client_order_id=client_order_id("decision", intent.decision_key),
             instrument=intent.instrument,
             side=intent.side,
             order_type="market",
-            quantity=check.quantity,
+            quantity=quantity,
             limit_price=intent.entry.worst_price,
             stop_price=None,
             not_before=intent.data_as_of,
@@ -357,6 +395,175 @@ class Executor:
                 },
             )
         return await self._send(order)
+
+    async def protect(self, entry_client_order_id: str) -> list[StoredOrder]:
+        """The stop, and the take profit if the intent has one, for a filled entry: recorded
+        once, then sent, stop first. Returns nothing while the entry is still working or its
+        fills are not yet in the account. Asking again sends what is still unsent.
+
+        The stop is the position's own (re-measured from the fill in slice C1); the take
+        profit is the intent's distance from the average entry, rounded up to the tick.
+        Both are for the quantity held and stay working until filled or cancelled."""
+        require_paper(self.adapter, self.mode)
+        now = self.now()
+        async with self.engine.connect() as conn:
+            entry = await get_order(conn, entry_client_order_id)
+            if entry is None:
+                raise LookupError(f"order {entry_client_order_id} not found")
+            if entry.purpose != "decision" or entry.request.side != "buy":
+                raise NotExecutableError("only an entry is protected")
+            existing = [_stored(r) for r in await conn.execute(text(_PROTECTION), {"p": entry.id})]
+            if not existing:
+                if not entry.state.terminal or entry.local.filled_quantity == 0:
+                    return []
+                state = await account_state(conn)
+                position = next(
+                    (p for p in state.positions if p.instrument == entry.request.instrument),
+                    None,
+                )
+                if position is None:
+                    return []  # its fill is not in the account yet, or it is already sold
+                decision = (
+                    await conn.execute(
+                        text("SELECT * FROM trade_decisions WHERE id = :d"),
+                        {"d": entry.decision_id},
+                    )
+                ).one()
+                intent = _intent(decision)
+                rules = await instrument_rules(conn, entry.request.instrument, now)
+                if rules is None:
+                    raise NotExecutableError(f"no rules for {entry.request.instrument}")
+                if intent.exit_policy is None:
+                    raise NotExecutableError("the entry's intent has no exit policy")
+                target = intent.exit_policy.take_profit
+                take_profit = (
+                    None
+                    if target is None
+                    else ceil_to(
+                        position.entry_price * (1 + target.distance_pct / 100),
+                        rules.price_increment,
+                    )
+                )
+                plan = (position.quantity, position.stop_price, take_profit)
+        if not existing:
+            await ensure_trading_allowed(self.engine)  # before anything is recorded
+            quantity, stop_price, take_profit = plan
+            existing = await self._record_protection(
+                entry,
+                quantity=quantity,
+                stop_price=stop_price,
+                take_profit=take_profit,
+                now=now,
+            )
+        sent = []
+        for order in existing:
+            local = order.local
+            if local.state is OrderState.PENDING_SUBMIT and local.submit_attempts == 0:
+                order = await self._send(order)
+            sent.append(order)
+        return sent
+
+    async def _record_protection(
+        self,
+        entry: StoredOrder,
+        *,
+        quantity: Decimal,
+        stop_price: Decimal,
+        take_profit: Decimal | None,
+        now: datetime,
+    ) -> list[StoredOrder]:
+        stop_id = client_order_id("stop", entry.client_order_id)
+        legs: list[tuple[str, str, Decimal | None, Decimal | None, str | None]] = [
+            ("stop", stop_id, None, stop_price, None)
+        ]
+        if take_profit is not None:
+            legs.append(
+                (
+                    "take_profit",
+                    client_order_id("take_profit", entry.client_order_id),
+                    take_profit,
+                    None,
+                    stop_id,
+                )
+            )
+        recorded = []
+        async with self.engine.begin() as conn:
+            for purpose, cid, limit, stop, oco in legs:
+                row = (
+                    await conn.execute(
+                        text(_INSERT_PROTECTION),
+                        {
+                            "c": cid,
+                            "venue": self.adapter.name,
+                            "purpose": purpose,
+                            "parent": entry.id,
+                            "oco": oco,
+                            "v": entry.version_id,
+                            "i": entry.request.instrument,
+                            "t": "stop" if purpose == "stop" else "limit",
+                            "q": quantity,
+                            "l": limit,
+                            "sp": stop,
+                            "nb": now,
+                            "costs": json.dumps(costs_json(entry.costs), sort_keys=True),
+                            "now": now,
+                        },
+                    )
+                ).one_or_none()
+                if row is None:  # recorded meanwhile by another worker
+                    found = await get_order(conn, cid)
+                    if found is None:
+                        raise ConcurrentOrderUpdateError("the order exists but cannot be read")
+                    recorded.append(found)
+                    continue
+                order = _stored(row)
+                await _event(conn, order.id, order.local, "recorded", now)
+                await audit(
+                    conn,
+                    actor=ACTOR,
+                    action="execution.protection_recorded",
+                    payload={
+                        "order_id": order.id,
+                        "client_order_id": cid,
+                        "entry_order_id": entry.id,
+                        "purpose": purpose,
+                        "instrument": order.request.instrument,
+                        "quantity": str(quantity),
+                        "stop_price": None if stop is None else str(stop),
+                        "limit_price": None if limit is None else str(limit),
+                    },
+                )
+                recorded.append(order)
+        return recorded
+
+    async def _clear_protection(self, instrument: str) -> None:
+        """Cancel every working stop and take profit in ``instrument``, take profits
+        first, and record what they filled. Fails closed if one cannot be confirmed
+        cancelled: an exit must not sell what a stop may still sell."""
+        async with self.engine.connect() as conn:
+            working = [
+                _stored(r) for r in await conn.execute(text(_WORKING_PROTECTION), {"i": instrument})
+            ]
+        for order in working:
+            local = order.local
+            if local.state is OrderState.PENDING_SUBMIT and local.submit_attempts == 0:
+                async with self.engine.begin() as conn:
+                    await _save(
+                        conn, order, cancel_unsent(local, "exit"), event="withdrawn", at=self.now()
+                    )
+                continue
+            try:
+                venue = await self.adapter.cancel(order.client_order_id)
+            except (OrderRefusedError, OrderOutcomeUnknownError) as exc:
+                raise NotExecutableError(
+                    f"protective order {order.client_order_id} could not be cancelled: {exc}"
+                ) from exc
+            reported = await self.adapter.fills(order.client_order_id)
+            order = await self._adopt(order, venue, reported)
+            if not order.state.terminal:
+                raise NotExecutableError(
+                    f"protective order {order.client_order_id} is still {order.state.value}"
+                )
 
     async def sync(self, client_order_id: str) -> StoredOrder:
         """Reconcile one order with the venue. Never sends again without a lookup first."""
@@ -433,6 +640,22 @@ class Executor:
 
     async def _send(self, order: StoredOrder) -> StoredOrder:
         require_paper(self.adapter, self.mode)
+        pair = order.request.one_cancels_other
+        if pair is not None and order.local.submit_attempts == 0:
+            # A take profit goes only beside its working, untouched stop.
+            async with self.engine.connect() as conn:
+                stop = await get_order(conn, pair)
+            if stop is None or stop.state.terminal or stop.local.filled_quantity > 0:
+                async with self.engine.begin() as conn:
+                    return await _save(
+                        conn,
+                        order,
+                        cancel_unsent(order.local, "one_cancels_other"),
+                        event="withdrawn",
+                        at=self.now(),
+                    )
+            if stop.state is not OrderState.OPEN:
+                return order  # sent once the stop is open (protect or sync again)
         try:
             await ensure_trading_allowed(self.engine)
         except TradingHaltedError:
