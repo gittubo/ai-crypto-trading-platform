@@ -58,6 +58,7 @@ from app.market_data.snapshots import create_snapshot, get_snapshot, load_snapsh
 from app.market_data.types import Interval, floor_to_interval
 from app.research.backtests import Backtester
 from app.research.drafting import SpecDrafter
+from app.risk import kill_switch
 from app.strategies.spec import json_schema_text
 
 log = get_logger("app.cli")
@@ -133,6 +134,14 @@ def build_parser() -> argparse.ArgumentParser:
     revoke.add_argument("--prefix", required=True, help="the tpa_xxxxxxxx prefix")
 
     sub.add_parser("jobs", help="show job counts by kind and status")
+    kill = sub.add_parser(
+        "kill-switch",
+        help="show or engage the kill switch (release needs the owner, re-authenticated)",
+    )
+    kill_sub = kill.add_subparsers(dest="kill_command", required=True)
+    kill_sub.add_parser("status")
+    kill_engage = kill_sub.add_parser("engage", help="stop all new orders; positions stay open")
+    kill_engage.add_argument("--reason", required=True)
     sub.add_parser("contract-check", help="verify the live provider contract (read-only)")
     sub.add_parser("strategy-schema", help="print the StrategySpec v1 JSON Schema")
     sub.add_parser("decision-schema", help="print the trade decision v1 JSON Schema")
@@ -206,6 +215,27 @@ async def _run(args: argparse.Namespace) -> int:
             async with engine.begin() as conn:
                 count = await enqueue_missing_embeddings(conn, embedder.model_id)
             print(json.dumps({"enqueued": count, "model": embedder.model_id}))
+            return 0
+
+        if args.command == "kill-switch":
+            # Talks to the database directly, so it works while the API is down (A4).
+            async with engine.begin() as conn:
+                if args.kill_command == "engage":
+                    principal = await kill_switch.cli_principal(conn)
+                    await kill_switch.engage(conn, principal, reason=args.reason, via="cli")
+                state = await kill_switch.current_state(conn)
+            last = state.last
+            print(
+                json.dumps(
+                    {
+                        "engaged": state.engaged,
+                        "last": None
+                        if last is None
+                        else {**last.__dict__, "created_at": last.created_at.isoformat()},
+                    },
+                    indent=2,
+                )
+            )
             return 0
 
         if args.command == "jobs":

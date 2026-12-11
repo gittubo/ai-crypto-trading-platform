@@ -177,7 +177,13 @@ Slices ([ADR 0009](ADR/0009-risk-gateway.md)):
   - fails closed (`RiskUnavailableError`) on no policy, an invalid policy or an unreachable database.
 
   Import contracts give the model layer no path to `app.risk`. No policy ships: the limits are the owner's.
-- **B** Kill switch stored in the database **(A4)**, checked first; exchange-side runbook.
+- **B ✅** Kill switch stored in the database **(A4)**:
+  - an append-only event table whose trigger allows only the owner to release;
+  - the owner or the operator CLI may engage it, and engaging never closes positions;
+  - release needs re-authentication;
+  - it fails closed when its state is unknown.
+
+  Engage routes: API, CLI or SQL, with an exchange-side backstop ([runbook](runbooks/kill-switch.md)).
 - **C** Trusted paper account state, instrument rules, `Decimal` sizing; property tests.
 - **D** Pre-trade checks and circuit breakers that record approvals or rejections; duplicate and conflicting intents rejected; every outage case **(A5)** blocks.
 - **E** Web views: policy publishing with re-authentication, history, kill switch, risk checks.

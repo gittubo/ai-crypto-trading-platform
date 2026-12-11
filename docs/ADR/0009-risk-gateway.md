@@ -1,6 +1,6 @@
 # ADR 0009: Milestone 6: risk gateway
 
-- Status: Accepted (slice A implemented; B–E planned)
+- Status: Accepted (slices A–B implemented; C–E planned)
 - Date: 2026-12-11
 - Context: M5 produces trade intents that carry no size. M6 is the independent,
   deterministic gate every intent must pass before M7's paper executor may act on it.
@@ -82,12 +82,35 @@ sources as the execution contract. A second contract keeps `app.risk` from impor
 clients or the code that calls them. `tests/test_architecture.py` checks both against the
 real import graph, so the model layer cannot reach risk by moving code.
 
-## 4. Planned slices
+## 4. Kill switch (implemented in slice B)
 
-- **B** Kill switch stored in the database (A4): owner and operator controls; checked
-  first by every risk evaluation; an exchange-side runbook (revoke the key) as the
-  independent backstop. Engaging it never closes positions unless a configured policy says
-  so.
+The switch's state is the newest row of `kill_switch_events`, an append-only PostgreSQL
+table (A4), so it works without the API. Each row records:
+
+- the action (`engage` or `release`) and a reason;
+- the open-position policy, `leave_open`, the only one that exists, so engaging never
+  closes positions;
+- the route it came through (`api`, `cli` or `sql`) and the principal.
+
+- **Who may change it.** The owner may engage it without re-authentication, because
+  speed matters more than friction there. The `kill-switch-cli` system principal, which
+  the migration creates, may also engage it. Only the owner may release it, and only with
+  the password and a fresh TOTP code. Agents can neither read nor change it. The API, the
+  service and a database trigger each enforce this, so a raw-SQL insert is held to the same
+  rules.
+- **Append-only.** The trigger refuses UPDATE, DELETE, TRUNCATE and an insert that repeats
+  the last action. It serialises inserts with an advisory lock. Engaging an engaged switch
+  through the service is a no-op that reports `changed: false`.
+- **Fail closed.** `ensure_trading_allowed(engine)` raises `TradingHaltedError` while the
+  switch is engaged, and also when its state cannot be read (a database error). Slice D's
+  risk checks call it first, and M7's executor before every order.
+- **Routes.** These are `GET /risk/kill-switch`, `POST /risk/kill-switch/engage` and
+  `POST /risk/kill-switch/release`, plus `python -m app.cli kill-switch status|engage`. The
+  CLI and SQL routes and the exchange-side backstop (revoke the key, stop the worker) are in
+  [the runbook](../runbooks/kill-switch.md).
+
+## 5. Planned slices
+
 - **C** Trusted account state and sizing:
   - a paper account the owner funds (equity, cash, positions, high-water mark), with its
     `as_of` time;

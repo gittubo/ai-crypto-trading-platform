@@ -1,7 +1,8 @@
-"""The owner's risk policy (ADR 0009 §2).
+"""The owner's risk policy (ADR 0009 §2) and the kill switch (§4).
 
 Every route is owner-only: agent tokens are never the owner, and no scope grants risk
-access. Publishing also re-authenticates with the owner's password and a fresh TOTP code.
+access. Engaging the kill switch needs nothing more. Publishing a policy and releasing the
+switch also re-authenticate with the owner's password and a fresh TOTP code.
 The credentials are unconstrained strings in the request model, so a validation error can
 never echo them; ``authenticate_owner`` does the checking.
 """
@@ -13,13 +14,14 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.api.auth import _client
 from app.auth import service as auth_service
 from app.auth.deps import OwnerPrincipal, get_auth_keys, get_engine, utcnow
-from app.auth.service import AuthError, AuthKeys
+from app.auth.service import AuthError, AuthKeys, Principal
 from app.core.logging import get_logger
+from app.risk import kill_switch
 from app.risk.policy import RiskPolicy
 from app.risk.service import (
     MAX_RATIONALE,
@@ -111,30 +113,45 @@ async def history(_: OwnerPrincipal, engine: Engine, environment: EnvironmentQ =
         return [_out(s) for s in await list_policies(conn, environment)]
 
 
+Keys = Annotated[AuthKeys, Depends(get_auth_keys)]
+
+
+async def _reauthenticate(
+    principal: Principal,
+    password: str,
+    totp_code: str,
+    request: Request,
+    engine: AsyncEngine,
+    keys: AuthKeys,
+) -> None:
+    """Check the owner's password and a fresh TOTP code, or answer 403. It runs in its own
+    transaction, so failure counters and audit rows are kept even when the change is
+    refused."""
+    async with engine.begin() as conn:
+        outcome = await auth_service.authenticate_owner(
+            conn,
+            keys,
+            name=principal.name,
+            password=password,
+            totp_code=totp_code,
+            now=utcnow(),
+            client=_client(request),
+            event="reauth",
+        )
+    if isinstance(outcome, AuthError) or outcome != principal.id:
+        log.warning("risk.reauth_failed")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "re-authentication failed")
+
+
 @router.post("/policies", response_model=PolicyOut, status_code=status.HTTP_201_CREATED)
 async def publish(
     body: PublishIn,
     principal: OwnerPrincipal,
     request: Request,
     engine: Engine,
-    keys: Annotated[AuthKeys, Depends(get_auth_keys)],
+    keys: Keys,
 ) -> Any:
-    # Re-authenticate in its own transaction, so failure counters and audit rows are kept
-    # even though the publish is refused.
-    async with engine.begin() as conn:
-        outcome = await auth_service.authenticate_owner(
-            conn,
-            keys,
-            name=principal.name,
-            password=body.password,
-            totp_code=body.totp_code,
-            now=utcnow(),
-            client=_client(request),
-            event="reauth",
-        )
-    if isinstance(outcome, AuthError) or outcome != principal.id:
-        log.warning("risk.policy_reauth_failed")
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "re-authentication failed")
+    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     try:
         async with engine.begin() as conn:
             stored = await publish_policy(
@@ -147,3 +164,86 @@ async def publish(
     except PolicyConflictError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     return _out(stored)
+
+
+# -- the kill switch (ADR 0009 §4) -----------------------------------------------------------
+
+Reason = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=kill_switch.MAX_REASON)
+]
+
+
+class KillSwitchEventOut(BaseModel):
+    id: int
+    action: str
+    reason: str
+    open_positions: str
+    via: str
+    by: str
+    created_at: datetime
+
+
+class KillSwitchOut(BaseModel):
+    engaged: bool
+    changed: bool | None = None  # on engage: whether this request engaged it
+    last: KillSwitchEventOut | None
+    history: list[KillSwitchEventOut]
+
+
+class EngageIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: Reason
+
+
+class ReleaseIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: Reason
+    password: str
+    totp_code: str
+
+
+def _event_out(e: kill_switch.KillSwitchEvent) -> KillSwitchEventOut:
+    return KillSwitchEventOut(**e.__dict__)
+
+
+async def _kill_switch_out(conn: AsyncConnection, changed: bool | None = None) -> KillSwitchOut:
+    state = await kill_switch.current_state(conn)
+    return KillSwitchOut(
+        engaged=state.engaged,
+        changed=changed,
+        last=_event_out(state.last) if state.last else None,
+        history=[_event_out(e) for e in await kill_switch.history(conn)],
+    )
+
+
+@router.get("/kill-switch", response_model=KillSwitchOut)
+async def kill_switch_state(_: OwnerPrincipal, engine: Engine) -> Any:
+    async with engine.connect() as conn:
+        return await _kill_switch_out(conn)
+
+
+@router.post("/kill-switch/engage", response_model=KillSwitchOut)
+async def kill_switch_engage(body: EngageIn, principal: OwnerPrincipal, engine: Engine) -> Any:
+    """Stop all new orders. No second factor: stopping must be quick. Open positions are
+    left as they are."""
+    async with engine.begin() as conn:
+        _, changed = await kill_switch.engage(conn, principal, reason=body.reason, via="api")
+        return await _kill_switch_out(conn, changed)
+
+
+@router.post("/kill-switch/release", response_model=KillSwitchOut)
+async def kill_switch_release(
+    body: ReleaseIn,
+    principal: OwnerPrincipal,
+    request: Request,
+    engine: Engine,
+    keys: Keys,
+) -> Any:
+    """Allow new orders again. Owner only, re-authenticated."""
+    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    try:
+        async with engine.begin() as conn:
+            await kill_switch.release(conn, principal, reason=body.reason)
+            return await _kill_switch_out(conn)
+    except kill_switch.KillSwitchConflictError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
