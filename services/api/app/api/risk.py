@@ -1,10 +1,10 @@
 """The owner's risk policy (ADR 0009 §2), the kill switch (§4), the paper account (§5),
-pre-trade checks (§6) and alerts (ADR 0010 §10).
+pre-trade checks (§6), alerts (ADR 0010 §10) and strategy holds (ADR 0011 §2).
 
 Every route is owner-only: agent tokens are never the owner, and no scope grants risk
 access. Engaging the kill switch needs nothing more. Publishing a policy, releasing the
-switch, funding the paper account and acknowledging an alert also re-authenticate with the
-owner's password and a fresh TOTP code.
+switch, releasing a hold, funding the paper account and acknowledging an alert also
+re-authenticate with the owner's password and a fresh TOTP code.
 The credentials are unconstrained strings in the request model, so a validation error can
 never echo them; ``authenticate_owner`` does the checking.
 """
@@ -24,7 +24,7 @@ from app.auth import service as auth_service
 from app.auth.deps import OwnerPrincipal, get_auth_keys, get_engine, utcnow
 from app.auth.service import AuthError, AuthKeys, Principal
 from app.core.logging import get_logger
-from app.risk import account, alerts, checks, kill_switch
+from app.risk import account, alerts, checks, holds, kill_switch
 from app.risk.policy import Currency, Notional, RiskPolicy
 from app.risk.service import (
     MAX_RATIONALE,
@@ -249,6 +249,92 @@ async def kill_switch_release(
             await kill_switch.release(conn, principal, reason=body.reason)
             return await _kill_switch_out(conn)
     except kill_switch.KillSwitchConflictError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+
+# -- strategy holds (ADR 0011 §2) ------------------------------------------------------------
+
+
+class HoldEventOut(BaseModel):
+    id: int
+    version_id: int
+    strategy_id: int
+    version_number: int
+    action: str
+    source: str
+    condition: str | None
+    reason: str
+    by: str
+    created_at: datetime
+
+
+class HoldsOut(BaseModel):
+    changed: bool | None = None  # on hold: whether this request held the version
+    held: list[HoldEventOut]
+    history: list[HoldEventOut]
+
+
+class HoldIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version_id: int = Field(ge=1)
+    reason: Reason
+
+
+class HoldReleaseIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version_id: int = Field(ge=1)
+    reason: Reason
+    password: str
+    totp_code: str
+
+
+def _hold_out(e: holds.HoldEvent) -> HoldEventOut:
+    return HoldEventOut(**e.__dict__)
+
+
+async def _holds_out(conn: AsyncConnection, changed: bool | None = None) -> HoldsOut:
+    return HoldsOut(
+        changed=changed,
+        held=[_hold_out(e) for e in await holds.active_holds(conn)],
+        history=[_hold_out(e) for e in await holds.history(conn)],
+    )
+
+
+@router.get("/holds", response_model=HoldsOut)
+async def list_holds(_: OwnerPrincipal, engine: Engine) -> Any:
+    async with engine.connect() as conn:
+        return await _holds_out(conn)
+
+
+@router.post("/holds", response_model=HoldsOut)
+async def hold_version(body: HoldIn, principal: OwnerPrincipal, engine: Engine) -> Any:
+    """Stop one strategy version from opening positions. No second factor: stopping must
+    be quick. Its open positions, exits and stops are left as they are."""
+    try:
+        async with engine.begin() as conn:
+            _, changed = await holds.hold(conn, principal, body.version_id, reason=body.reason)
+            return await _holds_out(conn, changed)
+    except LookupError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.post("/holds/release", response_model=HoldsOut)
+async def release_hold(
+    body: HoldReleaseIn,
+    principal: OwnerPrincipal,
+    request: Request,
+    engine: Engine,
+    keys: Keys,
+) -> Any:
+    """Let a held version open positions again. Owner only, re-authenticated."""
+    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    try:
+        async with engine.begin() as conn:
+            await holds.release(conn, principal, body.version_id, reason=body.reason)
+            return await _holds_out(conn)
+    except LookupError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except holds.HoldConflictError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
 

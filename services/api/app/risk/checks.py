@@ -7,7 +7,7 @@ once, append-only, and asking again returns it.
 Everything it reads comes from trusted state, inside one transaction held under an
 advisory lock, so two checks never spend the same capacity:
 - the kill switch, the active policy and the newest account snapshot;
-- the venue rules, and the strategy version's lifecycle state;
+- the venue rules, the strategy version's lifecycle state and any hold on it;
 - approvals still pending.
 
 It reads nothing an intent says about size, risk or safety. From the intent it takes only
@@ -37,7 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from app.auth.service import Principal, PrincipalKind, audit
 from app.contracts.intents import TradeIntent, parse_decision
 from app.market_data.types import InstrumentRules
-from app.risk import kill_switch
+from app.risk import holds, kill_switch
 from app.risk.account import (
     AccountState,
     Position,
@@ -63,6 +63,7 @@ Check = Literal[
     "mode",
     "timing",
     "strategy_state",
+    "strategy_hold",
     "instrument_allowed",
     "instrument_rules",
     "duplicate",
@@ -348,6 +349,13 @@ async def evaluate(
     quantity = notional = risk_amount = cash_required = None
     binding: str | None = None
     if action == "open_long":
+        # A hold stops new exposure only; an exit from a held version is still checked.
+        strategy_hold = await holds.is_held(conn, row.version_id)
+        if strategy_hold is not None:
+            v.fail(
+                "strategy_hold",
+                f"the strategy version is held by {strategy_hold.by}: {strategy_hold.reason}",
+            )
         if held is not None:
             v.fail("duplicate", f"a position in {instrument} is already open")
         if any(p.action == "open_long" for p in same):

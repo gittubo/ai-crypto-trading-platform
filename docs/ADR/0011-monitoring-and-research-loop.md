@@ -1,0 +1,93 @@
+# ADR 0011: Milestone 8: monitoring and the research loop
+
+- Status: Accepted (slice A implemented)
+- Date: 2026-12-11
+- Context: M7 trades approved paper intents and keeps a paper account per strategy
+  version. M8 watches those versions, stops one that misbehaves, and feeds what it learns
+  back into research without touching what is running. Rules that apply:
+  - CLAUDE.md §2: agents cannot change limits, disable kill switches, grant themselves
+    permissions or promote a strategy; the system fails closed.
+  - CLAUDE.md §5 and blueprint §5: a strategy cannot self-promote; versions are immutable;
+    "a live strategy can be paused automatically on defined health/risk breaches".
+  - Blueprint §4.9: produce research hypotheses, not automatic untested changes; do not
+    optimise on noisy live PnL.
+  - Blueprint §5: "Thresholds for eligibility must be configured and justified before
+    testing. Avoid inventing universal win-rate or Sharpe thresholds."
+
+  M8 acceptance (blueprint §12):
+  - a strategy cannot self-promote;
+  - research changes do not alter running versions;
+  - monitoring can pause a strategy on predefined conditions;
+  - research reports distinguish correlation from causation.
+
+## 1. What M8 does not do
+
+- It does not promote anything. Every rule it adds moves a version away from trading.
+- It does not close positions. A held version keeps its open positions and their
+  protective stops, and may still exit (§2), as with the kill switch (ADR 0009 §4).
+- It does not choose thresholds. The numbers that trigger an automatic hold are the
+  owner's, in an owner-only monitoring policy (slice B). None ships.
+- It does not change a running version. Research output is a new DRAFT version or a
+  report, never an edit.
+
+## 2. Strategy holds (slice A)
+
+A **hold** stops one strategy version from opening new exposure. It is the per-version
+counterpart of the global kill switch and is stored the same way: an append-only table of
+`hold` and `release` events, `strategy_holds`, where the newest event for a version is its
+state.
+
+Why a separate record rather than the lifecycle's PAUSED state:
+- The lifecycle reaches PAUSED only from LIVE, and PAUSED leads back to LIVE. Letting a
+  paper version enter PAUSED would open a PAUSED → LIVE path that skips review. A hold
+  never changes the lifecycle state, so it cannot become a route to live.
+- A hold is a safety control, so it belongs to `app.risk`, which the model layer cannot
+  import. The lifecycle lives in `app.research`, which agents can reach.
+- When live trading exists (M9), the monitor will also take the lifecycle's own
+  LIVE → PAUSED transition, which the system may already take.
+
+Rules, each enforced by the service and by a database trigger:
+- **Who.** The owner or a system principal may hold. Only the owner may release. Agents
+  may do neither. The API re-authenticates the owner (password and fresh TOTP) to release,
+  as for the kill switch.
+- **Append-only.** No UPDATE, DELETE or TRUNCATE. Events for one version alternate, so a
+  second hold or a release of a version not held is refused. Holding a held version
+  through the service is a no-op that reports `changed: false`: a monitor that sees the
+  same breach twice must not fail.
+- **What a hold blocks.** Opening exposure only:
+  - a risk check of an `open_long` intent from a held version fails with
+    `strategy_hold`;
+  - the executor refuses to place an entry for a held version even if its approval came
+    before the hold, so an approval in flight cannot slip through.
+- **What it does not block.** Exits (`close_long`), protective stops and take profits,
+  reconciliation and accounting. Reducing exposure is never blocked, as in the lifecycle.
+- **Decisions keep being recorded.** The decision job does not look at holds. A held
+  version's decisions are still recorded, which is the forward record the owner needs to
+  judge whether to release it; the risk gate is where they stop.
+- **Fail closed.** If the hold state cannot be read, the executor refuses entries.
+- **Each event records** the reason, the source (`owner` or `monitor`), the predefined
+  condition that triggered it (monitor holds only) and the principal. An audit event is
+  written in the same transaction.
+
+Routes: `GET /risk/holds`, `POST /risk/holds` (owner), `POST /risk/holds/release` (owner,
+re-authenticated).
+
+## 3. Slices
+
+| Slice | Delivers |
+|---|---|
+| **A** ✅ | This ADR. Strategy holds: migration, `app.risk.holds`, the `strategy_hold` risk check, the executor's entry refusal, owner API routes. |
+| **B** | Monitoring policy v1: owner-only, re-authenticated, append-only and hash-checked like the risk policy, with validation bounds and no defaults. Health snapshots per paper version: paper PnL and drawdown, trade count, consecutive losses, decision freshness and the share of stale or refused decisions. |
+| **C** | The monitor: a job in the execution worker that evaluates each paper version against the active policy, holds a version on a breach (source `monitor`, the condition named), raises a non-halting alert and notifies. With no policy it holds nothing and raises one `monitoring_unconfigured` warning. A web view of holds, with release. |
+| **D** | Drift: paper results compared with the walk-forward expectation the version was promoted on (trade frequency, expectancy per trade, cost per trade), with the sample size stated and no verdict below the policy's minimum trade count. A drift breach is a condition the policy may make holding. |
+| **E** | Research tasks and recommendations: a drift or health finding opens a research hypothesis and may draft a child version in DRAFT through the existing drafting path; it never edits or moves the running version. Pause and retirement recommendations for the owner. Reports state that observed associations are not shown to be causes. |
+| **F** | Version comparison: API and web view setting two versions side by side (spec diff, backtest and walk-forward metrics, paper results), each figure labelled by basis (backtest, paper). |
+
+## Consequences
+
+- An automatic stop exists before any live code does, and it is held to the kill switch's
+  standards: append-only, owner-only release, enforced in the database.
+- A hold is another reason an approved paper entry may not execute. The executor reports
+  it as not executable, like an expired approval.
+- Pausing a live version (M9) will need the monitor to take the lifecycle transition as
+  well as the hold; that is deferred with live trading itself.

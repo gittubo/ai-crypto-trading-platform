@@ -58,6 +58,7 @@ from app.execution.paper import costs_from, costs_json
 from app.execution.types import OrderRequest, OrderState, VenueFill, VenueOrder
 from app.risk.account import account_state, instrument_rules
 from app.risk.checks import get_check
+from app.risk.holds import HoldStateUnknownError, held_for_entry
 from app.risk.kill_switch import TradingHaltedError, ensure_trading_allowed
 
 ACTOR: Final = "execution"
@@ -346,6 +347,16 @@ class Executor:
                 raise NotExecutableError("the approval is for another action or instrument")
 
         await ensure_trading_allowed(self.engine)  # before anything is recorded
+        if intent.action == "open_long":
+            # An approval given before the version was held must not open a position after.
+            try:
+                strategy_hold = await held_for_entry(self.engine, decision.version_id)
+            except HoldStateUnknownError as exc:
+                raise NotExecutableError(str(exc)) from exc
+            if strategy_hold is not None:
+                raise NotExecutableError(
+                    f"the strategy version is held by {strategy_hold.by}: {strategy_hold.reason}"
+                )
 
         quantity = check.quantity
         if intent.side == "sell":

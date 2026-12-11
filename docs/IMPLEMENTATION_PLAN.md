@@ -263,6 +263,18 @@ The VPS deployment (D4) waits for D1b, which is the owner's decision.
 Health and drift monitors, auto-pause on predefined conditions, research tasks that create
 new versions only, version comparison.
 
+Slices ([ADR 0011](ADR/0011-monitoring-and-research-loop.md)):
+- **A ✅** Strategy holds: a per-version stop on new exposure, stored like the kill switch
+  (append-only events, database-enforced). The owner or the monitor may hold; only the
+  owner releases, re-authenticated; agents may do neither. A hold fails `open_long` risk
+  checks and stops the executor placing an entry approved before the hold. Exits, stops
+  and the lifecycle state are untouched, so a hold is never a route to live.
+- **B** Monitoring policy v1 (owner-only, no defaults) and per-version health snapshots.
+- **C** The monitor: holds a version on a policy breach, alerts and notifies; holds web view.
+- **D** Drift against the walk-forward expectation, with sample sizes stated.
+- **E** Research tasks that draft new versions only, and pause/retire recommendations.
+- **F** Version comparison, every figure labelled by basis.
+
 ### M9: Live spot pilot (separate readiness review)
 Only after D1, D6 and D9 are decided and M0–M8 are signed off. Flipping
 `LIVE_TRADING_SUPPORTED` is part of this milestone's reviewed change, together with the
