@@ -27,6 +27,8 @@ pytestmark = requires_db
 SECRET_KEY = "s" * 48
 OWNER = "owner"
 PASSWORD = "correct horse battery staple"
+# Longer than any request takes, far shorter than a 30 s TOTP step.
+TOTP_MARGIN = timedelta(seconds=5)
 
 
 def _run(coro_factory: Callable[[Any], Any], url: str) -> Any:
@@ -49,9 +51,15 @@ class Env:
         self.sync = create_engine(url)
         self._used = -1
 
-    def _fresh_code(self) -> tuple[int, str]:
-        """A code within the server's ±1 step window that no successful login used yet."""
-        step = max(self._used + 1, self.totp.timecode(datetime.now(UTC)) - 1)
+    def _fresh_code(self, now: datetime | None = None) -> tuple[int, str]:
+        """A code within the server's ±1 step window that no successful login used yet.
+
+        The previous step is the lowest the server accepts, but only until the next step
+        boundary: a request that crosses it is checked against a window one step later.
+        Within ``TOTP_MARGIN`` of a boundary the current step is the lowest safe one.
+        """
+        lowest = self.totp.timecode((now or datetime.now(UTC)) + TOTP_MARGIN) - 1
+        step = max(self._used + 1, lowest)
         return step, self.totp.generate_otp(step)
 
     def login(self, password: str = PASSWORD, code: str | None = None, user: str = OWNER) -> Any:
@@ -73,6 +81,21 @@ class Env:
 
     def audit_actions(self) -> list[str]:
         return [r.action for r in self.sql("SELECT action FROM audit_events ORDER BY occurred_at")]
+
+
+def test_a_test_login_code_survives_a_step_boundary() -> None:
+    """Regression: a code taken just before a 30 s boundary and checked just after it must
+    still be in the server's window. Taking the previous step made random tests flaky."""
+    totp = pyotp.TOTP(pyotp.random_base32())
+    env = Env("postgresql+psycopg://unused@127.0.0.1/unused", None, totp)  # type: ignore[arg-type]
+    boundary = datetime.fromtimestamp((totp.timecode(datetime.now(UTC)) + 1) * 30, UTC)
+    latency = timedelta(seconds=1)  # a slow request; CI's are milliseconds
+    # The first two cross the boundary in flight; the others stay inside one step.
+    for before in ("0.1", "0.9", "1.5", "4.9", "5.1", "20"):
+        taken = boundary - timedelta(seconds=float(before))
+        step, code = env._fresh_code(taken)
+        assert service._matching_totp_step(totp.secret, code, taken + latency) == step, before
+    env.sync.dispose()
 
 
 @pytest.fixture
