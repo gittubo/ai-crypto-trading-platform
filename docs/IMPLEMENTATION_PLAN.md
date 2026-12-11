@@ -128,7 +128,7 @@ Slices ([ADR 0007](ADR/0007-backtesting-and-validation.md)):
 - **B ✅** Metrics with their caveats (no annualising under a year, no Sharpe on few
   returns, a warning under 30 trades), and no-trade and buy-and-hold baselines under the
   same costs.
-- **C** Chronological splits, walk-forward and parameter sensitivity as counted trials,
+- **C ✅** Chronological splits, walk-forward and parameter sensitivity as counted trials,
   with evidence thresholds declared in a versioned policy.
 - **D** Backtest jobs from hash-checked snapshots, with results stored in the ledger and
   shown in the research report.

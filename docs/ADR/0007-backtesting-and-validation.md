@@ -1,6 +1,6 @@
 # ADR 0007: Milestone 4: backtesting and validation
 
-- Status: Accepted (sections 2–3 implemented; 4–6 planned)
+- Status: Accepted (sections 2–4 implemented; 5–6 planned)
 - Date: 2026-12-11
 - Context: M4 turns an executable `StrategySpec` (ADR 0006) into simulated results that
   can be trusted not to flatter it. CLAUDE.md §7 and blueprint §4.5, §13 require: no
@@ -126,15 +126,66 @@ Slice A's look-ahead property test had a defect: when the prefix was the whole s
 the forced end-of-data close was compared on one side only. Hypothesis found it in CI.
 The test now excludes that close from both sides. The engine was not at fault.
 
-## 4. Validation (slice C, planned)
+## 4. Validation (implemented in slice C)
 
-- Chronological in-sample and out-of-sample splits, declared before the run.
-- Walk-forward windows.
-- Parameter sensitivity: a declared search space run as trials of an experiment, so each
-  one counts against the M3 ledger's budget.
-- The report keeps in-sample and out-of-sample results apart and never merges them.
-- The thresholds that satisfy `backtest_evidence`, `out_of_sample_evidence` and
-  `walk_forward_evidence` are declared in a versioned policy before results are seen.
+`app/quant/validation.py`, pure like the engine.
+
+### 4.1 Parameters
+
+- A search space is `{"<dotted path>": [values]}`, for example
+  `{"entry.left.period": [5, 10, 20]}`. The grid is every combination, keys in sorted
+  order, capped at 500 configurations. Values must be numbers and may not repeat.
+- `bind` replaces only numeric leaves that already exist under `entry` or `exit`, then
+  re-validates the whole spec. It never changes a rule's shape. `sizing` and `market` are
+  refused: how much to risk, and where, are risk decisions, not research parameters.
+
+### 4.2 The split
+
+- The policy's `in_sample_fraction` (0.7) splits the bars by time. Every configuration
+  runs in sample. The one with the highest in-sample net return, among those with at
+  least `min_trades_in_sample` trades, is chosen; a tie goes to grid order. Only that one
+  runs on the holdout, once. If none qualifies, the holdout is not used at all.
+- A window `[start, end)` runs from `start - warmup` so indicators are ready, takes no
+  decision before `start`, and is cut there. Earlier bars serve only as warm-up history.
+  No position carries across the split, and any position open at `end` closes there.
+- Tests pin both directions. Changing every holdout bar leaves the in-sample results and
+  the choice unchanged. Changing bars before the warm-up leaves the holdout result
+  unchanged.
+- The report keeps `in_sample` and `out_of_sample` evaluations apart, each labelled. With
+  more than one configuration it says that the in-sample figure is the best of N and
+  biased upwards, and that the holdout should be expected to do worse.
+
+### 4.3 Walk-forward
+
+Anchored and expanding. The first `walk_forward_train_fraction` (0.4) of the bars trains.
+The rest is cut into `walk_forward_folds` (4) consecutive test windows. Each fold re-runs
+the grid on every bar before its window, chooses as in §4.2, and runs the choice once on
+that window. The report compounds the windows' net returns, counts their trades and
+gives the share of profitable windows.
+
+### 4.4 Trials
+
+Every backtest run is a trial: the grid size plus one for the split, and again per fold.
+The reports carry the count. Slice D charges it to the experiment's budget before
+anything runs, so a search that would exceed the budget is refused rather than truncated.
+
+### 4.5 The evidence policy
+
+`ValidationPolicy` is frozen and versioned. Version "1" is declared here, before any
+strategy has been judged by it. A change is a new version, and `assess` refuses a report
+made under another version. These are research thresholds, not trading risk limits; those
+stay with the owner (D6).
+
+| Requirement | Every condition must hold |
+|---|---|
+| `backtest_evidence` | a configuration was chosen; ≥ 30 trades in sample; net return > 0 and expectancy > 0 after costs; drawdown ≤ 35%; with a grid, ≥ 50% of configurations profitable in sample |
+| `out_of_sample_evidence` | the holdout ran; ≥ 15 trades; net return > 0 and expectancy > 0; drawdown ≤ 35% |
+| `walk_forward_evidence` | ≥ 30 trades across the test windows; compounded net return > 0; ≥ 60% of windows profitable; no window's drawdown > 35% |
+
+`assess` returns one verdict per requirement, naming every unmet condition. The
+requirement names match the lifecycle's; slice D maps them onto it, since `quant` cannot
+import `research`. Beating buy-and-hold is reported but is not a condition, because one
+period's benchmark says little about edge, as §3 notes.
 
 ## 5. Runs from snapshots (slice D, planned)
 
