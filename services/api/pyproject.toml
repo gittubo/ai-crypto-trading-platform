@@ -80,7 +80,7 @@ layers = [
     "app.api",
     "app.research",
     "app.knowledge | app.market_data | app.quant",
-    "app.strategies",
+    "app.strategies | app.contracts",
     "app.jobs | app.auth | app.db",
     "app.core",
 ]
@@ -122,6 +122,41 @@ forbidden_modules = [
     "anthropic",
     "openai",
 ]
+
+[[tool.importlinter.contracts]]
+# ADR 0008: trade decisions are plain data that risk and execution read without importing
+# the decision engine, so the contracts must not depend on anything stateful.
+name = "Contracts are pure: no database, jobs, auth, network or model clients"
+type = "forbidden"
+source_modules = ["app.contracts"]
+forbidden_modules = [
+    "app.db",
+    "app.jobs",
+    "app.auth",
+    "app.core.config",
+    "app.knowledge",
+    "app.research",
+    "sqlalchemy",
+    "httpx",
+    "anthropic",
+    "openai",
+]
+
+[[tool.importlinter.contracts]]
+# ADR 0008 §2 (blueprint §8.1, M5 acceptance): no import path from code that calls a model
+# to order execution. app.execution is reserved and empty until M7, so this binds from its
+# first line. tests/test_architecture.py checks that every module calling a model lies
+# inside these source packages.
+name = "The model layer has no import path to execution"
+type = "forbidden"
+source_modules = ["app.knowledge", "app.research"]
+forbidden_modules = ["app.execution"]
+
+[[tool.importlinter.contracts]]
+name = "Execution never imports a model client or the code that calls one"
+type = "forbidden"
+source_modules = ["app.execution"]
+forbidden_modules = ["app.knowledge", "app.research", "anthropic", "openai"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -141,6 +141,20 @@ Slices ([ADR 0007](ADR/0007-backtesting-and-validation.md)):
 signal evaluation, LLM explanations. Architecture test: the model layer has no import path to
 execution.
 
+Slices ([ADR 0008](ADR/0008-market-analysis-and-trade-intents.md)):
+- **A ✅** Trade decision contract v1 in `app.contracts`: `TradeIntent` or `NoTrade`, no
+  size or leverage fields, research and paper modes only, one deterministic key per bar,
+  and an intent that expires at the next bar's close. Published JSON Schema in
+  `packages/contracts`. `app.execution` is reserved, and import contracts plus an
+  import-graph test keep the model layer and execution apart.
+- **B** Market snapshots: closed candles only, freshness and gap checks, hashed and
+  immutable.
+- **C** Deterministic decision engine with append-only decisions, a scheduled paper job
+  for versions in `PAPER_TRADING` or later, on-demand research decisions, and API.
+- **D** LLM explanations, stored separately and schema-validated, unable to change a
+  decision.
+- **E** Web views of decisions and their reasons.
+
 ### M6: Risk gateway
 Versioned risk policy (owner-only, re-auth), sizing from trusted state using `Decimal`,
 pre-trade checks, circuit breakers, kill switch stored in the DB **(+A4)**, outage

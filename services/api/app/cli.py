@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.auth import service as auth
 from app.auth.service import AuthKeys, Scope
+from app.contracts.intents import json_schema_text as decision_schema_text
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.db.session import create_engine
@@ -132,6 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("jobs", help="show job counts by kind and status")
     sub.add_parser("contract-check", help="verify the live provider contract (read-only)")
     sub.add_parser("strategy-schema", help="print the StrategySpec v1 JSON Schema")
+    sub.add_parser("decision-schema", help="print the trade decision v1 JSON Schema")
     return parser
 
 
@@ -371,6 +373,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "strategy-schema":
         # Pure output: needs neither settings nor a database.
         sys.stdout.write(json_schema_text())
+        return 0
+    if args.command == "decision-schema":
+        sys.stdout.write(decision_schema_text())
         return 0
     return asyncio.run(_run(args))
 
