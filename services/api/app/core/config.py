@@ -105,6 +105,13 @@ class Settings(BaseSettings):
     # Spending cap per extraction run, in characters of source text sent (about 4 per token).
     llm_max_input_chars_per_run: Annotated[int, Field(ge=1000, le=5_000_000)] = 400_000
 
+    # Alert delivery by Telegram (ADR 0010 §12, D11). Off unless both are set. Alerts are
+    # recorded in Postgres either way; the bot token never leaves this object or a log.
+    telegram_bot_token: SecretStr | None = None
+    telegram_chat_id: Annotated[
+        str | None, Field(pattern=r"^(-?[0-9]{1,20}|@[A-Za-z0-9_]{5,32})$")
+    ] = None
+
     # The deployed source revision (for example a git commit), recorded with every backtest
     # so a result can be traced to the code that produced it. Unset means "unknown", and
     # reports say so.
@@ -160,6 +167,16 @@ class Settings(BaseSettings):
             key = self.anthropic_api_key
             if key is None or not key.get_secret_value().strip():
                 raise ValueError("LLM_PROVIDER=anthropic requires ANTHROPIC_API_KEY")
+        return self
+
+    @model_validator(mode="after")
+    def _telegram_complete(self) -> Settings:
+        token = self.telegram_bot_token
+        has_token = token is not None and bool(token.get_secret_value().strip())
+        if has_token != (self.telegram_chat_id is not None):
+            raise ValueError(
+                "TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are set together or not at all"
+            )
         return self
 
     @model_validator(mode="after")

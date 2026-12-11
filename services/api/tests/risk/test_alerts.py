@@ -120,7 +120,15 @@ def test_the_kill_switch_and_an_alert_halt_independently(owner: REnv) -> None:  
 
 def test_acknowledging_twice_is_a_conflict(owner: REnv) -> None:  # noqa: F811
     raised = _raise(owner)
-    assert _ack(owner, raised.alert.id).status_code == 200
+    # The first acknowledgement directly, so this test re-authenticates once: the login and
+    # two more TOTP codes can outrun the server's window near a step boundary.
+    principal = _principal(owner, "owner")
+    _run(
+        lambda c: alerts.acknowledge(
+            c, principal, raised.alert.id, note="looked", now=datetime.now(UTC)
+        ),
+        owner.url,
+    )
     assert _ack(owner, raised.alert.id).status_code == 409
 
 
@@ -199,7 +207,7 @@ PRE_ACKED = (
         ([OK], ACK, {"k": "agent", "note": "n"}, "only the owner"),
         ([OK], ACK, {"k": "owner", "note": None}, "sets who, when and a note"),
         ([OK], "DELETE FROM alerts", {}, "DELETE is not allowed"),
-        ([OK], "TRUNCATE alerts", {}, "TRUNCATE is not allowed"),
+        ([OK], "TRUNCATE alerts CASCADE", {}, "TRUNCATE is not allowed"),
     ],
 )
 def test_the_database_guards_alerts(

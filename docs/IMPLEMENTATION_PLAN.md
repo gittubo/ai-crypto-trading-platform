@@ -232,7 +232,7 @@ Slices ([ADR 0010](ADR/0010-paper-execution.md)):
     stop wins a bar that reaches both. A database trigger keeps every sale within what is
     held, so an exit cancels the protection first and fails closed if it cannot. An
     approval stops reserving once its order is done and in the account.
-- **D** Reconciliation and alerts **(A12, D11)**: mismatches record an alert and stop new orders.
+- **D ✅** Reconciliation and alerts **(A12, D11)**: mismatches record an alert and stop new orders.
   - **D1 ✅** Alerts. Durable alert records, raised only by a system service. A halting
     kind stops every new order through the kill switch's gate until the owner, after
     re-authenticating, acknowledges it with a note. Repeats of an open problem count
@@ -241,7 +241,10 @@ Slices ([ADR 0010](ADR/0010-paper-execution.md)):
     never placed, holdings that still differ after a re-sync, and positions without a
     working stop each become an alert, as does a pass that fails. Nothing is traded on a
     finding.
-  - **D3** Telegram delivery of alerts, off until the owner provides a bot token.
+  - **D3 ✅** Telegram delivery. Each open alert is sent once, and recorded only after
+    Telegram confirms it. A failure is retried on the next run. It is off until the owner
+    sets `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, and the token never appears in an
+    error or a log.
 - **E** Execution worker process **(A3)** and PnL attribution.
 - **F** Web views labelled "Simulated (paper)".
 

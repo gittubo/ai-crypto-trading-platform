@@ -1,6 +1,6 @@
 # ADR 0010: Milestone 7: paper execution and reconciliation
 
-- Status: Accepted (slices A-C, D1 and D2 implemented)
+- Status: Accepted (slices A-D implemented)
 - Date: 2026-12-11
 - Context: M6 approves or rejects each paper trade intent and sizes the approvals. M7
   turns approvals into simulated orders and fills, keeps the paper account from those
@@ -149,7 +149,7 @@ All arithmetic is exact `Decimal`. Prices round against the trader, and fees rou
 | **A** ✅ | This ADR; venue-neutral order types; the adapter protocol and `require_paper`; client order ids; the state machine; the paper fill model. Pure code, property tests. |
 | **B** ✅ | Migration: the local `orders`, `order_events` and `fills` tables, append-only, and the paper venue's own book. The paper adapter. The executor: it acts only on an unexpired approval, checks the kill switch before recording and again before sending, writes ahead, then sends. |
 | **C** ✅ | Portfolio accounting. Fills, marks, stops and take profits become paper account snapshots (new sources, by migration). Fees and realised and unrealised PnL are kept per strategy version. |
-| **D** | Reconciliation and alerts (A12, D11). Unknown and open orders are looked up by client order id, and fills and balances are compared with the venue. A mismatch records an alert and stops new orders. Owner acknowledgement. Telegram delivery is designed but needs an owner-provided bot token. |
+| **D** ✅ | Reconciliation and alerts (A12, D11). Unknown and open orders are looked up by client order id, and fills and balances are compared with the venue. A mismatch records an alert and stops new orders. Owner acknowledgement. Telegram delivery is designed but needs an owner-provided bot token. |
 | **E** | The execution worker process (A3): its own CLI command and compose service, running only the execution job kinds. A test checks that its import closure holds no model client. PnL attribution reports. |
 | **F** | Web views: orders, fills, positions, PnL and alerts, each labelled "Simulated (paper)". |
 
@@ -378,6 +378,28 @@ A pass runs these steps:
 Repeated findings count occurrences on the open alert. Reconciliation never cancels,
 sends or sells anything for a finding: it reports, and the owner decides (CLAUDE.md §9).
 Slice E's worker runs it on a schedule.
+
+## 12. Telegram delivery (slice D3)
+
+Notifications come second (D11): `app/execution/notify.py` tells the owner that an alert
+exists, and the alert row stays the record.
+
+- **Off unless configured.** It needs both `TELEGRAM_BOT_TOKEN` (a `SecretStr`) and
+  `TELEGRAM_CHAT_ID` from the environment. Settings refuse one without the other. No token
+  is in the code or the repository. The owner creates the bot and provides it.
+- **`deliver_pending`** sends each open alert once, oldest first, and records it in
+  `alert_deliveries` (migration 0027) only after Telegram confirms it (HTTP 200 and
+  `ok: true`). That table is append-only and holds one row per alert and channel.
+  - A failure stops the run, and the rest wait for the next run, so delivery is at least
+    once.
+  - An alert seen again is not re-sent.
+  - An alert the owner already acknowledged is not sent.
+- **What is sent:** the severity, the subject, the alert id and kind, "paper trading", and
+  whether new orders are stopped. The detail stays in the app, behind login.
+- **The token never leaks.** It is part of the Bot API URL, so errors carry only an HTTP
+  status or an exception type, and are raised `from None` so no chained exception repeats
+  the URL.
+- Slice E's worker calls it after each reconciliation pass.
 
 ## Consequences
 
