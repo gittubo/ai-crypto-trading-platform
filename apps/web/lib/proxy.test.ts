@@ -8,6 +8,8 @@ test("only allowlisted API areas are reachable", () => {
   assert.equal(apiPath(["knowledge", "sources"]), "/knowledge/sources");
   assert.equal(apiPath(["auth", "login"]), "/auth/login");
   assert.equal(apiPath(["knowledge", "claims", "7", "reviews"]), "/knowledge/claims/7/reviews");
+  assert.equal(apiPath(["strategies", "3", "report.md"]), "/strategies/3/report.md");
+  assert.equal(apiPath(["strategy-drafts"]), "/strategy-drafts");
   for (const bad of [[], ["health", "ready"], ["market_data", "candles"], ["knowledge", ".."],
     ["knowledge", "."], ["knowledge", ""], ["knowledge", "a/../../x"], ["knowledge", "a\\b"],
     ["knowledge", "a?b"], ["Knowledge"]]) {
@@ -31,7 +33,11 @@ test("upstream gets the session cookie and CSRF header, never other credentials"
 });
 
 test("downstream keeps only the session cookie and is never cached", () => {
-  const upstream = new Headers({ "content-type": "application/json", server: "uvicorn" });
+  const upstream = new Headers({
+    "content-type": "text/markdown; charset=utf-8",
+    "content-disposition": 'attachment; filename="strategy-1-report.md"',
+    server: "uvicorn",
+  });
   upstream.append("set-cookie", "__Host-session=t; Path=/; Secure; HttpOnly; SameSite=strict");
   upstream.append("set-cookie", "tracking=1; Path=/");
   const out = downstreamHeaders(upstream);
@@ -39,6 +45,7 @@ test("downstream keeps only the session cookie and is never cached", () => {
     "__Host-session=t; Path=/; Secure; HttpOnly; SameSite=strict",
   ]);
   assert.equal(out.get("server"), null);
+  assert.equal(out.get("content-disposition"), 'attachment; filename="strategy-1-report.md"');
   assert.equal(out.get("cache-control"), "no-store");
 });
 

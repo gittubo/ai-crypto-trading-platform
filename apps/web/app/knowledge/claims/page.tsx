@@ -134,7 +134,8 @@ function ClaimCard({
   return (
     <article style={{ border: "1px solid #ccc", padding: "0.75rem", marginBottom: "0.75rem" }}>
       <p style={{ margin: 0 }}>
-        <strong>{claim.corrected_kind ?? claim.kind}</strong> · {claim.review_status} · source{" "}
+        <strong>Claim {claim.id}</strong> · {claim.corrected_kind ?? claim.kind} ·{" "}
+        {claim.review_status} · source{" "}
         {claim.source_id}, {where}
       </p>
       <p>{claim.corrected_statement ?? claim.statement}</p>

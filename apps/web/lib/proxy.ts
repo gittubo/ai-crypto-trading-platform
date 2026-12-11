@@ -5,10 +5,16 @@ export const SESSION_COOKIE = "__Host-session";
 
 // Only these API areas are reachable from the browser. Market data, health internals and
 // anything added later stay unreachable until listed here on purpose.
-const ALLOWED_ROOTS = new Set(["auth", "knowledge"]);
+const ALLOWED_ROOTS = new Set(["auth", "knowledge", "strategies", "strategy-drafts"]);
 
 const REQUEST_HEADERS = ["accept", "content-type", "content-length", "x-csrf-token", "user-agent"];
-const RESPONSE_HEADERS = ["content-type", "retry-after", "x-request-id"];
+// content-disposition lets a report export download as a file.
+const RESPONSE_HEADERS = [
+  "content-type",
+  "content-disposition",
+  "retry-after",
+  "x-request-id",
+];
 
 /** The API path for the given route segments, or null if it must not be proxied. */
 export function apiPath(segments: readonly string[]): string | null {

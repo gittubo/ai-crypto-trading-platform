@@ -9,14 +9,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.api.strategies import Reader, Writer
 from app.auth.deps import get_engine
-from app.auth.service import Scope
-from app.research import ledger, registry
+from app.auth.service import Principal, Scope
+from app.research import ledger, registry, report
 from app.research.ledger import Outcome, Stance
 
 router = APIRouter(prefix="/strategies/{strategy_id}", tags=["research"])
@@ -63,9 +63,10 @@ class EvidenceOut(BaseModel):
     claim_id: int | None
     stance: Stance
     note: str | None
-    claim_statement: str
+    # Knowledge-base text: withheld (null) from readers without knowledge:read.
+    claim_statement: str | None
     claim_kind: str
-    quote: str
+    quote: str | None
     source_id: int
     source_title: str
     page_start: int | None
@@ -121,11 +122,14 @@ class LedgerOut(BaseModel):
     trials: dict[str, int]
 
 
-def _evidence(e: ledger.Evidence) -> EvidenceOut:
-    return EvidenceOut(**{f: getattr(e, f) for f in EvidenceOut.model_fields})
+def _evidence(e: ledger.Evidence, may_read_knowledge: bool = True) -> EvidenceOut:
+    out = EvidenceOut(**{f: getattr(e, f) for f in EvidenceOut.model_fields})
+    if not may_read_knowledge:
+        out.claim_statement = out.quote = None
+    return out
 
 
-def _hypothesis(h: ledger.Hypothesis) -> HypothesisOut:
+def _hypothesis(h: ledger.Hypothesis, may_read_knowledge: bool = True) -> HypothesisOut:
     return HypothesisOut(
         id=h.id,
         strategy_id=h.strategy_id,
@@ -133,7 +137,7 @@ def _hypothesis(h: ledger.Hypothesis) -> HypothesisOut:
         falsification=h.falsification,
         created_by=h.created_by,
         created_at=h.created_at,
-        evidence=[_evidence(e) for e in h.evidence],
+        evidence=[_evidence(e, may_read_knowledge) for e in h.evidence],
     )
 
 
@@ -180,10 +184,14 @@ async def create_hypothesis(
 
 
 @router.get("/hypotheses", response_model=list[HypothesisOut])
-async def list_hypotheses(strategy_id: int, _: Reader, engine: Engine) -> list[HypothesisOut]:
+async def list_hypotheses(
+    strategy_id: int, principal: Reader, engine: Engine
+) -> list[HypothesisOut]:
+    may_read = principal.has_scope(Scope.KNOWLEDGE_READ)
     try:
         async with engine.connect() as conn:
-            return [_hypothesis(h) for h in await ledger.list_hypotheses(conn, strategy_id)]
+            hypotheses = await ledger.list_hypotheses(conn, strategy_id)
+            return [_hypothesis(h, may_read) for h in hypotheses]
     except ERRORS as exc:
         raise _http(exc) from exc
 
@@ -332,4 +340,28 @@ async def ledger_summary(strategy_id: int, _: Reader, engine: Engine) -> LedgerO
         experiments=s.experiments,
         trials_total=s.trials_total,
         trials=s.trials,
+    )
+
+
+async def _report(strategy_id: int, principal: Principal, engine: AsyncEngine) -> dict[str, Any]:
+    try:
+        async with engine.connect() as conn:
+            return await report.build_report(conn, principal, strategy_id)
+    except ERRORS as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/report")
+async def research_report(strategy_id: int, principal: Reader, engine: Engine) -> dict[str, Any]:
+    """Everything known about the strategy, including what has not been shown."""
+    return await _report(strategy_id, principal, engine)
+
+
+@router.get("/report.md", response_class=Response)
+async def research_report_markdown(strategy_id: int, principal: Reader, engine: Engine) -> Response:
+    body = report.render_markdown(await _report(strategy_id, principal, engine))
+    return Response(
+        body,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="strategy-{strategy_id}-report.md"'},
     )

@@ -108,7 +108,12 @@ In progress, details in [ADR 0006](ADR/0006-strategy-spec-and-registry.md):
   against the rule language with one repair attempt; a success is a new DRAFT version
   with full model provenance, and unstated fields become open questions. Consent and
   review status are re-checked before the call and before storing.
-- **F** Research reports and web views.
+- **F ✅** A research report per strategy (JSON and a Markdown download). It opens by
+  saying no backtest, paper or live result exists, and lists each version's next
+  lifecycle steps with what each still needs. Web pages list strategies, request AI
+  drafts, show the report, and take lifecycle moves, hypotheses and citations; the API
+  decides every one. Knowledge-base text is withheld from readers without
+  `knowledge:read`.
 
 ### M4: Backtesting and validation
 Event-driven engine over dataset snapshots, a conservative cost and fill model **(+A9)**,

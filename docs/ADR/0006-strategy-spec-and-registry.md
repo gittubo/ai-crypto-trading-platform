@@ -1,6 +1,6 @@
 # ADR 0006: Milestone 3: strategy specification and registry
 
-- Status: Accepted (sections 1–6.4 implemented; 6.5 planned for M3 slice F)
+- Status: Accepted (sections 1–6.5 implemented)
 - Date: 2026-12-10
 - Context: M3 gives strategies a precise, machine-checkable form before any backtest (M4)
   or trade intent (M5) exists. CLAUDE.md requires deterministic strategy definitions,
@@ -276,6 +276,38 @@ Tests: `tests/research/test_drafting.py`, 22 tests. Negative gates (each check r
 turn makes a test fail): the request-time, pre-call and pre-store claim checks; the check
 that cited claims were given; the single repair; and the `knowledge:read` requirement.
 
-### 6.5 Slice F: reports and web views (planned)
+### 6.5 Research reports and web views (implemented in slice F)
 
-Research reports and the web views.
+- **One read-only report per strategy.** `GET /strategies/{id}/report` (JSON) and
+  `GET /strategies/{id}/report.md` (a Markdown download) gather every version with its
+  spec, open questions, rationale, diff, transition history and AI draft run, plus the
+  hypotheses and their evidence, the experiment ledger, and the draft runs. It needs
+  `strategies:read`.
+- **It says what has not been shown.** The results section has empty backtest, paper and
+  live lists and a fixed statement: no result exists, backtests arrive with M4 and paper
+  trading with M7, and nothing in the report is evidence that the strategy works. When
+  M4 and M7 attach results, they are listed there under their own labels and never merged.
+- **Next steps come from the lifecycle rules.** For each version the report lists the
+  moves this reader may make from its state, and for each blocked move the requirements
+  still unmet with their explanation (for example "executable" for a draft with open
+  questions, or "backtest_evidence"). Moves the reader may never make are left out, so an
+  agent sees only draft and research. The report decides nothing: a move is still
+  checked by the transition endpoint.
+- **Knowledge text is withheld without `knowledge:read`.** Claim statements and quotes in
+  cited evidence are null for such a reader, in the report and in
+  `GET /strategies/{id}/hypotheses`. This closes a gap in slice D, where that endpoint
+  returned them to anyone with `strategies:read`. The source title and line range stay
+  visible, so the reader can see that evidence exists.
+- **Markdown cannot be shaped by its content.** Every piece of stored text is folded onto
+  one line, so a name or statement cannot start a heading or forge a section such as
+  "Results".
+- **Web views.** `/strategies` lists strategies and their drafts and requests AI drafts
+  from claim numbers (now shown on the claims page). `/strategies/{id}` shows the report
+  with the results statement first, and takes lifecycle moves (with a reason),
+  hypotheses and citations. The page only shows what the API returned; every action is
+  checked by the API. The browser proxy now also forwards `strategies` and
+  `strategy-drafts`, and passes `Content-Disposition` so the export downloads.
+
+Tests: `tests/research/test_report.py`, 5 tests; `apps/web/lib/strategies.test.ts`.
+Negative gates: removing either redaction, dropping the no-results statement, or
+removing the newline folding each makes a test fail.
