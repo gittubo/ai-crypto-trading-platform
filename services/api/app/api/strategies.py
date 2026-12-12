@@ -12,15 +12,17 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.api.risk import Keys, _reauthenticate
-from app.auth.deps import get_engine, require_scope, utcnow
+from app.auth.deps import OwnerPrincipal, get_engine, require_scope, utcnow
 from app.auth.service import Principal, PrincipalKind, Scope
 from app.monitoring import evidence
 from app.research import registry
 from app.research.lifecycle import EXPLANATIONS, RULES, Refusal, Requirement, State, rule_for
+from app.risk import account, allocations
+from app.risk.service import RiskUnavailableError
 from app.strategies.spec import StrategySpec
 
 router = APIRouter(prefix="/strategies", tags=["strategies"])
@@ -306,3 +308,121 @@ async def list_transitions(
         )
         for t in rows
     ]
+
+
+# -- virtual capital allocations (ADR 0009 §5a) ------------------------------------------------
+
+
+class AllocationIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    amount: account.Money
+    note: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=account.MAX_NOTE)
+    ]
+    password: str
+    totp_code: str
+
+
+class AllocationOut(BaseModel):
+    id: int
+    amount: str
+    quote_currency: str
+    note: str
+    by: str
+    created_at: datetime
+
+
+class CapitalOut(BaseModel):
+    """Simulated paper figures from the version's own fills."""
+
+    bought: str
+    sold: str
+    fees: str
+    cash: str | None  # allocation + sold - bought - fees; None without an allocation
+
+
+class AllocationView(BaseModel):
+    strategy_id: int
+    number: int
+    current: AllocationOut | None
+    history: list[AllocationOut]
+    capital: CapitalOut | None  # None while the paper account cannot be read
+    capital_unavailable: str | None
+
+
+def _allocation_out(a: allocations.Allocation) -> AllocationOut:
+    return AllocationOut(
+        id=a.id,
+        amount=format(a.amount, "f"),
+        quote_currency=a.quote_currency,
+        note=a.note,
+        by=a.by,
+        created_at=a.created_at,
+    )
+
+
+async def _allocation_view(conn: Any, strategy_id: int, number: int) -> AllocationView:
+    version = await registry.get_version(conn, strategy_id, number)
+    events = await allocations.history(conn, version.id)
+    capital: CapitalOut | None = None
+    unavailable: str | None = None
+    try:
+        state = await account.account_state(conn)
+        c = await allocations.capital(conn, version.id, state.quote_currency)
+        cash = c.cash
+        capital = CapitalOut(
+            bought=format(c.bought, "f"),
+            sold=format(c.sold, "f"),
+            fees=format(c.fees, "f"),
+            cash=None if cash is None else format(cash, "f"),
+        )
+    except RiskUnavailableError as exc:
+        unavailable = exc.reason
+    return AllocationView(
+        strategy_id=strategy_id,
+        number=number,
+        current=_allocation_out(events[-1]) if events else None,
+        history=[_allocation_out(a) for a in events],
+        capital=capital,
+        capital_unavailable=unavailable,
+    )
+
+
+@router.get("/{strategy_id}/versions/{number}/allocation", response_model=AllocationView)
+async def get_allocation(
+    strategy_id: int, number: int, _: OwnerPrincipal, engine: Engine
+) -> AllocationView:
+    """The version's paper capital allocation, its history and its capital now."""
+    try:
+        async with engine.connect() as conn:
+            return await _allocation_view(conn, strategy_id, number)
+    except registry.RegistryError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/{strategy_id}/versions/{number}/allocation", response_model=AllocationView)
+async def set_allocation(
+    strategy_id: int,
+    number: int,
+    body: AllocationIn,
+    principal: OwnerPrincipal,
+    request: Request,
+    engine: Engine,
+    keys: Keys,
+) -> AllocationView:
+    """Set the version's paper capital allocation. The amount is capital the owner
+    chooses, so the owner re-authenticates first. No agent can reach this."""
+    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    try:
+        async with engine.begin() as conn:
+            version = await registry.get_version(conn, strategy_id, number)
+            await allocations.set_allocation(
+                conn, principal, version.id, amount=body.amount, note=body.note, now=utcnow()
+            )
+            return await _allocation_view(conn, strategy_id, number)
+    except registry.RegistryError as exc:
+        raise _http(exc) from exc
+    except account.AccountConflictError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except RiskUnavailableError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, exc.reason) from exc

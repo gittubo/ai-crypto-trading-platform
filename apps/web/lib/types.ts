@@ -720,3 +720,22 @@ export type Recommendation = {
   caveat: string;
   advisory: string;
 };
+
+export type AllocationEvent = {
+  id: number;
+  amount: string;
+  quote_currency: string;
+  note: string;
+  by: string;
+  created_at: string;
+};
+
+/** A strategy version's paper capital allocation (owner only; simulated money). */
+export type AllocationView = {
+  strategy_id: number;
+  number: number;
+  current: AllocationEvent | null;
+  history: AllocationEvent[];
+  capital: { bought: string; sold: string; fees: string; cash: string | null } | null;
+  capital_unavailable: string | null;
+};

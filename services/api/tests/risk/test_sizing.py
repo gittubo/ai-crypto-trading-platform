@@ -29,6 +29,11 @@ from tests.risk.test_policy import example
 
 D = Decimal
 NOW = datetime(2026, 12, 11, 12, tzinfo=UTC)
+UNLIMITED = D("1e12")  # an allocation too large to bind, for tests of the other limits
+
+
+def size(*args: Any, room: Decimal | None = UNLIMITED) -> Sized | Unsized:
+    return size_long(*args, allocation_room=room)
 
 
 def policy(**over: Any) -> RiskPolicy:
@@ -80,7 +85,7 @@ def position(inst: str, qty: str, mark: str, stop: str) -> Position:
 def test_risk_per_trade_sets_the_size_and_rounds_down() -> None:
     # Risk budget 0.5% of 10 000 = 50. Per unit: 2% of 100 plus 20 bps of 100 = 2.2.
     # 50 / 2.2 = 22.7272..., down to the 0.01 increment.
-    result = size_long(policy(), account(), rules(), request())
+    result = size(policy(), account(), rules(), request())
     assert isinstance(result, Sized)
     assert result.binding == "risk_per_trade"
     assert result.quantity == D("22.72")
@@ -103,26 +108,47 @@ def test_risk_per_trade_sets_the_size_and_rounds_down() -> None:
     ],
 )
 def test_pending_approvals_reduce_the_room(reserved: Reserved, binding: str, quantity: D) -> None:
-    result = size_long(policy(), account(), rules(), request(), reserved)
+    result = size(policy(), account(), rules(), request(), reserved)
     assert isinstance(result, Sized), result
     assert (result.binding, result.quantity) == (binding, quantity)
 
 
+def test_without_an_allocation_nothing_is_opened() -> None:
+    result = size(policy(), account(), rules(), request(), room=None)
+    assert isinstance(result, Unsized) and result.reason == "no_allocation"
+
+
+def test_the_allocation_caps_the_buy_and_its_entry_cost() -> None:
+    # 1 001 left of the version's capital at 100.1 a unit (price plus 10 bps): 10 units.
+    result = size(policy(), account(), rules(), request(), room=D("1001"))
+    assert isinstance(result, Sized), result
+    assert (result.binding, result.quantity) == ("allocation", D("10.00"))
+    assert result.cash_required <= D("1001")
+
+
+@pytest.mark.parametrize("room", [D(0), D("-250")])
+def test_a_spent_or_overdrawn_allocation_leaves_no_room(room: Decimal) -> None:
+    # Overdrawn: the owner lowered the allocation below what the version has committed.
+    result = size(policy(), account(), rules(), request(), room=room)
+    assert isinstance(result, Unsized) and result.reason == "no_capacity"
+    assert result.caps["allocation"] == 0
+
+
 def test_fully_reserved_capacity_refuses() -> None:
-    result = size_long(policy(), account(), rules(), request(), Reserved(cash=D(10000)))
+    result = size(policy(), account(), rules(), request(), Reserved(cash=D(10000)))
     assert isinstance(result, Unsized) and result.reason == "no_capacity"
 
 
 def test_a_tight_stop_is_capped_by_notional() -> None:
     # Risk alone would allow 50 / 0.3 = 166 units; 25% of equity at 100 allows 25.
-    result = size_long(policy(), account(), rules(), request(stop="0.1"))
+    result = size(policy(), account(), rules(), request(stop="0.1"))
     assert isinstance(result, Sized)
     assert (result.binding, result.quantity) == ("position_notional_pct", D("25"))
 
 
 def test_the_absolute_notional_limit_applies() -> None:
     capped = policy(max_position_notional="1000")
-    result = size_long(capped, account(), rules(), request(stop="0.1"))
+    result = size(capped, account(), rules(), request(stop="0.1"))
     assert isinstance(result, Sized)
     assert (result.binding, result.quantity) == ("position_notional", D("10"))
 
@@ -130,7 +156,7 @@ def test_the_absolute_notional_limit_applies() -> None:
 def test_cash_limits_a_buy_without_leverage() -> None:
     # Equity is mostly an ETH position: cash 500 buys 500 / 100.1 = 4.995 BTC.
     eth = position("ETH-USDT", "10", "950", "940")
-    result = size_long(policy(), account("500", [eth]), rules(), request(stop="0.1"))
+    result = size(policy(), account("500", [eth]), rules(), request(stop="0.1"))
     assert isinstance(result, Sized)
     assert (result.binding, result.quantity) == ("cash", D("4.99"))
 
@@ -138,7 +164,7 @@ def test_cash_limits_a_buy_without_leverage() -> None:
 def test_open_positions_use_up_open_risk() -> None:
     # Open risk allowed: 2% of equity 10 000 = 200, and one position already risks 200.
     eth = position("ETH-USDT", "10", "100", "80")
-    result = size_long(policy(), account("9000", [eth]), rules(), request())
+    result = size(policy(), account("9000", [eth]), rules(), request())
     assert isinstance(result, Unsized)
     assert (result.reason, result.caps["open_risk"]) == ("no_capacity", D(0))
 
@@ -146,13 +172,13 @@ def test_open_positions_use_up_open_risk() -> None:
 def test_a_stop_above_the_mark_carries_no_open_risk() -> None:
     eth = position("ETH-USDT", "10", "100", "120")
     assert eth.open_risk == 0
-    assert isinstance(size_long(policy(), account("9000", [eth]), rules(), request()), Sized)
+    assert isinstance(size(policy(), account("9000", [eth]), rules(), request()), Sized)
 
 
 def test_exposure_in_the_same_asset_is_counted() -> None:
     # 30% of 10 000 = 3000 in BTC; 2900 already held leaves room for 1 unit at 100.
     btc = position("BTC-USDT", "29", "100", "99")
-    result = size_long(policy(), account("7100", [btc]), rules(), request(stop="0.1"))
+    result = size(policy(), account("7100", [btc]), rules(), request(stop="0.1"))
     assert isinstance(result, Sized)
     assert (result.binding, result.quantity) == ("asset_exposure", D("1"))
 
@@ -166,17 +192,17 @@ def test_exposure_in_the_same_asset_is_counted() -> None:
     ],
 )
 def test_venue_rules_can_refuse_a_size(kwargs: dict[str, Any], reason: str) -> None:
-    result = size_long(policy(), account(), rules(**kwargs), request())
+    result = size(policy(), account(), rules(**kwargs), request())
     assert isinstance(result, Unsized) and result.reason == reason
 
 
 def test_currencies_must_agree() -> None:
-    result = size_long(policy(), account(), rules(), request(inst="BTC-USD"))
+    result = size(policy(), account(), rules(), request(inst="BTC-USD"))
     assert isinstance(result, Unsized) and result.reason == "currency_mismatch"
 
 
 def test_an_empty_account_sizes_nothing() -> None:
-    result = size_long(policy(), account("0"), rules(), request())
+    result = size(policy(), account("0"), rules(), request())
     assert isinstance(result, Unsized) and result.reason == "no_equity"
 
 
@@ -262,6 +288,7 @@ def fr(value: Decimal) -> Fraction:
     price=dec("0.01", "100000", 4),
     stop=dec("0.1", "50", 2),
     costs=dec("0", "200", 1),
+    room=st.none() | dec("-1000", "10000000", 2),
 )
 def test_sizing_never_breaks_a_limit_and_rounds_down(
     p: RiskPolicy,
@@ -273,14 +300,24 @@ def test_sizing_never_breaks_a_limit_and_rounds_down(
     price: Decimal,
     stop: Decimal,
     costs: Decimal,
+    room: Decimal | None,
 ) -> None:
     acct = account(cash, held)
     venue = rules(increment, None if min_notional is None else str(min_notional))
-    result = size_long(p, acct, venue, SizingInput(inst, price, stop, costs))
+    result = size_long(p, acct, venue, SizingInput(inst, price, stop, costs), allocation_room=room)
+    if room is None and acct.equity > 0:  # no allocation: nothing is ever opened
+        assert isinstance(result, Unsized) and result.reason == "no_allocation"
     if isinstance(result, Unsized):
-        refusals = ("no_equity", "no_capacity", "below_size_increment", "below_min_notional")
+        refusals = (
+            "no_equity",
+            "no_allocation",
+            "no_capacity",
+            "below_size_increment",
+            "below_min_notional",
+        )
         assert result.reason in refusals
         return
+    assert room is not None
 
     q, inc = fr(result.quantity), fr(D(increment))
     assert q > 0 and (q / inc).denominator == 1  # a whole number of increments
@@ -299,6 +336,7 @@ def test_sizing_never_breaks_a_limit_and_rounds_down(
         "position_notional": (q * price_f, fr(p.max_position_notional)),
         "asset_exposure": (q * price_f, eq * fr(p.max_asset_exposure_pct) / 100 - held_in_base),
         "cash": (q * cash_unit, fr(acct.cash)),
+        "allocation": (q * cash_unit, fr(room)),
     }
     assert set(limits) == set(LIMITS)
     for name, (used, allowed) in limits.items():

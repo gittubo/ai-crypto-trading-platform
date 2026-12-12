@@ -24,7 +24,7 @@ from app.market_data.ingest import PROVIDER
 from app.market_data.repository import CandleSource
 from app.market_data.types import Candle, InstrumentRules, Interval
 from app.research import registry
-from app.risk import account, checks, kill_switch
+from app.risk import account, allocations, checks, kill_switch
 from app.risk.checks import RiskCheck
 from app.risk.policy import RiskPolicy
 from app.risk.service import RiskUnavailableError, publish_policy
@@ -124,11 +124,33 @@ def fund(env: REnv, amount: str = "10000", at: datetime = T0) -> None:
     )
 
 
+def version_of(env: REnv, strategy_id: int) -> int:
+    return int(
+        env.sql(
+            "SELECT id FROM strategy_versions WHERE strategy_id = :s AND number = 1",
+            s=strategy_id,
+        ).scalar_one()
+    )
+
+
+def allocate(env: REnv, strategy_id: int = 1, amount: str = "10000", at: datetime = T0) -> None:
+    """The owner's virtual capital allocation for the strategy's first version."""
+    vid = version_of(env, strategy_id)
+    _run(
+        lambda c: allocations.set_allocation(
+            c, owner_of(env), vid, amount=Decimal(amount), note="t", now=at
+        ),
+        env.url,
+    )
+
+
 @pytest.fixture
 def ready(desk: REnv) -> REnv:
-    """The desk with the test policy published and 10 000 USD of paper cash."""
+    """The desk with the test policy published, 10 000 USD of paper cash, all of it
+    allocated to strategy 1."""
     publish(desk)
     fund(desk)
+    allocate(desk)
     return desk
 
 
@@ -205,6 +227,7 @@ def hold(
 def test_a_valid_intent_is_approved_with_a_quantity_risk_computed(desk: REnv) -> None:
     policy = publish(desk)
     fund(desk)
+    allocate(desk)
     stored = decide(desk)
     intent = stored.decision
     assert isinstance(intent, TradeIntent) and intent.exit_policy is not None
@@ -224,6 +247,7 @@ def test_a_valid_intent_is_approved_with_a_quantity_risk_computed(desk: REnv) ->
             stop_distance_pct=intent.exit_policy.stop_loss.distance_pct,
             round_trip_bps=intent.expected_costs.round_trip_bps,
         ),
+        allocation_room=Decimal(10000),  # the whole allocation, nothing spent or pending
     )
     assert isinstance(expected, Sized)
     assert result.quantity == expected.quantity and result.binding_limit == expected.binding
@@ -346,6 +370,7 @@ def test_the_paper_states_match_the_decision_engine() -> None:
 def test_an_instrument_outside_the_policy_is_rejected(desk: REnv) -> None:
     publish(desk, allowed_instruments=["ETH-USD"])
     fund(desk)
+    allocate(desk)
     result = check(desk, decide(desk).id)
     assert result.outcome == "rejected" and failed(result) == {"instrument_allowed"}
 
@@ -367,6 +392,8 @@ def test_a_venue_halt_is_rejected(ready: REnv) -> None:
 
 
 def test_a_second_entry_in_the_same_instrument_is_a_duplicate(ready: REnv) -> None:
+    allocate(ready, 1, "5000")
+    allocate(ready, 2, "5000")
     assert check(ready, decide(ready, 1).id).outcome == "approved"
     second = check(ready, decide(ready, 2).id)
     assert second.outcome == "rejected" and failed(second) == {"duplicate"}
@@ -380,7 +407,9 @@ def test_an_open_position_makes_an_entry_a_duplicate(ready: REnv) -> None:
 
 def test_a_pending_approval_reserves_its_cash(desk: REnv) -> None:
     # 1 000 of cash and a 1.5% risk budget: the BTC entry takes about three quarters of
-    # the cash, so the ETH entry must fit in what the pending BTC approval leaves.
+    # the cash, so the ETH entry must fit in what the pending BTC approval leaves. The
+    # allocations add up to the equity, so the ETH version's own allocation binds first:
+    # the account cash limit stays as the backstop behind it.
     publish(
         desk,
         max_risk_per_trade_pct="1.5",
@@ -389,12 +418,14 @@ def test_a_pending_approval_reserves_its_cash(desk: REnv) -> None:
         max_asset_exposure_pct="100",
     )
     fund(desk, "1000")
+    allocate(desk, 1, "900")
+    allocate(desk, 3, "100")
     btc = check(desk, decide(desk, 1).id)
     assert btc.outcome == "approved" and btc.binding_limit == "risk_per_trade", btc.inputs
     assert btc.cash_required is not None and btc.cash_required > Decimal(500)
     eth = check(desk, decide(desk, 3).id)
-    assert eth.outcome == "approved" and eth.binding_limit == "cash", eth.inputs
-    assert eth.cash_required is not None
+    assert eth.outcome == "approved" and eth.binding_limit == "allocation", eth.inputs
+    assert eth.cash_required is not None and eth.cash_required <= Decimal(100)
     assert btc.cash_required + eth.cash_required <= Decimal(1000)
     assert Decimal(eth.inputs["sizing"]["reserved_cash"]) == btc.cash_required
 
@@ -402,6 +433,8 @@ def test_a_pending_approval_reserves_its_cash(desk: REnv) -> None:
 def test_pending_entries_count_towards_concurrent_positions(desk: REnv) -> None:
     publish(desk, max_concurrent_positions=1)
     fund(desk)
+    allocate(desk, 1, "5000")
+    allocate(desk, 3, "5000")
     assert check(desk, decide(desk, 1).id).outcome == "approved"
     eth = check(desk, decide(desk, 3).id)
     assert eth.outcome == "rejected" and failed(eth) == {"concurrent_positions"}

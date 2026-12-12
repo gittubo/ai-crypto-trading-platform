@@ -8,6 +8,7 @@ Everything it reads comes from trusted state, inside one transaction held under 
 advisory lock, so two checks never spend the same capacity:
 - the kill switch, the active policy and the newest account snapshot;
 - the venue rules, the strategy version's lifecycle state and any hold on it;
+- the version's capital allocation and its own fills (ADR 0009 §5a);
 - approvals still pending.
 
 It reads nothing an intent says about size, risk or safety. From the intent it takes only
@@ -15,7 +16,8 @@ the instrument, the action, the worst entry price, the stop distance and the ass
 Outages fail closed, as rejections:
 - an engaged kill switch;
 - no policy, or an invalid one;
-- no account, or an invalid or stale one.
+- no account, or an invalid or stale one;
+- for an entry, no allocation for the strategy version, or capital that cannot be counted.
 
 A database that cannot be reached at all raises ``RiskUnavailableError``: nothing is
 approved and nothing can be recorded.
@@ -37,7 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from app.auth.service import Principal, PrincipalKind, audit
 from app.contracts.intents import TradeIntent, parse_decision
 from app.market_data.types import InstrumentRules
-from app.risk import holds, kill_switch
+from app.risk import allocations, holds, kill_switch
 from app.risk.account import (
     AccountState,
     Position,
@@ -72,6 +74,7 @@ Check = Literal[
     "daily_loss",
     "drawdown",
     "no_position",
+    "allocation",
     "sizing",
 ]
 
@@ -149,24 +152,27 @@ class _Pending:
     notional: Decimal
     risk_amount: Decimal
     cash_required: Decimal
+    version_id: int
 
 
 async def _pending(conn: AsyncConnection, now: datetime) -> list[_Pending]:
     rows = await conn.execute(
         text(
-            "SELECT instrument, action, notional, risk_amount, cash_required FROM risk_checks rc "
+            "SELECT rc.instrument, rc.action, rc.notional, rc.risk_amount, rc.cash_required, "
+            "d.version_id FROM risk_checks rc JOIN trade_decisions d ON d.id = rc.decision_id "
             "WHERE outcome = 'approved' AND expires_at > :now AND NOT EXISTS ("
             # Done: its order is terminal and every fill is in the account, which now holds
             # whatever it did. Until then it still reserves, so no exposure goes uncounted.
             "SELECT 1 FROM orders o WHERE o.risk_check_id = rc.id "
             "AND o.state IN ('filled', 'cancelled', 'rejected', 'expired') AND NOT EXISTS ("
             "SELECT 1 FROM fills f WHERE f.order_id = o.id AND NOT EXISTS ("
-            "SELECT 1 FROM paper_account_snapshots s WHERE s.fill_id = f.id))) ORDER BY id"
+            "SELECT 1 FROM paper_account_snapshots s WHERE s.fill_id = f.id))) ORDER BY rc.id"
         ),
         {"now": now},
     )
     return [
-        _Pending(r.instrument, r.action, r.notional, r.risk_amount, r.cash_required) for r in rows
+        _Pending(r.instrument, r.action, r.notional, r.risk_amount, r.cash_required, r.version_id)
+        for r in rows
     ]
 
 
@@ -214,6 +220,33 @@ def _breakers(v: _Verdict, policy: RiskPolicy, account: AccountState, baseline: 
         )
 
 
+def _allocation_room(
+    v: _Verdict, capital: allocations.VersionCapital, pending: list[_Pending]
+) -> Decimal | None:
+    """The version's cash less the cash its pending approved entries will spend. Both
+    come from this version alone, so no other version's capital is counted, and none is
+    counted twice: an entry reserves until its fills are booked, then its fills count."""
+    reserved = sum(
+        (
+            p.cash_required
+            for p in pending
+            if p.action == "open_long" and p.version_id == capital.version_id
+        ),
+        Decimal(0),
+    )
+    cash = capital.cash
+    v.inputs["allocation"] = {
+        "allocation_id": None if capital.allocation is None else capital.allocation.id,
+        "amount": None if capital.allocation is None else _dec(capital.allocation.amount),
+        "bought": _dec(capital.bought),
+        "sold": _dec(capital.sold),
+        "fees": _dec(capital.fees),
+        "cash": None if cash is None else _dec(cash),
+        "reserved_cash": _dec(reserved),
+    }
+    return None if cash is None else cash - reserved
+
+
 def _size(
     v: _Verdict,
     policy: RiskPolicy,
@@ -221,6 +254,7 @@ def _size(
     rules: InstrumentRules,
     intent: TradeIntent,
     reserved: Reserved,
+    allocation_room: Decimal | None,
 ) -> Sized | None:
     if intent.exit_policy is None:  # the contract requires one for open_long
         v.fail("decision_integrity", "an entry without a stop cannot be sized")
@@ -231,7 +265,7 @@ def _size(
         stop_distance_pct=intent.exit_policy.stop_loss.distance_pct,
         round_trip_bps=intent.expected_costs.round_trip_bps,
     )
-    result = size_long(policy, account, rules, request, reserved)
+    result = size_long(policy, account, rules, request, reserved, allocation_room=allocation_room)
     v.inputs["sizing"] = {
         "entry_price": _dec(request.entry_price),
         "stop_distance_pct": _dec(request.stop_distance_pct),
@@ -242,6 +276,9 @@ def _size(
     }
     if isinstance(result, Sized):
         return result
+    if result.reason == "no_allocation":
+        v.fail("allocation", f"{result.reason}: {result.detail}")
+        return None
     v.fail("sizing", f"{result.reason}: {result.detail}")
     return None
 
@@ -370,8 +407,20 @@ async def evaluate(
                     f"{opens} open or pending, limit {policy.max_concurrent_positions}",
                 )
             _breakers(v, policy, account, await daily_baseline(conn, now))
-            if intent is not None and rules is not None and rules.trading_enabled:
-                sized = _size(v, policy, account, rules, intent, _reserved(pending))
+            room: Decimal | None = None
+            capital: allocations.VersionCapital | None = None
+            try:
+                capital = await allocations.capital(conn, row.version_id, account.quote_currency)
+                room = _allocation_room(v, capital, pending)
+            except RiskUnavailableError as exc:
+                v.fail("allocation", f"{exc.reason}: {exc.detail}")
+            if (
+                capital is not None
+                and intent is not None
+                and rules is not None
+                and rules.trading_enabled
+            ):
+                sized = _size(v, policy, account, rules, intent, _reserved(pending), room)
                 if sized is not None:
                     quantity, notional = sized.quantity, sized.notional
                     risk_amount, cash_required = sized.risk_amount, sized.cash_required

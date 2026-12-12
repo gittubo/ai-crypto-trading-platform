@@ -28,6 +28,7 @@ Unavailable = Literal[
     "no_account",  # the owner has not funded the paper account
     "invalid_account",  # the newest snapshot does not parse or does not add up
     "stale_account",  # positions valued at marks older than max_state_age_seconds
+    "allocation_currency",  # a version's allocation or fills are not in the account currency
 ]
 MAX_RATIONALE: Final = 2000
 LIST_LIMIT: Final = 200

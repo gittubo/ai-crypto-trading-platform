@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  allocationLine,
   describeStep,
   MAX_DRAFT_CLAIMS,
   paperEvidenceLine,
+  parseAllocation,
   parseClaimIds,
   stateLabel,
 } from "./strategies.ts";
@@ -75,4 +77,23 @@ test("paper evidence says its basis and every reason it is not met", () => {
     paperEvidenceLine({ ...base, met: false, reasons: ["too few trades", "held"] }),
     "Paper evidence (policy 1, simulated (paper), not live): not met. too few trades; held",
   );
+});
+
+test("an allocation is zero or more, with at most 8 decimals", () => {
+  assert.equal(parseAllocation(" 2500.5 "), "2500.5");
+  assert.equal(parseAllocation("0"), "0");
+  assert.equal(parseAllocation("1000000000000"), "1000000000000");
+  for (const bad of ["", "-1", "1e3", "1.123456789", "1000000000000.01", "abc"]) {
+    assert.equal(parseAllocation(bad), null, bad);
+  }
+});
+
+test("the allocation line says what may be spent, and that positions are not cash", () => {
+  assert.match(allocationLine(null, null), /No allocation/);
+  const capital = { bought: "200", sold: "110", fees: "1.5", cash: "908.5" };
+  const line = allocationLine("1000", capital);
+  assert.match(line, /Cash 908\.5/);
+  assert.match(line, /simulated/);
+  assert.match(line, /not cash/);
+  assert.equal(allocationLine("1000", null), "Allocated 1000 (simulated).");
 });

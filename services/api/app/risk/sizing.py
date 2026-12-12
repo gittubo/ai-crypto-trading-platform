@@ -32,6 +32,7 @@ Limit = Literal[
     "position_notional",  # max_position_notional
     "asset_exposure",  # what is left of max_asset_exposure_pct in the base asset
     "cash",  # no leverage: the buy and its entry cost must fit in cash
+    "allocation",  # what is left of the strategy version's own capital (ADR 0009 §5a)
 ]
 LIMITS: Final[tuple[Limit, ...]] = (
     "risk_per_trade",
@@ -40,11 +41,13 @@ LIMITS: Final[tuple[Limit, ...]] = (
     "position_notional",
     "asset_exposure",
     "cash",
+    "allocation",
 )
 Refusal = Literal[
     "currency_mismatch",
     "trading_disabled",
     "no_equity",
+    "no_allocation",  # the owner has not allocated capital to the strategy version
     "no_capacity",  # a limit leaves no room at all
     "below_size_increment",  # room for less than one size increment
     "below_min_notional",
@@ -123,7 +126,12 @@ def size_long(
     rules: InstrumentRules,
     request: SizingInput,
     reserved: Reserved = NOTHING_RESERVED,
+    *,
+    allocation_room: Decimal | None,
 ) -> Sized | Unsized:
+    """``allocation_room`` is the version's cash less its pending entries' cash
+    (``allocations.VersionCapital``), or None when the version has no allocation: then
+    nothing is opened. It is required, so no caller can forget the cap."""
     quote = request.instrument.split("-")[1]
     if not quote == account.quote_currency == policy.quote_currency:
         return Unsized(
@@ -137,6 +145,8 @@ def size_long(
     equity = account.equity
     if equity <= 0:
         return Unsized("no_equity", "the account has no equity", {})
+    if allocation_room is None:
+        return Unsized("no_allocation", "the strategy version has no capital allocated", {})
 
     price = request.entry_price
     base = request.instrument.split("-")[0]
@@ -154,6 +164,7 @@ def size_long(
             - account.exposure(base)
             - reserved.exposure_in(base),
             "cash": account.cash - reserved.cash,
+            "allocation": allocation_room,
         }
         per_unit: dict[Limit, Decimal] = {
             "risk_per_trade": risk_unit,
@@ -162,6 +173,7 @@ def size_long(
             "position_notional": price,
             "asset_exposure": price,
             "cash": cash_unit,
+            "allocation": cash_unit,
         }
         caps: dict[Limit, Decimal] = {
             limit: max(rooms[limit], _ZERO) / per_unit[limit] for limit in LIMITS

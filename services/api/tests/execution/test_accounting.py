@@ -38,7 +38,7 @@ from tests.execution.test_executor import (
     match_and_sync,
 )
 from tests.research.conftest import REnv
-from tests.risk.test_checks import check, decide
+from tests.risk.test_checks import allocate, check, decide
 
 D = Decimal
 T = datetime(2026, 12, 11, 12, tzinfo=UTC)
@@ -241,6 +241,8 @@ def test_a_fill_becomes_a_checked_account_snapshot(ready: REnv) -> None:
 
 @db
 def test_the_account_then_blocks_a_second_entry_in_the_same_instrument(ready: REnv) -> None:
+    allocate(ready, 1, "5000")  # so the second strategy's entry fails on the position alone
+    allocate(ready, 2, "5000")
     filled(ready)
     apply(ready)
     at = FIRST_BAR + timedelta(minutes=6)

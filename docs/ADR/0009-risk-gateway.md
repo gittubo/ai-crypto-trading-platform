@@ -141,7 +141,9 @@ time before the first observation, gives no rules, and nothing is sized.
   round-trip costs;
 - position notional as a share of equity, and as an absolute amount;
 - the exposure left in the base asset;
-- cash, including the entry-side cost, because there is no leverage.
+- cash, including the entry-side cost, because there is no leverage;
+- what is left of the strategy version's own allocation (§5a), at the same cash cost per
+  unit. Without an allocation nothing is sized (`no_allocation`).
 
 The quantity is the smallest cap rounded down to the size increment. The result is refused
 below one increment or below the venue minimum notional.
@@ -154,6 +156,55 @@ Prices are adverse on purpose:
 Every step but division is exact, and division rounds toward zero. Property tests check
 with exact fractions that no limit is ever exceeded, and that one more increment would
 exceed one.
+
+## 5a. Virtual capital allocations per strategy version (paper evidence v2, part 1)
+
+Each strategy version trades only the paper capital the owner allocates to it. This gives
+every version its own capital base, so its drawdown can be measured on its own (ADR 0011
+§9) rather than inferred from an account shared with other versions.
+
+**Owner only, no default.** `POST /strategies/{id}/versions/{n}/allocation` sets the
+version's allocation to an absolute amount, and needs the owner's password and a fresh TOTP
+code. Agents cannot read or set allocations. A version without an allocation opens nothing;
+zero is an allocation that opens nothing either. Allocations are for paper only.
+
+**An event log.** `strategy_allocations` (migration 0032) is append-only: each row sets one
+version's allocation, and the newest row per version is in force. Every change is kept and
+audited (`risk.allocation_set`). A trigger checks again that the writer is the owner, the
+version is neither retired nor live, the account is funded and in the same currency, and
+that the allocations of all versions not retired, this one at its new amount, do not exceed
+the account's equity. The service checks the same, under the risk-check and account locks.
+
+**How the cap counts capital.** Over the version's whole life, from its own fills:
+
+    version cash = allocation + sale proceeds − purchase cost − fees
+
+| Item | How it counts |
+|---|---|
+| Allocated capital | The newest allocation, an absolute amount. Raising or lowering it adds or removes capital; earlier fills still count. |
+| Open position exposure | Its purchase cost has left the version's cash. It returns only as sale proceeds. |
+| Realised P&L | Included, as proceeds less cost. |
+| Unrealised P&L | Never spendable. A position's value at the mark counts in equity and drawdown (ADR 0011 §9), not in the cap. |
+| Fees | Deducted when charged, on both sides. A fill in another currency fails closed (`allocation_currency`). |
+| Reserved funds | Approved entries of this version still pending reserve their `cash_required`, which includes the entry-side cost. |
+| Available capital | Version cash less those reservations. Each entry is sized so its `cash_required` fits in it. |
+| Several orders | Checks run one at a time under the `risk_checks` advisory lock, and each sees the approvals before it. An approval reserves until its order is terminal and every fill is booked, and its fills count from when they are recorded. Between those two moments a fill is counted twice: conservative, never missing. |
+
+Exits, stops and take-profits need no room and are never blocked by an allocation. The
+account-wide cash limit still applies on top, so no version can spend cash the account does
+not have. Lowering an allocation below what the version has committed is allowed: the room
+goes negative, new entries are refused (`no_capacity`, binding `allocation`), and nothing is
+sold.
+
+**An allocation change never resets the evidence.** The version's paper drawdown is measured
+on a unitised NAV (ADR 0011 §9, paper evidence v2 part 3): an allocation change buys or redeems units at the current
+NAV, so losses and the high-water mark carry through it. The only fresh baseline is a new
+strategy version.
+
+**Spot and long only.** A buy spends quote currency and a sell returns it; there is no
+borrowing, margin or short position. Futures and shorts would need their own valuation,
+exposure, leverage, margin and liquidation-risk calculations. None of that is built, and
+futures stay research-only (CLAUDE.md §2.8).
 
 ## 6. Pre-trade checks and circuit breakers (implemented in slice D)
 
@@ -190,10 +241,12 @@ next bar's close. M7's executor will act only on an approval that is still valid
   - `conflict`: an approved exit is pending;
   - `concurrent_positions`: open positions plus pending entries reach the limit;
   - the breakers;
+  - `allocation`: the version has an allocation, and its capital can be counted (§5a);
   - `sizing` (§5).
 
   Pending approvals reserve their risk, cash and exposure, so two entries checked one after
-  the other cannot together exceed a limit.
+  the other cannot together exceed a limit. A pending entry also reserves its cash in its
+  own version's allocation, and only there.
 - For an exit (`close_long`): `duplicate`, `conflict` and `no_position`. The quantity is
   the whole position, rounded down to the size increment. The breakers do not apply:
   an exit reduces risk.
@@ -245,3 +298,9 @@ only reports what the API says.
 - A live policy needs a contract change, so it cannot be enabled by data alone.
 - Re-authentication consumes a TOTP step. A publish that then fails (for example on a
   version conflict) needs a new code.
+- After migration 0032, no version has an allocation, so no paper entry is approved until
+  the owner allocates. Exits and protective orders are unaffected. This is deliberate: there
+  is no default capital (§5a).
+- The strategy page lists each version from walk-forward on with its allocation, its
+  capital and every change, and sets it with the password and a fresh code. Helpers in
+  `apps/web/lib/strategies.ts` have unit tests.

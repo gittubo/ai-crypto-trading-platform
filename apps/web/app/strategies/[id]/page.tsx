@@ -15,6 +15,7 @@ import {
   STANCES,
 } from "@/lib/types";
 
+import { AllocationSection } from "./allocation";
 import { BacktestSection } from "./backtests";
 import { CompareSection } from "./compare";
 import { DecisionSection } from "./decisions";
@@ -120,6 +121,7 @@ export default function StrategyPage() {
       <BacktestSection report={report} onSend={send} />
       <CompareSection strategyId={report.strategy.id} versions={report.versions} />
       <DecisionSection strategyId={report.strategy.id} versions={report.versions} />
+      <AllocationSection strategyId={report.strategy.id} versions={report.versions} />
 
       <h2>Hypotheses</h2>
       {!report.knowledge_text_included && (
