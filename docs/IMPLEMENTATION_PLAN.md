@@ -289,7 +289,9 @@ Slices ([ADR 0011](ADR/0011-monitoring-and-research-loop.md)):
   a child of the version under research may be requested; the running version is never
   changed. The owner closes tasks with an outcome; advisory pause, keep-held, release and
   retire recommendations follow, and change nothing themselves.
-- **F** Version comparison, every figure labelled by basis.
+- **F ✅** Version comparison: two versions of a strategy side by side (spec diff, newest
+  backtest's in-sample, out-of-sample and walk-forward figures, paper results), each block
+  labelled by basis and kept apart, with the statement that none is a live result.
 
 ### M9: Live spot pilot (separate readiness review)
 Only after D1, D6 and D9 are decided and M0–M8 are signed off. Flipping

@@ -1,6 +1,6 @@
 # ADR 0011: Milestone 8: monitoring and the research loop
 
-- Status: Accepted (slices A to E implemented)
+- Status: Accepted (slices A to F implemented)
 - Date: 2026-12-11
 - Context: M7 trades approved paper intents and keeps a paper account per strategy
   version. M8 watches those versions, stops one that misbehaves, and feeds what it learns
@@ -256,7 +256,28 @@ retires nothing. Those remain the owner's actions at `/risk/holds` and in the li
 The research report (format 2) lists the tasks with the caveat; `/monitoring` shows the
 tasks, the recommendations and a close form.
 
-## 8. Slices
+## 8. Version comparison (slice F)
+
+`GET /strategies/{id}/compare?a=&b=` (`strategies:read`, read only) sets two versions of
+one strategy side by side:
+
+- each version's state, parent, spec hash and whether it is executable;
+- the spec diff from version a to version b, leaf by leaf, as stored diffs are;
+- each version's newest successful backtest, labelled `backtest (simulated on historical
+  data)`: in-sample and out-of-sample headline figures (net return, drawdown, trades,
+  expectancy, profit factor, Sharpe, exposure, buy and hold over the same window) and the
+  walk-forward folds, stitched test return and test trades. Win rate is not a headline;
+- each version's paper results where it is monitored, labelled `simulated (paper)`:
+  trades, net, fees, drawdown, whether it is held, and its drift figures.
+
+A version without a successful backtest, or not in paper trading, gets a block that says
+so instead of empty figures. Backtest and paper figures stay in separate blocks and
+tables; the response and the page state that every figure is simulated, that neither basis
+is a live result and that figures compare only within one basis. Two backtest runs may
+differ in data and costs; the page points to each run. The strategy page has a compare
+form with the tables.
+
+## 9. Slices
 
 | Slice | Delivers |
 |---|---|
@@ -265,7 +286,7 @@ tasks, the recommendations and a close form.
 | **C** ✅ | The monitor (§5): a step of the execution cycle that holds a version on a breach (source `monitor`, the condition named) before approvals are executed, raises a non-halting `strategy_held` alert and notifies. With no usable policy it holds nothing and raises one `monitoring_unconfigured` warning per cause. Measurement restarts at the owner's release. The `/monitoring` web page: holds with release, health, and the policy. |
 | **D** ✅ | Drift (§6): paper results compared with the walk-forward expectation the version was promoted on (trade frequency, expectancy per trade, cost per trade), with the sample size stated and no verdict below the policy's minimum trade count. A drift breach is a condition the policy may make holding. |
 | **E** ✅ | Research tasks and recommendations (§7): a drift or health finding opens a research hypothesis and may draft a child version in DRAFT through the existing drafting path; it never edits or moves the running version. Pause and retirement recommendations for the owner. Reports state that observed associations are not shown to be causes. |
-| **F** | Version comparison: API and web view setting two versions side by side (spec diff, backtest and walk-forward metrics, paper results), each figure labelled by basis (backtest, paper). |
+| **F** ✅ | Version comparison (§8): API and web view setting two versions side by side (spec diff, backtest and walk-forward metrics, paper results), each figure labelled by basis (backtest, paper). |
 
 ## Consequences
 
