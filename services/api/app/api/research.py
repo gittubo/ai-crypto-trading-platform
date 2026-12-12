@@ -412,7 +412,9 @@ async def _report(strategy_id: int, principal: Principal, engine: AsyncEngine) -
     try:
         async with engine.connect() as conn:
             versions = await registry.list_versions(conn, strategy_id)
-            in_paper = [v.id for v in versions if v.state is State.PAPER_TRADING]
+            # Both steps that need paper evidence: into review and into approval (v2).
+            judged = (State.PAPER_TRADING, State.ELIGIBLE_FOR_REVIEW)
+            in_paper = [v.id for v in versions if v.state in judged]
             verdicts = await evidence.paper_evidence_all(conn, in_paper, now=utcnow())
             paper = {vid: evidence.as_dict(v) for vid, v in verdicts.items()}
             return await report.build_report(conn, principal, strategy_id, paper=paper)

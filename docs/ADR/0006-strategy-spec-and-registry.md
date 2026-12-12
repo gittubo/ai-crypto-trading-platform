@@ -176,7 +176,8 @@ WALK_FORWARD → PAPER_TRADING → ELIGIBLE_FOR_REVIEW → APPROVED_FOR_LIVE →
 - Agents work only between DRAFT and RESEARCH.
 - Moves from RESEARCH towards paper trading are for the owner or the quant pipeline (the
   "system" kind).
-- Approval for live is owner-only and needs re-authentication.
+- Approval for live is owner-only and needs re-authentication, and paper evidence again,
+  judged on the record as it stands at approval (ADR 0011 §9a).
 - LIVE also needs `LIVE_TRADING_SUPPORTED`, the code constant from ADR 0002.
 
 **What each promotion needs:** every promotion past DRAFT needs an executable spec, with
@@ -195,6 +196,10 @@ to ELIGIBLE_FOR_REVIEW with SQL still cannot be approved (tested).
 
 *Update (M8 slice G):* both are now proved by the API for one move and granted to
 the registry; see [ADR 0011 §9](0011-monitoring-and-research-loop.md).
+
+*Update (paper evidence v2):* `ELIGIBLE_FOR_REVIEW -> APPROVED_FOR_LIVE` now needs
+`paper_evidence` as well as `owner_reauthentication`. The evidence is re-judged at approval,
+not carried over from review ([ADR 0011 §9a](0011-monitoring-and-research-loop.md)).
 
 **Tests pin the table's invariants:**
 - agents stay in DRAFT and RESEARCH;

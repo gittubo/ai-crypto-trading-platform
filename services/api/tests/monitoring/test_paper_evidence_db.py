@@ -1,5 +1,6 @@
-"""Paper evidence and owner re-authentication in the lifecycle (ADR 0011 §9), against
-PostgreSQL: the two requirements the API proves for one move and grants to the registry."""
+"""Paper evidence and owner re-authentication in the lifecycle (ADR 0011 §9, §9a), against
+PostgreSQL: the two requirements the API proves for one move and grants to the registry.
+Paper evidence policy v2 is judged both on entering review and again at approval."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from app.research.lifecycle import Requirement, State
 from tests.auth.test_auth_api import PASSWORD, _run
 from tests.conftest import requires_db
 from tests.monitoring.test_drift_db import ENTERED, enter_paper
+from tests.monitoring.test_evidence import NOW, inputs
 from tests.research.conftest import REnv
 from tests.risk.test_checks import owner_of, unguarded
 from tests.risk.test_holds import version_id
@@ -79,30 +81,72 @@ def test_review_needs_paper_evidence_and_the_refusal_says_why(ready: REnv) -> No
     assert last_audit(ready, "strategy.transition_refused")["unmet"] == ["paper_evidence"]
 
 
+def met_verdict() -> evidence.PaperVerdict:
+    verdict = evidence.assess(inputs(), now=NOW)
+    assert verdict.met
+    return verdict
+
+
+def judged_met(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def judged(*_: Any, **__: Any) -> evidence.PaperVerdict:
+        return met_verdict()
+
+    async def judged_all(_: Any, ids: list[int], **__: Any) -> dict[int, evidence.PaperVerdict]:
+        return {i: met_verdict() for i in ids}
+
+    monkeypatch.setattr(evidence, "paper_evidence", judged)  # as the API calls it
+    monkeypatch.setattr(evidence, "paper_evidence_all", judged_all)
+
+
 def test_met_paper_evidence_lets_the_version_be_reviewed(
     ready: REnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def judged(*_: Any, **__: Any) -> evidence.PaperVerdict:
-        return evidence.PaperVerdict(
-            met=True,
-            reasons=(),
-            policy_version="1",
-            since=ENTERED,
-            days=40,
-            closed_trades=20,
-            net="120",
-            held=False,
-            halting_alert=False,
-        )
-
-    monkeypatch.setattr(evidence, "paper_evidence", judged)  # as the API calls it
+    judged_met(monkeypatch)
     moved = move(ready.as_owner(), "paper_trading", "eligible_for_review")
     assert moved.status_code == 200, moved.text
     assert moved.json()["state"] == "eligible_for_review"
     assert last_audit(ready, "strategy.transitioned")["granted"] == ["paper_evidence"]
 
 
-def test_approval_needs_the_owner_re_authenticated_and_live_stays_shut(ready: REnv) -> None:
+def test_approval_rechecks_paper_evidence_on_the_record_as_it_stands(ready: REnv) -> None:
+    # Eligible for review, but the paper record no longer meets policy v2: re-authenticated
+    # (granted at the registry, as a second fresh code can fall outside the TOTP window),
+    # approval is still refused for paper evidence alone.
+    enter_paper(ready)
+    force_state(ready, "eligible_for_review")
+    owner = ready.as_owner()
+    bare = move(owner, "eligible_for_review", "approved_for_live")
+    assert bare.status_code == 409, bare.text
+    detail = bare.json()["detail"]
+    assert [u["requirement"] for u in detail["unmet"]] == [
+        "owner_reauthentication",
+        "paper_evidence",
+    ]
+    assert detail["paper_evidence"]["met"] is False
+    assert detail["paper_evidence"]["policy_version"] == "2"
+
+    outcome = _run(
+        lambda c: registry.transition(
+            c,
+            owner_of(ready),
+            strategy_id=1,
+            number=1,
+            from_state=State.ELIGIBLE_FOR_REVIEW,
+            to_state=State.APPROVED_FOR_LIVE,
+            reason="t",
+            granted=frozenset({Requirement.OWNER_REAUTHENTICATION}),
+        ),
+        ready.url,
+    )
+    assert not outcome.decision.allowed
+    assert outcome.decision.unmet == (Requirement.PAPER_EVIDENCE,)
+    assert state_of(ready) == "eligible_for_review"
+
+
+def test_approval_needs_the_owner_re_authenticated_and_live_stays_shut(
+    ready: REnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    judged_met(monkeypatch)
     force_state(ready, "eligible_for_review")
     owner = ready.as_owner()
 
@@ -118,7 +162,10 @@ def test_approval_needs_the_owner_re_authenticated_and_live_stays_shut(ready: RE
     approved = move(owner, "eligible_for_review", "approved_for_live", **fresh(owner))
     assert approved.status_code == 200, approved.text
     assert state_of(ready) == "approved_for_live"
-    assert last_audit(ready, "strategy.transitioned")["granted"] == ["owner_reauthentication"]
+    assert last_audit(ready, "strategy.transitioned")["granted"] == [
+        "owner_reauthentication",
+        "paper_evidence",
+    ]
 
     live = move(owner, "approved_for_live", "live")
     assert live.status_code == 409, live.text
@@ -183,8 +230,8 @@ def test_the_registry_grants_only_the_two_requirements_and_reauth_only_to_the_ow
     assert state_of(ready) == "eligible_for_review"
 
 
-def test_the_report_offers_approval_with_credentials_and_shows_paper_evidence(
-    ready: REnv,
+def test_the_report_shows_paper_evidence_while_paper_trading_and_in_review(
+    ready: REnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     enter_paper(ready)
     owner = ready.as_owner()
@@ -195,6 +242,13 @@ def test_the_report_offers_approval_with_credentials_and_shows_paper_evidence(
 
     force_state(ready, "eligible_for_review")
     eligible = owner.get(REPORT).json()["versions"][0]
-    assert eligible["paper_evidence"] is None
+    assert eligible["paper_evidence"]["met"] is False
+    (approve,) = [s for s in eligible["next_steps"] if s["to_state"] == "approved_for_live"]
+    # Credentials alone would not do: the evidence is unmet, so none are asked for.
+    assert not approve["reauthenticate"] and not approve["allowed"]
+
+    judged_met(monkeypatch)
+    eligible = owner.get(REPORT).json()["versions"][0]
+    assert eligible["paper_evidence"]["met"] is True
     (approve,) = [s for s in eligible["next_steps"] if s["to_state"] == "approved_for_live"]
     assert approve["reauthenticate"] and not approve["allowed"]

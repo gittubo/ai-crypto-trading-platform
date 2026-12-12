@@ -296,6 +296,16 @@ Slices ([ADR 0011](ADR/0011-monitoring-and-research-loop.md)):
   positive net after fees, no hold, no halting alert) judged from paper health, and owner
   re-authentication on approval for live. Both are granted for one move and audited; live
   stays shut. Found missing by the [M9 readiness review](M9_READINESS.md).
+- **G2 ✅** Paper evidence policy v2, in three parts:
+  - virtual capital allocations per version (ADR 0009 §5a);
+  - declared drawdown limits in spec v2, owner-only, under the platform ceiling in
+    monitoring policy contract 3 (ADR 0006 §2a);
+  - paper NAV drawdown, execution shortfall against reference prices, and promotion
+    pinning (migration 0034).
+
+  The policy asks for 56 days, 30 closed trades, positive net, drawdown within the
+  declared limit, shortfall at most 1.5× modelled, and no hold or halting alert. It is
+  re-judged at approval as well as on entry into review (ADR 0011 §9a). Spot, long only.
 
 ### M9: Live spot pilot (separate readiness review)
 Only after D1, D6 and D9 are decided and M0–M8 are signed off. Flipping

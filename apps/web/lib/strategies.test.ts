@@ -6,10 +6,12 @@ import {
   describeStep,
   MAX_DRAFT_CLAIMS,
   paperEvidenceLine,
+  paperMeasureLines,
   parseAllocation,
   parseClaimIds,
   stateLabel,
 } from "./strategies.ts";
+import type { PaperEvidence } from "./types.ts";
 
 test("states read as words", () => {
   assert.equal(stateLabel("out_of_sample"), "Out of sample");
@@ -77,6 +79,83 @@ test("paper evidence says its basis and every reason it is not met", () => {
     paperEvidenceLine({ ...base, met: false, reasons: ["too few trades", "held"] }),
     "Paper evidence (policy 1, simulated (paper), not live): not met. too few trades; held",
   );
+});
+
+const V2: PaperEvidence = {
+  met: false,
+  reasons: ["x"],
+  policy_version: "2",
+  since: "2026-01-01T00:00:00+00:00",
+  days: 60,
+  closed_trades: 30,
+  net: "120",
+  held: false,
+  halting_alert: false,
+  basis: "simulated (paper)",
+  declared_max_drawdown_pct: "20",
+  platform_ceiling_pct: "30",
+  drawdown: {
+    max_drawdown_pct: "12.5",
+    problem: null,
+    peak_nav: "1.2",
+    peak_at: null,
+    trough_nav: "1.05",
+    trough_at: null,
+    nav_now: "1.1",
+    candles_valued: 4000,
+  },
+  shortfall: {
+    fills: 70,
+    weighted_adverse_bps: "9",
+    max_adverse_bps: "40",
+    over_model_pct: "10",
+    modelled_per_side_bps: "10",
+    stop_gap_fills: 2,
+    stop_gap_bps: "30",
+    stop_gap_loss: "12.5",
+    problem: null,
+    limit_bps: "15.0",
+  },
+  promotion: { run_id: 3, source: "recorded", modelled_per_side_bps: "10" },
+  scope: "spot, long only",
+};
+
+test("a policy v2 verdict shows its limits, drawdown, shortfall and promotion run", () => {
+  assert.deepEqual(paperMeasureLines(V2), [
+    "Declared maximum drawdown: 20%; platform ceiling: 30%.",
+    "Paper drawdown: 12.5% of NAV, marked to completed 5m lows (4000 candles).",
+    "Execution shortfall: 9 bps weighted over 70 fills (limit 15.0 bps; worst 40 bps; " +
+      "10% of fills above the modelled cost). Stop gaps: 2 fills, 30 bps, loss 12.5.",
+    "Promotion backtest: run 3 (recorded), modelled 10 bps per side.",
+    "Scope: spot, long only.",
+  ]);
+});
+
+test("a missing limit or an unmeasurable record is said plainly, and v1 has no lines", () => {
+  const lines = paperMeasureLines({
+    ...V2,
+    declared_max_drawdown_pct: null,
+    platform_ceiling_pct: null,
+    drawdown: { ...V2.drawdown!, max_drawdown_pct: null, problem: "no 5m candle" },
+    shortfall: null,
+    promotion: { run_id: null, source: null, modelled_per_side_bps: null },
+  });
+  assert.equal(lines[0], "Declared maximum drawdown: none; platform ceiling: not configured.");
+  assert.equal(lines[1], "Paper drawdown: not measurable (no 5m candle).");
+  assert.equal(lines[2], "Promotion backtest: none found.");
+  const v1: PaperEvidence = {
+    met: true,
+    reasons: [],
+    policy_version: "1",
+    since: null,
+    days: 40,
+    closed_trades: 20,
+    net: "1",
+    held: false,
+    halting_alert: false,
+    basis: "simulated (paper)",
+  };
+  assert.deepEqual(paperMeasureLines(v1), []);
 });
 
 test("an allocation is zero or more, with at most 8 decimals", () => {

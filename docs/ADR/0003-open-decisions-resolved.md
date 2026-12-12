@@ -158,6 +158,14 @@ starts (blueprint §13). No win-rate or raw-Sharpe magnitude thresholds are used
 | Parameter robustness | Net expectancy stays positive when each tuned parameter moves ±20% |
 | Paper forward | At least 8 weeks **and** 30 trades; realised slippage ≤ 1.5× modelled; paper max drawdown within the strategy's declared limit |
 
+*Paper forward row:* implemented by paper evidence policy v2
+([ADR 0011 §9a](0011-monitoring-and-research-loop.md)). The declared limit is spec v2's
+`risk_limits.max_drawdown_pct`, owner-set and capped by the platform ceiling
+([ADR 0006 §2a](0006-strategy-spec-and-registry.md)). Paper drawdown is measured
+on the version's allocation NAV, and slippage against reference prices. The rest of D7 is
+validation policy v1, unchanged; its 35% research drawdown threshold is a backtest gate and
+is never used as a strategy's declared limit.
+
 ## D8: Knowledge file storage and retention
 
 **Decision:**

@@ -7,7 +7,12 @@ import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { isActive } from "@/lib/backtests";
 import { ApiError, api, getSession } from "@/lib/client";
 import { parseTotp } from "@/lib/risk";
-import { describeStep, paperEvidenceLine, stateLabel } from "@/lib/strategies";
+import {
+  describeStep,
+  paperEvidenceLine,
+  paperMeasureLines,
+  stateLabel,
+} from "@/lib/strategies";
 import {
   type Hypothesis,
   type ReportVersion,
@@ -197,7 +202,18 @@ function VersionCard({ version: v, onMove }: { version: ReportVersion; onMove: S
           </ul>
         </>
       )}
-      {v.paper_evidence && <p>{paperEvidenceLine(v.paper_evidence)}</p>}
+      {v.paper_evidence && (
+        <>
+          <p>{paperEvidenceLine(v.paper_evidence)}</p>
+          {paperMeasureLines(v.paper_evidence).length > 0 && (
+            <ul>
+              {paperMeasureLines(v.paper_evidence).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
       {v.next_steps.length > 0 && (
         <div style={{ display: "grid", gap: "0.4rem" }}>
           <input

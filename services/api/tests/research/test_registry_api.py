@@ -148,7 +148,8 @@ def test_scopes_and_authentication_are_required(renv: REnv) -> None:
 
 def test_approval_needs_reauthentication_even_from_a_tampered_state(renv: REnv) -> None:
     # Force a version to ELIGIBLE_FOR_REVIEW the only way the database allows: with a
-    # matching transition record. The policy still refuses approval and live.
+    # matching transition record. The policy still refuses approval and live: it rechecks
+    # the paper evidence (none here) and asks for the owner's credentials.
     renv.as_owner()
     renv.create()
     renv.sql(
@@ -159,7 +160,8 @@ def test_approval_needs_reauthentication_even_from_a_tampered_state(renv: REnv) 
     refused = renv.move(1, "eligible_for_review", "approved_for_live")
     assert refused.status_code == 409
     assert [u["requirement"] for u in refused.json()["detail"]["unmet"]] == [
-        "owner_reauthentication"
+        "owner_reauthentication",
+        "paper_evidence",
     ]
 
 

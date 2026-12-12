@@ -66,7 +66,8 @@ EXPLANATIONS: Final[dict[Requirement, str]] = {
     Requirement.OUT_OF_SAMPLE_EVIDENCE: "the latest backtest must meet the out-of-sample policy",
     Requirement.WALK_FORWARD_EVIDENCE: "the latest backtest must meet the walk-forward policy",
     Requirement.PAPER_EVIDENCE: (
-        "needs forward paper-trading results that meet the paper evidence policy"
+        "needs forward paper-trading results that meet the paper evidence policy (v2), "
+        "judged on the record as it stands at this step"
     ),
     Requirement.OWNER_REAUTHENTICATION: (
         "needs the owner to re-authenticate (password and a fresh TOTP code) for this step"
@@ -128,11 +129,14 @@ _PROMOTIONS: Final = (
         OWNER_OR_SYSTEM,
         _req(Requirement.PAPER_EVIDENCE),
     ),
+    # Paper evidence is judged again at approval, on the record as it stands then
+    # (paper evidence v2, ADR 0011 §9a): a version that kept trading on paper after it
+    # became eligible may no longer meet it.
     Rule(
         State.ELIGIBLE_FOR_REVIEW,
         State.APPROVED_FOR_LIVE,
         OWNER,
-        _req(Requirement.OWNER_REAUTHENTICATION),
+        _req(Requirement.PAPER_EVIDENCE, Requirement.OWNER_REAUTHENTICATION),
     ),
     Rule(State.APPROVED_FOR_LIVE, State.LIVE, OWNER, _GO_LIVE),
     Rule(State.PAUSED, State.LIVE, OWNER, _GO_LIVE),

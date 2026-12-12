@@ -457,19 +457,33 @@ async def transition(
         )
         return TransitionOutcome(decision, version)
 
-    await conn.execute(
-        text(
-            "INSERT INTO strategy_transitions (version_id, from_state, to_state, reason, "
-            "created_by) VALUES (:v, :f, :t, :r, :p)"
-        ),
-        {
-            "v": version.id,
-            "f": from_state.value,
-            "t": to_state.value,
-            "r": reason,
-            "p": principal.id,
-        },
-    )
+    transition_id = (
+        await conn.execute(
+            text(
+                "INSERT INTO strategy_transitions (version_id, from_state, to_state, reason, "
+                "created_by) VALUES (:v, :f, :t, :r, :p) RETURNING id"
+            ),
+            {
+                "v": version.id,
+                "f": from_state.value,
+                "t": to_state.value,
+                "r": reason,
+                "p": principal.id,
+            },
+        )
+    ).scalar_one()
+    if from_state is State.WALK_FORWARD and to_state is State.PAPER_TRADING:
+        # Pin the backtest the promotion rested on: paper evidence v2 measures execution
+        # against this run's cost model (ADR 0011 §9a, migration 0034). It is the latest
+        # successful run, the one ``backtest_evidence`` just judged.
+        await conn.execute(
+            text(
+                "INSERT INTO promotion_evidence (version_id, transition_id, backtest_run_id) "
+                "SELECT :v, :t, id FROM backtest_runs WHERE version_id = :v "
+                "AND status = 'succeeded' ORDER BY id DESC LIMIT 1"
+            ),
+            {"v": version.id, "t": transition_id},
+        )
     await conn.execute(
         text("UPDATE strategy_versions SET state = :t, state_changed_at = now() WHERE id = :v"),
         {"t": to_state.value, "v": version.id},

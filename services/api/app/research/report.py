@@ -4,7 +4,8 @@ platform knows about it, as JSON and as Markdown for export.
 The report states what has *not* been shown as plainly as what has: its results section
 labels every result by kind and says outright which kinds do not exist, and each version
 lists the evidence its next lifecycle step still needs, with the paper evidence verdict
-that the API passes in for versions in paper trading (ADR 0011 §9). A backtest is a
+that the API passes in for versions in paper trading or eligible for review, the two
+states whose next step needs it (ADR 0011 §9a). A backtest is a
 simulation: nothing in the report shows that a strategy works.
 
 Cited text from the knowledge base (claim statements and quotes) is included only for a

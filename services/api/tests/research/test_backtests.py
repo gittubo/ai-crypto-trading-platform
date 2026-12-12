@@ -230,6 +230,12 @@ def test_a_run_charges_its_trials_first_then_earns_evidence(owner: REnv) -> None
     ):
         moved = owner.move(1, source, target)
         assert moved.status_code == 200, moved.text
+    # The move into paper trading pins the run it was promoted on (ADR 0011 §9a).
+    pinned = owner.sql(
+        "SELECT p.backtest_run_id, t.from_state, t.to_state FROM promotion_evidence p "
+        "JOIN strategy_transitions t ON t.id = p.transition_id"
+    ).all()
+    assert [tuple(r) for r in pinned] == [(run["id"], "walk_forward", "paper_trading")]
     blocked = owner.move(1, "paper_trading", "eligible_for_review")
     assert blocked.status_code == 409
     unmet = blocked.json()["detail"]["unmet"]
@@ -334,7 +340,7 @@ def test_runs_start_queued_finish_once_and_are_never_deleted(owner: REnv) -> Non
         "UPDATE backtest_runs SET verdicts = '[]'",
         "UPDATE backtest_runs SET status = 'running'",
         "DELETE FROM backtest_runs",
-        "TRUNCATE backtest_runs",
+        "TRUNCATE backtest_runs CASCADE",  # promotion_evidence references it (0034)
         "INSERT INTO backtest_runs (strategy_id, experiment_id, version_id, snapshot_id, "
         "snapshot_sha256, spec_hash, engine_version, costs, policy_version, search_space, "
         "first_ordinal, trial_count, status, result, verdicts, finished_at, requested_by) "

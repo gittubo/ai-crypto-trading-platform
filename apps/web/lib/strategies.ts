@@ -3,6 +3,7 @@
 // only describe what it said.
 
 import { compareDecimal } from "./risk.ts";
+import type { PaperEvidence } from "./types.ts";
 
 export const MAX_DRAFT_CLAIMS = 30;
 
@@ -58,6 +59,49 @@ export type PaperEvidenceView = {
 export function paperEvidenceLine(p: PaperEvidenceView): string {
   const head = `Paper evidence (policy ${p.policy_version}, ${p.basis}, not live)`;
   return p.met ? `${head}: met.` : `${head}: not met. ${p.reasons.join("; ")}`;
+}
+
+/** The measurements behind a policy v2 verdict, one line each. A v1 verdict has none. */
+export function paperMeasureLines(p: PaperEvidence): string[] {
+  if (p.drawdown === undefined) return [];
+  const lines: string[] = [];
+  const declared = p.declared_max_drawdown_pct ?? null;
+  const ceiling = p.platform_ceiling_pct ?? null;
+  lines.push(
+    `Declared maximum drawdown: ${declared === null ? "none" : `${declared}%`}; ` +
+      `platform ceiling: ${ceiling === null ? "not configured" : `${ceiling}%`}.`,
+  );
+  const dd = p.drawdown;
+  if (dd !== null) {
+    lines.push(
+      dd.max_drawdown_pct === null
+        ? `Paper drawdown: not measurable (${dd.problem ?? "unknown"}).`
+        : `Paper drawdown: ${dd.max_drawdown_pct}% of NAV, marked to completed 5m lows ` +
+            `(${dd.candles_valued} candles).`,
+    );
+  }
+  const sf = p.shortfall ?? null;
+  if (sf !== null) {
+    lines.push(
+      sf.weighted_adverse_bps === null
+        ? `Execution shortfall: not measurable (${sf.problem ?? "unknown"}).`
+        : `Execution shortfall: ${sf.weighted_adverse_bps} bps weighted over ${sf.fills} ` +
+            `fills (limit ${sf.limit_bps ?? "unknown"} bps; worst ${sf.max_adverse_bps} bps; ` +
+            `${sf.over_model_pct}% of fills above the modelled cost). Stop gaps: ` +
+            `${sf.stop_gap_fills} fills, ${sf.stop_gap_bps ?? "0"} bps, loss ${sf.stop_gap_loss ?? "0"}.`,
+    );
+  }
+  const promo = p.promotion ?? null;
+  if (promo !== null) {
+    lines.push(
+      promo.run_id === null
+        ? "Promotion backtest: none found."
+        : `Promotion backtest: run ${promo.run_id} (${promo.source}), modelled ` +
+            `${promo.modelled_per_side_bps ?? "unknown"} bps per side.`,
+    );
+  }
+  if (p.scope) lines.push(`Scope: ${p.scope}.`);
+  return lines;
 }
 
 /** The lifecycle states in which the owner may set a version's paper allocation in the

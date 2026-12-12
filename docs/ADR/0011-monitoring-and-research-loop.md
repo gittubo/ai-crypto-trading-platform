@@ -300,29 +300,112 @@ requirement. The API proves them for one move and passes them to `registry.trans
 re-authentication only from an owner. The audit event records what was granted. A caller
 that proves nothing, such as a script or a future job, gets the old fail-closed behaviour.
 
-**Paper evidence policy v1** (`app/monitoring/evidence.py`). Like validation policy v1
-(D7), these are research thresholds that Claude chose, fixed before any paper result was
-seen. They are not trading risk limits, and the owner may ask for a stricter version:
+**Paper evidence policy v1** (superseded by v2 below before any version reached
+`ELIGIBLE_FOR_REVIEW`). v1 asked for 30 days, 15 closed trades, a positive net result, no
+hold and no halting alert. It had no drawdown or execution condition, and it was checked
+only on entry into review. It is kept here as history; no verdict uses it.
 
-| Condition | v1 |
+**Both steps re-check the evidence.** `PAPER_TRADING -> ELIGIBLE_FOR_REVIEW` and
+`ELIGIBLE_FOR_REVIEW -> APPROVED_FOR_LIVE` each need `paper_evidence`, judged afresh in the
+same transaction as the move, on the paper record as it stands then. A version that met the
+policy on entering review but has since lost money, been held or drifted on execution is
+refused approval. Approval needs the evidence *and* the owner's re-authentication.
+M9 must add the same re-check before `APPROVED_FOR_LIVE -> LIVE`; this build documents
+that requirement and does not implement it, because that step stays shut
+(`LIVE_TRADING_SUPPORTED` is false).
+
+## 9a. Paper evidence policy v2
+
+`app/monitoring/evidence.py` (policy) and `app/monitoring/paper_nav.py` (measurement, pure).
+The day and trade floors are research thresholds that Claude chose, fixed before any paper
+result was seen. The drawdown limit is the strategy's own, declared by the owner (ADR 0006
+§2a). Every verdict names its policy version, `"2"`, and is labelled `simulated (paper)`.
+
+| Condition | v2 |
 |---|---|
-| Days in the window | at least 30 |
-| Closed paper trades in the window | at least 15 (the out-of-sample floor) |
+| Days in the window | at least 56 |
+| Closed paper trades in the window | at least 30 |
 | Paper net result after fees, open positions marked | positive; unvalued fails |
+| Declared maximum drawdown (spec v2 `risk_limits.max_drawdown_pct`) | present; missing fails |
+| Platform ceiling (monitoring policy contract 3 `max_strategy_drawdown_pct`) | configured; the declared limit at or below it, else refused, not clamped |
+| Paper NAV drawdown over the window | at most the declared limit; unmeasurable fails |
+| Notional-weighted adverse execution shortfall | at most 1.5 × the promotion backtest's modelled per-side cost; unmeasurable fails |
 | Monitoring hold on the version | none |
-| Open halting alert (e.g. a reconciliation mismatch) | none |
+| Open halting alert | none |
+| Market type and side | spot, long only |
 
-The window is the drift window (§6): from the version's first entry into paper trading,
-or from the owner's newest release of a hold if later. Every unmet condition is listed. The
-verdict is judged in the same transaction as the move, and it is labelled `simulated
-(paper)`. It is returned with a refusal, by `GET /strategies/{id}/versions/{n}/paper-evidence`
-(strategies:read), and in the research report for versions in paper trading.
+No other number substitutes for a missing declared limit: not the 35% backtest validation
+threshold (D7, which stays a separate backtest gate) and not the platform ceiling.
+
+**The window** is fixed: from the version's first entry into paper trading to now. Neither
+a hold's release nor an allocation change resets it, so no loss is forgotten. (Drift and
+health still measure from the owner's newest release, §4 and §6; those are monitoring
+views, not evidence.)
+
+**NAV drawdown.** The version's paper book is valued as a unitised fund. NAV is 1.0 at
+the first allocation (ADR 0009 §5a). Each later allocation change buys or redeems units at
+the current NAV, so adding or withdrawing capital neither creates nor hides a loss. The
+book is valued at every completed 5m candle while it holds a position, and at each fill.
+Peaks come from closes and troughs from lows: the low of every held instrument in the same
+bar, which is pessimistic. The maximum peak-to-trough fall over the whole window is the
+paper drawdown. It fails closed:
+- with no allocation, or fills before the first allocation, the version is ineligible;
+- an allocation change that would redeem every unit while positions or cash remain, or a
+  NAV at or below zero, makes the drawdown unmeasurable;
+- a missing 5m candle while holding makes the drawdown unmeasurable, unless the candle
+  closes within 15 minutes of now (ingestion lag).
+
+**Execution shortfall.** Every paper fill in the window counts, including those of trades
+still open. Each fill is compared with a reference price that does not come from the fill
+model:
+- a market order: the open of the 5m candle it filled in;
+- a stop: its stop price;
+- a take-profit limit: its limit price.
+
+Adverse slippage is in basis points of the reference; favourable fills count as 0. The
+report gives:
+- the notional-weighted average adverse shortfall (the policy figure) and the maximum;
+- the share of fills above the modelled per-side cost;
+- stop-gap fills separately (count, average bps, quote loss).
+
+The modelled cost is the promotion backtest's `half_spread_bps + slippage_bps` per side.
+Fees are excluded: they are charged at the same rates in paper and backtest.
+
+**Promotion pinning.** Migration 0034 adds `promotion_evidence`, which is append-only and
+guarded by a trigger. When the registry moves a version from `WALK_FORWARD` to
+`PAPER_TRADING`, it records that move with the version's newest successful backtest run.
+The trigger checks that the transition is this version's move into paper trading and that
+the run is one of its successful runs. For versions promoted before 0034 the run is
+reconstructed: the highest-id successful run that had finished by the move. The verdict
+states `recorded` or `reconstructed`.
+
+**Scope.** Only spot, long-only strategies are judged. A spec for futures or shorts, or a
+sale beyond the holding, gives a stated reason. Futures and shorts need their own
+valuation, exposure, leverage, margin and liquidation-risk work first. Futures stay
+disabled (CLAUDE.md rule 8).
+
+**Limitations, stated with every verdict's figures:**
+- Valuation uses Coinbase 5m candles (the market data provider), not the paper venue's
+  own prices. There is no tick data and no intrabar order: a bar's low is taken as
+  coincident across instruments.
+- The newest candles arrive about 5 minutes late. The 15-minute allowance lets the
+  verdict end slightly before now.
+- The low-based trough overstates intrabar drawdown relative to close-to-close.
+- Shortfall against the bar's open measures the paper fill model against Coinbase data.
+  It is a consistency check on the simulation, not a measurement of real-venue execution;
+  that waits for live fills (M9).
+
+The verdict is returned with a refusal, by `GET /strategies/{id}/versions/{n}/paper-evidence`
+(strategies:read), and in the research report for versions in paper trading or eligible for
+review. The strategy page lists the declared limit, ceiling, drawdown, shortfall and
+promotion run.
 
 **Re-authentication.** A transition request may carry `password` and `totp_code`. They are
 checked only when the step needs re-authentication and the caller is the owner. A wrong
 pair is a 403, checked in its own transaction so failure counters are kept. Without them,
 the step is refused with `owner_reauthentication` unmet. The report marks a step the owner
-can take this way with `reauthenticate`, and the web page asks for the password and a fresh
+can take this way with `reauthenticate`, which is set only when re-authentication is the one
+unmet requirement, so it is not offered while the paper evidence is unmet, and the web page asks for the password and a fresh
 code for it, sends them once and clears them.
 
 ## 10. Slices
@@ -336,6 +419,7 @@ code for it, sends them once and clears them.
 | **E** ✅ | Research tasks and recommendations (§7): a drift or health finding opens a research hypothesis and may draft a child version in DRAFT through the existing drafting path; it never edits or moves the running version. Pause and retirement recommendations for the owner. Reports state that observed associations are not shown to be causes. |
 | **F** ✅ | Version comparison (§8): API and web view setting two versions side by side (spec diff, backtest and walk-forward metrics, paper results), each figure labelled by basis (backtest, paper). |
 | **G** ✅ | Paper evidence and approval (§9): paper evidence policy v1 judged from paper health, owner re-authentication on approval, both granted for one move and audited. Live stays shut. |
+| **G2** ✅ | Paper evidence policy v2 (§9a), in three parts: virtual allocations (ADR 0009 §5a); declared drawdown limits under a platform ceiling (ADR 0006 §2a, contract 3); NAV drawdown, execution shortfall and promotion pinning, with the evidence re-checked at approval. |
 
 ## Consequences
 
@@ -350,5 +434,11 @@ code for it, sends them once and clears them.
 - Every monitor hold now opens a research task; with many holds the owner gets many tasks.
   They cost no model call, and closing one is quick, but they are not deduplicated across
   holds of the same version.
+- Paper evidence is stricter and slower to earn under v2: eight weeks and 30 trades, a
+  declared limit, a ceiling, an allocation made before the first fill, and complete 5m
+  candles. A version that traded before its first allocation can never meet it; the owner
+  starts a new version.
+- Approval re-checks the evidence, so a version can be eligible for review and still be
+  refused approval.
 - Pausing a live version (M9) will need the monitor to take the lifecycle transition as
   well as the hold; that is deferred with live trading itself.

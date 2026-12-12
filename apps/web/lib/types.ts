@@ -98,6 +98,46 @@ export type PaperEvidence = {
   held: boolean;
   halting_alert: boolean;
   basis: string;
+  /** Policy v2 (ADR 0011 §9a). Absent from a policy v1 verdict. */
+  declared_max_drawdown_pct?: string | null;
+  platform_ceiling_pct?: string | null;
+  drawdown?: PaperDrawdown | null;
+  shortfall?: PaperShortfall | null;
+  promotion?: PaperPromotion | null;
+  scope?: string;
+};
+
+/** Peak-to-trough of the version's unitised NAV, marked to completed 5m candles. */
+export type PaperDrawdown = {
+  max_drawdown_pct: string | null;
+  problem: string | null;
+  peak_nav: string | null;
+  peak_at: string | null;
+  trough_nav: string | null;
+  trough_at: string | null;
+  nav_now: string | null;
+  candles_valued: number;
+};
+
+/** Paper fills against their reference prices, in basis points; favourable fills count 0. */
+export type PaperShortfall = {
+  fills: number;
+  weighted_adverse_bps: string | null;
+  max_adverse_bps: string | null;
+  over_model_pct: string | null;
+  modelled_per_side_bps: string | null;
+  stop_gap_fills: number;
+  stop_gap_bps: string | null;
+  stop_gap_loss: string | null;
+  problem: string | null;
+  limit_bps: string | null;
+};
+
+/** The backtest the version was promoted to paper trading on, and how it is known. */
+export type PaperPromotion = {
+  run_id: number | null;
+  source: string | null;
+  modelled_per_side_bps: string | null;
 };
 
 export type ReportVersion = {

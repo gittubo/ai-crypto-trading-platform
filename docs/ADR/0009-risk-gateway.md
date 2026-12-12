@@ -197,7 +197,7 @@ goes negative, new entries are refused (`no_capacity`, binding `allocation`), an
 sold.
 
 **An allocation change never resets the evidence.** The version's paper drawdown is measured
-on a unitised NAV (ADR 0011 §9, paper evidence v2 part 3): an allocation change buys or redeems units at the current
+on a unitised NAV (ADR 0011 §9a, paper evidence v2 part 3): an allocation change buys or redeems units at the current
 NAV, so losses and the high-water mark carry through it. The only fresh baseline is a new
 strategy version.
 

@@ -23,7 +23,7 @@ Legend: ✅ met and tested · 🟡 partly met · ❌ not built · 👤 owner dec
 |---|---|---|
 | Exchange and jurisdictional eligibility confirmed | 👤 | Depends on D1b |
 | Trading-only key, withdrawal disabled, IP restricted | ❌ | No exchange key settings or SDK exist (ADR 0002 §5). M9 must add: keys only in the execution worker (A3, built in M7), a startup check that refuses a key with withdrawal permission where the venue reports it, and IP restriction set at the venue |
-| Human approval for each initial live strategy | ✅ | Approval is owner-only and re-authenticated; review needs paper evidence (ADR 0011 §9, M8 slice G). Found missing by this review and closed. Going live is still refused |
+| Human approval for each initial live strategy | ✅ | Approval is owner-only and re-authenticated; review and approval each need paper evidence, re-judged at each step (ADR 0011 §9 and §9a). Found missing by this review and closed. Going live is still refused; M9 must re-check paper evidence before LIVE as well |
 | Very small, explicitly capped capital | 👤 | Caps come from the D6 policy. Paper versions already size within an owner-set allocation (ADR 0009 §5a, paper only). M9 must add a live-account allocation cap that sizing cannot exceed |
 | Independent monitoring | 🟡 | Monitor, holds, drift and alerts work for paper versions (ADR 0011). Live states are not yet monitored (ADR 0011 §2, "pause it (M9)") |
 | Tested kill switch | 🟡 | Append-only, DB-backed, fails closed, checked before every order, with CLI and SQL routes ([runbook](runbooks/kill-switch.md)). The exchange-side backstop (revoke key) cannot be tested until a venue exists |
@@ -46,11 +46,11 @@ Acceptance criteria:
 |---|---|---|
 | Enough independent trades | ✅ | Minimum trade counts per segment (validation policy v1, ADR 0007) |
 | Positive net expectancy under conservative costs | ✅ | Costs stated per run; conservative fill model (A9) |
-| Drawdown within declared limits | ✅ | Research ceiling in the validation policy; trading limits are the owner's (D6) |
+| Drawdown within declared limits | ✅ | Each strategy declares a maximum drawdown (spec v2, owner-only), at or below the platform ceiling in monitoring policy contract 3. Paper evidence v2 compares the version's paper NAV drawdown with it (ADR 0011 §9a). The 35% backtest threshold stays a separate research gate |
 | Several chronological periods or regimes | 🟡 | Anchored walk-forward folds with a profitable-fold fraction. No explicit regime labelling |
 | Walk-forward and out-of-sample evidence | ✅ | Lifecycle requires both |
 | Parameter sensitivity | ✅ | Profitable-grid fraction in sample |
-| Paper-forward results over a meaningful period | ✅ | Paper evidence policy v1: 30 days, 15 closed trades, positive net after fees (ADR 0011 §9). Thresholds chosen by Claude; the owner may ask for stricter ones |
+| Paper-forward results over a meaningful period | ✅ | Paper evidence policy v2: 56 days, 30 closed trades, positive net after fees, paper NAV drawdown within the declared limit, execution shortfall at most 1.5× modelled, no hold or halting alert (ADR 0011 §9a), as D7 asks. Spot, long only |
 | Correct execution and reconciliation, no unresolved critical defects | 🟡 | Paper reconciliation raises alerts, and an open halting alert blocks review (slice G). Live reconciliation needs a venue |
 | No dependency on unrealistic fills | ✅ | No fills at touch without trade-through (A9) |
 | Capacity and liquidity | 🟡 | Measured: every backtest reports each fill's share of its bar's volume (ADR 0007 §3, engine 3). Still needed: a participation limit in the risk policy (owner number, D6) and its pre-trade check |
@@ -66,6 +66,9 @@ Acceptance criteria:
 
 1. ✅ **M8 slice G (technical, no live path):** a versioned paper-evidence policy, and
    approval with re-authentication, so a version can be reviewed (ADR 0011 §9).
+   ✅ **Paper evidence v2:** allocations, declared drawdown limits under a platform
+   ceiling, NAV drawdown, execution shortfall and promotion pinning, re-checked at approval
+   (ADR 0011 §9a). M9 adds the same re-check before LIVE.
 2. **Owner:** decide D1b and D6, and sign off M5, M6 and M8.
 3. **M9 itself, once 2 is done:** venue adapter in the execution worker, key handling with
    a withdrawal-permission refusal, the ADR 0002 multi-condition gate, live monitoring,
