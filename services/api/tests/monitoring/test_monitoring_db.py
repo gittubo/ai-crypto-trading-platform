@@ -110,8 +110,11 @@ def test_a_failed_reauthentication_publishes_nothing(ready: REnv) -> None:
 def test_a_stale_or_identical_publish_is_a_conflict(ready: REnv) -> None:
     owner = ready.as_owner()
     publish_as(owner, owner_of(owner))
-    assert publish_api(owner, expected=None).status_code == 409
-    with pytest.raises(MonitoringPolicyConflictError):  # the TOTP window allows few re-auths
+    # One re-authenticated request only: the login and two fresh codes can cross the
+    # server's TOTP window near a step boundary. The API's 409 is checked below.
+    with pytest.raises(MonitoringPolicyConflictError):
+        publish_as(owner, owner_of(owner), expected=None, hold_at_consecutive_losses=9)
+    with pytest.raises(MonitoringPolicyConflictError):
         publish_as(owner, owner_of(owner), expected=2, hold_at_consecutive_losses=9)
     identical = publish_api(owner, expected=1)
     assert identical.status_code == 409 and "identical" in identical.json()["detail"]
