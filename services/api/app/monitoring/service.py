@@ -2,7 +2,7 @@
 
 A version is monitored while it is in a paper state, and also afterwards for as long as it
 has orders: a version moved back to research may still hold a position. Reading only; the
-monitor that acts on a breach is slice C.
+monitor that acts on a breach is ``app.monitoring.monitor``.
 """
 
 from __future__ import annotations
@@ -46,6 +46,16 @@ _DECISIONS = """
         FROM trade_decisions WHERE mode = 'paper' AND version_id = ANY(:ids)
     ) d WHERE newest <= :window
 """
+# The owner's newest release per version, and the account's marks at that moment.
+_RELEASES = """
+    SELECT DISTINCT ON (version_id) version_id, created_at FROM strategy_holds
+    WHERE action = 'release' AND version_id = ANY(:ids)
+    ORDER BY version_id, id DESC
+"""
+_MARKS_AT = """
+    SELECT positions FROM paper_account_snapshots WHERE as_of <= :t
+    ORDER BY as_of DESC, id DESC LIMIT 1
+"""
 _DECISION_COUNTS = """
     SELECT version_id, count(*) AS n FROM trade_decisions
     WHERE mode = 'paper' AND version_id = ANY(:ids) GROUP BY version_id
@@ -58,6 +68,15 @@ async def _marks(conn: AsyncConnection) -> dict[str, Decimal]:
     except RiskUnavailableError:
         return {}  # no readable account: open positions are left unmeasured
     return {p.instrument: p.mark_price for p in state.positions}
+
+
+async def _marks_at(conn: AsyncConnection, at: datetime) -> dict[str, Decimal]:
+    """The marks of the newest account snapshot at or before ``at``. An instrument missing
+    here leaves a drawdown since a release unmeasured."""
+    row = (await conn.execute(text(_MARKS_AT), {"t": at})).one_or_none()
+    if row is None:
+        return {}
+    return {p["instrument"]: Decimal(str(p["mark_price"])) for p in row.positions}
 
 
 async def version_health(conn: AsyncConnection, *, now: datetime) -> list[VersionHealth]:
@@ -80,6 +99,10 @@ async def version_health(conn: AsyncConnection, *, now: datetime) -> list[Versio
     }
     marks = await _marks(conn)
     held = {h.version_id for h in await holds.active_holds(conn)}
+    released = {
+        r.version_id: r.created_at for r in await conn.execute(text(_RELEASES), {"ids": ids})
+    }
+    marks_then = {vid: await _marks_at(conn, at) for vid, at in released.items()}
     return [
         summarise(
             version_id=v.id,
@@ -94,6 +117,8 @@ async def version_health(conn: AsyncConnection, *, now: datetime) -> list[Versio
             marks=marks,
             active_since=v.state_changed_at,
             now=now,
+            since=released.get(v.id),
+            since_marks=marks_then.get(v.id),
         )
         for v in versions
     ]

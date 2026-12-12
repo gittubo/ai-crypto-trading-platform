@@ -1,6 +1,6 @@
 # ADR 0011: Milestone 8: monitoring and the research loop
 
-- Status: Accepted (slices A and B implemented)
+- Status: Accepted (slices A to C implemented)
 - Date: 2026-12-11
 - Context: M7 trades approved paper intents and keeps a paper account per strategy
   version. M8 watches those versions, stops one that misbehaves, and feeds what it learns
@@ -103,26 +103,73 @@ fills, its newest 1000 paper decisions and the account's marks:
   position without a mark leaves net PnL and drawdown unmeasured (null), never guessed,
   and an unmeasured drawdown is not a breach: the risk gateway already refuses entries
   while the account's marks are stale;
-- the peak is taken over the net after each fill and the net now, starting from zero, so
-  price swings between fills are not seen.
+- the peak is taken over the net after each fill and the net now, starting from zero.
+  After each fill, open positions are valued at the newest price known then (the last
+  fill in that instrument), so price swings between fills are not seen.
+
+**After a release** the conditions are measured afresh from the owner's newest release,
+so a breach the owner has looked at does not hold the version again a minute later: the
+losing streak counts trades closed since, the data streak decisions on bars that closed
+since, the gap bars since, and the peak starts from the version's net PnL at the release,
+with open positions valued at the account's marks then (the newest snapshot at or before
+it). An open position without a mark then leaves the drawdown unmeasured. Lifetime
+figures (trades, wins, losses, realised PnL, fees, net) always cover every fill. The
+health view shows `measured_since`.
 
 Every figure is labelled `simulated (paper)`. `GET /monitoring/health` (owner) shows each
 version's health and which conditions of the active policy it has reached, or why no
 policy is in force. Evaluating a breach is a pure function of the policy and the health,
-so slice C's monitor and this view always agree; nothing in slice B holds a version.
+so the monitor (§5) and this view always agree.
 
 Routes: `GET /monitoring/policy`, `GET /monitoring/policies`, `POST /monitoring/policies`
 (owner, re-authenticated), `GET /monitoring/health` (owner). `app.monitoring` sits above
 `app.risk` and below `app.execution`; import contracts keep the model layer from reaching
 it and keep the policy and health modules free of database, network and model clients.
 
-## 5. Slices
+## 5. The monitor (slice C)
+
+`app.monitoring.monitor` runs once in every execution cycle (ADR 0010 §13), after
+protective orders are sent and before approvals are executed, so a breach found in a pass
+stops the version's entries in the same pass. It acts as the system principal.
+
+- **With a verified policy**, every monitored version that is not already held is
+  measured (§4). One that has reached any condition is held (source `monitor`, the first
+  condition named, every breached condition and its threshold in the reason), and a
+  `strategy_held` warning is raised in the same transaction. The cycle delivers it like
+  any alert. A held version is not measured again until the owner releases it.
+- **A release wins over an older measurement.** The hold is written only if the owner's
+  newest release is the one the measurement started from: a release that lands between
+  the measurement and the hold is respected, and the next pass measures from it.
+- **Without a usable policy** (none published, or the newest failing verification),
+  nothing is held, and a `monitoring_unconfigured` warning says so. It is raised once per
+  cause and counts occurrences while open. Once acknowledged it is not raised again for
+  that cause, so the owner is not told the same thing every minute. A new cause, such as
+  a newer version failing verification, raises a new one.
+- **Neither warning halts trading.** A hold already stops the version's entries, and
+  other versions are unaffected.
+- **Failures.** If the monitor cannot finish (the database cannot be read, or anything
+  else), no approval is executed in that pass. Marking and alert delivery still run, and
+  the error goes to the job record. Protective orders are sent before the monitor runs,
+  so a monitor failure never delays them.
+- **It only holds.** It never releases, closes a position, changes a lifecycle state or
+  edits a policy.
+
+Alert kinds: migration 0030 adds `strategy_held` and `monitoring_unconfigured` (warning,
+not halting). Its downgrade restores the old list as `NOT VALID`, keeping alerts already
+raised.
+
+**Web.** `/monitoring` (owner) shows the holds, with a by-hand hold and a re-authenticated
+release; every version's health, labelled simulated (paper), with its breaches; and the
+monitoring policy, with a publish form that has no defaults. The browser proxy allows the
+`monitoring` API root.
+
+## 6. Slices
 
 | Slice | Delivers |
 |---|---|
 | **A** ✅ | This ADR. Strategy holds: migration, `app.risk.holds`, the `strategy_hold` risk check, the executor's entry refusal, owner API routes. |
 | **B** ✅ | Monitoring policy v1 (§4): owner-only, re-authenticated, append-only and hash-checked like the risk policy, with validation bounds and no defaults. Per-version paper health (PnL, drawdown, trades, consecutive losses, decision gap, consecutive data no-trades) and breach evaluation, shown read-only at `/monitoring/health`. |
-| **C** | The monitor: a job in the execution worker that takes each version's breaches (§4), holds a version on a breach (source `monitor`, the condition named), raises a non-halting alert and notifies. With no policy it holds nothing and raises one `monitoring_unconfigured` warning. A web view of holds, with release. |
+| **C** ✅ | The monitor (§5): a step of the execution cycle that holds a version on a breach (source `monitor`, the condition named) before approvals are executed, raises a non-halting `strategy_held` alert and notifies. With no usable policy it holds nothing and raises one `monitoring_unconfigured` warning per cause. Measurement restarts at the owner's release. The `/monitoring` web page: holds with release, health, and the policy. |
 | **D** | Drift: paper results compared with the walk-forward expectation the version was promoted on (trade frequency, expectancy per trade, cost per trade), with the sample size stated and no verdict below the policy's minimum trade count. A drift breach is a condition the policy may make holding. |
 | **E** | Research tasks and recommendations: a drift or health finding opens a research hypothesis and may draft a child version in DRAFT through the existing drafting path; it never edits or moves the running version. Pause and retirement recommendations for the owner. Reports state that observed associations are not shown to be causes. |
 | **F** | Version comparison: API and web view setting two versions side by side (spec diff, backtest and walk-forward metrics, paper results), each figure labelled by basis (backtest, paper). |
@@ -133,5 +180,6 @@ it and keep the policy and health modules free of database, network and model cl
   standards: append-only, owner-only release, enforced in the database.
 - A hold is another reason an approved paper entry may not execute. The executor reports
   it as not executable, like an expired approval.
+- With no monitoring policy, nothing is held automatically; the owner is told once.
 - Pausing a live version (M9) will need the monitor to take the lifecycle transition as
   well as the hold; that is deferred with live trading itself.

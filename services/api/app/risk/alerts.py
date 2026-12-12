@@ -2,7 +2,9 @@
 
 The execution service raises an alert when what it checks does not add up: an order the
 venue disagrees about, an order at the venue we never placed, holdings that differ, a
-position left without its stop, or a reconciliation pass that could not finish. Each kind
+position left without its stop, or a reconciliation pass that could not finish. The
+strategy monitor raises a warning when it holds a version and when no monitoring policy is
+in force (ADR 0011 §5). Each kind
 has one severity, and a *halting* kind stops every new order, through the same
 ``ensure_trading_allowed`` gate as the kill switch, until the owner acknowledges it.
 
@@ -29,6 +31,8 @@ Kind = Literal[
     "holdings_mismatch",
     "reconciliation_failed",
     "unprotected_position",
+    "strategy_held",
+    "monitoring_unconfigured",
 ]
 Severity = Literal["critical", "warning"]
 
@@ -39,13 +43,17 @@ class KindSpec:
     halts: bool
 
 
-# Mirrors ck_alerts_kind in migration 0026.
+# Mirrors ck_alerts_kind in migrations 0026 and 0030.
 KINDS: Final[dict[str, KindSpec]] = {
     "order_mismatch": KindSpec("critical", True),
     "unknown_venue_order": KindSpec("critical", True),
     "holdings_mismatch": KindSpec("critical", True),
     "reconciliation_failed": KindSpec("critical", True),
     "unprotected_position": KindSpec("warning", False),
+    # Raised by the strategy monitor (ADR 0011 §5). A hold already stops the version's
+    # entries, so neither kind stops trading as a whole.
+    "strategy_held": KindSpec("warning", False),
+    "monitoring_unconfigured": KindSpec("warning", False),
 }
 MAX_SUBJECT: Final = 200
 MAX_DETAIL: Final = 2000

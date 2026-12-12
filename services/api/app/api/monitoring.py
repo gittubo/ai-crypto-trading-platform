@@ -4,7 +4,7 @@ Owner only: agent tokens are never the owner and no scope grants access. Publish
 policy re-authenticates with the owner's password and a fresh TOTP code, as for the risk
 policy. The health view is read only and labelled ``simulated (paper)``; it shows which
 conditions of the active policy each version has reached, but nothing here holds a
-version (the monitor does, slice C; the owner can at ``/risk/holds``).
+version (the monitor does, ADR 0011 §5; the owner can at ``/risk/holds``).
 """
 
 from __future__ import annotations
@@ -88,13 +88,15 @@ class VersionHealthOut(BaseModel):
     fees: Decimal
     unrealised: Decimal | None
     net: Decimal | None
-    peak_net: Decimal
+    peak_net: Decimal | None
     drawdown: Decimal | None
     open_instruments: list[str]
     decisions: int
     last_decided_bar: datetime | None
     decision_gap_bars: int
     consecutive_data_no_trades: int
+    # Streaks, gap and drawdown are measured from the owner's newest release, if any.
+    measured_since: datetime | None
     # None when no verified policy is active: nothing was evaluated.
     breaches: list[BreachOut] | None
 

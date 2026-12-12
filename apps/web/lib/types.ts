@@ -471,7 +471,9 @@ export type AlertKind =
   | "unknown_venue_order"
   | "holdings_mismatch"
   | "reconciliation_failed"
-  | "unprotected_position";
+  | "unprotected_position"
+  | "strategy_held"
+  | "monitoring_unconfigured";
 
 export type Alert = {
   id: number;
@@ -545,3 +547,86 @@ export type PnlRow = {
 export type OrdersReport = { basis: string; orders: PaperOrder[] };
 export type FillsReport = { basis: string; fills: PaperFill[] };
 export type PnlReport = { basis: string; rows: PnlRow[] };
+
+// -- monitoring (ADR 0011) ---------------------------------------------------------------
+
+export type HoldEvent = {
+  id: number;
+  version_id: number;
+  strategy_id: number;
+  version_number: number;
+  action: "hold" | "release";
+  source: "owner" | "monitor";
+  condition: string | null;
+  reason: string;
+  by: string;
+  created_at: string;
+};
+
+export type HoldsView = { changed: boolean | null; held: HoldEvent[]; history: HoldEvent[] };
+
+export type MonitoringPolicy = {
+  contract_version: "1";
+  environment: "paper";
+  quote_currency: string;
+  hold_at_version_drawdown: string;
+  hold_at_consecutive_losses: number;
+  hold_at_consecutive_data_no_trades: number;
+  hold_at_decision_gap_bars: number;
+};
+
+export type StoredMonitoringPolicy = {
+  id: number;
+  environment: string;
+  version: number;
+  verified: boolean;
+  content_sha256: string;
+  policy: MonitoringPolicy | null;
+  rationale: string;
+  created_by: string;
+  created_at: string;
+};
+
+export type ActiveMonitoringPolicy = {
+  environment: string;
+  available: boolean;
+  unavailable_reason: string | null;
+  detail: string | null;
+  active: StoredMonitoringPolicy | null;
+};
+
+export type Breach = { condition: string; measured: string; threshold: string; detail: string };
+
+export type VersionHealth = {
+  version_id: number;
+  strategy_id: number;
+  version_number: number;
+  state: string;
+  timeframe: string;
+  held: boolean;
+  closed_trades: number;
+  wins: number;
+  losses: number;
+  consecutive_losses: number;
+  realised: string;
+  fees: string;
+  unrealised: string | null;
+  net: string | null;
+  peak_net: string | null;
+  drawdown: string | null;
+  open_instruments: string[];
+  decisions: number;
+  last_decided_bar: string | null;
+  decision_gap_bars: number;
+  consecutive_data_no_trades: number;
+  measured_since: string | null;
+  breaches: Breach[] | null;
+};
+
+export type HealthView = {
+  basis: string;
+  as_of: string;
+  policy_version: number | null;
+  policy_unavailable_reason: string | null;
+  versions: VersionHealth[];
+};

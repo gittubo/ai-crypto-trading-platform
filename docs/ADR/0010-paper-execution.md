@@ -322,6 +322,9 @@ Alerts are durable records first (A12, D11). Migration 0026 adds an `alerts` tab
   | `reconciliation_failed` | critical | yes |
   | `unprotected_position` | warning | no |
 
+  ADR 0011 §5 adds two warnings raised by the strategy monitor, neither halting:
+  `strategy_held` and `monitoring_unconfigured`.
+
 - **Halting.** `ensure_trading_allowed`, the gate every risk check and the executor run,
   reads the oldest open halting alert beside the kill switch. While one is open, no new
   order is approved, recorded or sent. If the gate cannot read either, it halts. Open
@@ -425,6 +428,9 @@ keys, and any future exchange keys go here, never to the API or the general work
 5. every approved, unexpired risk check that has no order is executed (§7);
 6. the account is marked (§8);
 7. open alerts are delivered (§12), when Telegram is configured.
+
+ADR 0011 §5 runs the strategy monitor between steps 4 and 5, so a version that reaches a
+condition of the monitoring policy is held before its approvals are executed.
 
 Steps 4 and 5 place orders. A halt, whether the kill switch or an alert awaiting the owner,
 skips both for that cycle and is not an error. A protection or approval that is not

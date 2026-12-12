@@ -174,6 +174,7 @@ export const CHECK_LABELS: Record<string, string> = {
   mode: "Not a paper intent",
   timing: "Outside the intent's validity window",
   strategy_state: "The strategy is no longer paper trading",
+  strategy_hold: "The strategy version is held",
   instrument_allowed: "Instrument not in the policy",
   instrument_rules: "No venue rules, or the venue has halted trading",
   duplicate: "Duplicate of an open position or a pending approval",

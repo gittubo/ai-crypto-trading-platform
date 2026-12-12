@@ -298,3 +298,68 @@ def test_an_unmeasured_drawdown_is_not_a_breach() -> None:
     )
     assert h.drawdown is None
     assert "version_drawdown" not in _breached(h)
+
+
+# -- after a release ---------------------------------------------------------------------------
+
+RELEASED = T0 + 2 * HOUR + timedelta(minutes=30)
+
+
+def test_after_a_release_the_losing_streak_counts_only_later_trades() -> None:
+    losing = [
+        fill("buy", "1", "100", at=0),
+        fill("sell", "1", "90", at=1),
+        fill("buy", "1", "100", at=3),
+        fill("sell", "1", "95", at=4),
+    ]
+    assert health(losing).consecutive_losses == 2
+    after = health(losing, since=RELEASED)
+    assert after.consecutive_losses == 1 and after.losses == 2  # lifetime figures stay
+    assert after.measured_since == RELEASED
+
+
+def test_after_a_release_the_drawdown_starts_from_the_net_then() -> None:
+    fills = [fill("buy", "1", "100", at=0), fill("sell", "1", "60", at=1)]  # -40 before
+    assert health(fills).drawdown == Decimal(40)
+    after = health(fills, since=RELEASED)
+    assert after.peak_net == Decimal(-40) and after.drawdown == Decimal(0)
+    worse = health([*fills, fill("buy", "1", "100", at=3)], marks={"X": "90"}, since=RELEASED)
+    assert worse.net == Decimal(-50) and worse.drawdown == Decimal(10)
+
+
+def test_a_position_open_at_the_release_is_valued_at_the_marks_then() -> None:
+    # X bought at 100, worth 70 at the release; Y bought after it.
+    fills = [fill("buy", "1", "100", at=0), fill("buy", "1", "10", at=3, i="Y")]
+    marks = {"X": "65", "Y": "10"}
+    assert health(fills, marks=marks).drawdown == Decimal(35)  # from the zero start
+    after = health(fills, marks=marks, since=RELEASED, since_marks={"X": Decimal(70)})
+    assert after.peak_net == Decimal(-30) and after.drawdown == Decimal(5)
+    still_open = health(
+        [fill("buy", "1", "100", at=0)],
+        marks={"X": "65"},
+        since=RELEASED,
+        since_marks={"X": Decimal(70)},
+    )
+    assert still_open.peak_net == Decimal(-30) and still_open.drawdown == Decimal(5)
+
+
+def test_the_peak_values_open_positions_at_their_newest_fill_price() -> None:
+    # A rise seen only through a later buy at a higher price counts towards the peak.
+    h = health([fill("buy", "1", "100", at=0), fill("buy", "1", "150", at=1)], marks={"X": "120"})
+    assert h.peak_net == Decimal(50) and h.net == Decimal(-10) and h.drawdown == Decimal(60)
+
+
+def test_without_marks_at_the_release_the_drawdown_is_unmeasured() -> None:
+    h = health([fill("buy", "1", "100", at=0)], marks={"X": "10"}, since=RELEASED)
+    assert h.net == Decimal(-90) and h.drawdown is None and h.peak_net is None
+    assert "version_drawdown" not in _breached(h, hold_at_version_drawdown="1")
+
+
+def test_after_a_release_decisions_count_from_bars_that_closed_since() -> None:
+    decisions = [nt(0), nt(1), nt(2), nt(3)]  # the 02:00 bar closed at 03:00, after 02:30
+    assert health(decisions=decisions).consecutive_data_no_trades == 4
+    assert health(decisions=decisions, since=RELEASED).consecutive_data_no_trades == 2
+    # now 05:10, newest closed bar 04:00: the gap counts from the release's 02:00 bar
+    assert health(decisions=[intent(0)]).decision_gap_bars == 4
+    assert health(decisions=[intent(0)], since=RELEASED).decision_gap_bars == 2
+    assert health(since=RELEASED).decision_gap_bars == 2

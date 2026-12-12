@@ -78,7 +78,8 @@ def test_a_fill_is_applied_protected_and_marked_in_one_pass(ready: REnv) -> None
     assert [r.source for r in snapshot] == ["mark", "fill"]
     later = cycle(ready, FILLED_AT + timedelta(minutes=1))
     assert (later.applied, later.protected, later.executed) == (0, 0, 0)
-    assert open_alerts(ready) == []
+    # Nothing disagrees. The one alert is the monitor's: no monitoring policy is in force.
+    assert [a.kind for a in open_alerts(ready)] == ["monitoring_unconfigured"]
 
 
 def test_a_halt_skips_new_orders_without_failing_the_pass(ready: REnv) -> None:

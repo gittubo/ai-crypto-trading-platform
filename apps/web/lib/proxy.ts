@@ -9,6 +9,7 @@ const ALLOWED_ROOTS = new Set([
   "auth",
   "execution",
   "knowledge",
+  "monitoring",
   "risk",
   "strategies",
   "strategy-drafts",

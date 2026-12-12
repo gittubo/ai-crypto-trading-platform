@@ -75,7 +75,7 @@ test("an alert line names its severity and repeats", () => {
     alertLine(alert(1, false, { severity: "warning", occurrences: 4 })),
     "WARNING: order 1 differs (seen 4 times)",
   );
-  assert.equal(Object.keys(ALERT_KIND_LABELS).length, 5);
+  assert.equal(Object.keys(ALERT_KIND_LABELS).length, 7); // services/api/app/risk/alerts.py KINDS
 });
 
 test("an acknowledgement needs a note", () => {

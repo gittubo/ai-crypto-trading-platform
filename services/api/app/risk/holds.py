@@ -186,10 +186,15 @@ async def hold(
     *,
     reason: str,
     condition: str | None = None,
-) -> tuple[HoldEvent, bool]:
+    measured_since: datetime | Literal["unchecked"] | None = "unchecked",
+) -> tuple[HoldEvent | None, bool]:
     """Hold ``version_id``. The owner holds by hand (no condition); a system principal
     holds on a predefined ``condition``. Holding a held version changes nothing and is not
-    an error. Returns the hold in force, and whether this call made it."""
+    an error. Returns the newest event, and whether this call made it.
+
+    ``measured_since`` is the release the caller's measurement started from (None: none).
+    If the newest release is a different one, the owner released the version after the
+    caller looked: nothing is held, and the next measurement starts from that release."""
     if principal.kind is PrincipalKind.OWNER:
         if condition is not None:
             raise ValueError("an owner hold names no condition")
@@ -205,6 +210,10 @@ async def hold(
     last = await _lock(conn, version_id)
     if last is not None and last.action == "hold":
         return last, False
+    if measured_since != "unchecked":
+        released_at = last.created_at if last is not None else None
+        if released_at != measured_since:
+            return last, False
     event = await _append(
         conn,
         principal,

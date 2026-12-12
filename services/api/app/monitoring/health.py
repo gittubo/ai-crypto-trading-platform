@@ -10,11 +10,21 @@ so the same inputs always give the same health and the same breaches.
 - **Net PnL** is realised PnL (average cost) less fees, plus unrealised PnL at the marks.
   An open quantity without a mark leaves it unmeasured (None), never guessed.
 - **Drawdown** is the version's net PnL below its own peak. The peak is taken over the
-  net after each fill and the net now; price swings between fills are not seen.
+  net after each fill, with open positions valued at the newest price known then (the
+  last fill in that instrument), and the net now; price swings between fills are not
+  seen.
 - **Data no-trades** are the newest decisions in a row that were no-trades for want of
   usable data (stale, invalid or too short).
 - **Decision gap** counts closed bars of the version's timeframe since its newest
   decision, or since it entered its state if it has none.
+
+**After a release.** When the owner releases a hold, the conditions are measured afresh
+from the release (``since``), so a breach the owner has looked at does not hold the version
+again a minute later: the losing streak counts trades closed since, the data streak
+decisions on bars that closed since, the gap bars since, and the drawdown is measured from
+the version's net PnL at the release, valued at the account's marks then. Without those
+marks it is unmeasured. Lifetime figures (trades, wins, losses, realised PnL, fees, net)
+always cover every fill.
 """
 
 from __future__ import annotations
@@ -79,13 +89,14 @@ class VersionHealth:
     fees: Decimal
     unrealised: Decimal | None
     net: Decimal | None
-    peak_net: Decimal
+    peak_net: Decimal | None  # None: the net at the release could not be valued
     drawdown: Decimal | None
     open_instruments: tuple[str, ...]
     decisions: int
     last_decided_bar: datetime | None
     decision_gap_bars: int
     consecutive_data_no_trades: int
+    measured_since: datetime | None  # the owner's newest release, or None
     as_of: datetime
     basis: str = BASIS
 
@@ -129,15 +140,55 @@ class _Pnl:
     realised: Decimal
     fees: Decimal
     unrealised: Decimal | None
-    peak_net: Decimal
+    peak_net: Decimal | None  # None: the net at ``since`` could not be valued
     open_instruments: tuple[str, ...]
 
 
-def _pnl(fills: Sequence[FillRow], marks: Mapping[str, Decimal]) -> _Pnl:
+def _unrealised(
+    qty: Mapping[str, Decimal], cost: Mapping[str, Decimal], marks: Mapping[str, Decimal]
+) -> Decimal | None:
+    held = [i for i, q in qty.items() if q > 0]
+    if not all(i in marks for i in held):
+        return None
+    return sum((qty[i] * marks[i] - cost[i] for i in held), ZERO)
+
+
+def _baseline(
+    qty: Mapping[str, Decimal],
+    cost: Mapping[str, Decimal],
+    realised_less_fees: Decimal,
+    marks: Mapping[str, Decimal] | None,
+) -> Decimal | None:
+    """The net PnL at the release: realised less fees, plus open positions at the marks
+    then. None when an open position has no mark."""
+    unrealised = _unrealised(qty, cost, marks or {})
+    return None if unrealised is None else realised_less_fees + unrealised
+
+
+def _pnl(
+    fills: Sequence[FillRow],
+    marks: Mapping[str, Decimal],
+    since: datetime | None = None,
+    since_marks: Mapping[str, Decimal] | None = None,
+) -> _Pnl:
     qty: dict[str, Decimal] = {}
     cost: dict[str, Decimal] = {}
-    realised = fees = peak = ZERO
+    # The newest known price per instrument: the account's marks at the release, then each
+    # fill's own price. Every open instrument has one, since it was bought at some price.
+    last: dict[str, Decimal] = {}
+    realised = fees = ZERO
+
+    def value() -> Decimal:
+        open_value = sum((qty[i] * last[i] - cost[i] for i in qty if qty[i] > 0), ZERO)
+        return realised - fees + open_value
+
+    # The peak starts at zero, or after a release at the net PnL valued at the release.
+    peak: Decimal | None = ZERO
+    started = since is None
     for f in fills:
+        if not started and since is not None and f.filled_at >= since:
+            peak, started = _baseline(qty, cost, realised - fees, since_marks), True
+            last.update(since_marks or {})
         fees += f.fee
         q, c = qty.get(f.instrument, ZERO), cost.get(f.instrument, ZERO)
         if f.side == "buy":
@@ -148,12 +199,13 @@ def _pnl(fills: Sequence[FillRow], marks: Mapping[str, Decimal]) -> _Pnl:
             average = c / q
             realised += f.quantity * (f.price - average)
             qty[f.instrument], cost[f.instrument] = q - f.quantity, c - f.quantity * average
-        peak = max(peak, realised - fees)
+        last[f.instrument] = f.price
+        if started and peak is not None:
+            peak = max(peak, value())
+    if not started:  # every fill came before the release
+        peak = _baseline(qty, cost, realised - fees, since_marks)
     open_now = tuple(sorted(i for i, q in qty.items() if q > 0))
-    unrealised: Decimal | None = None
-    if all(i in marks for i in open_now):
-        unrealised = sum((qty[i] * marks[i] - cost[i] for i in open_now), ZERO)
-    return _Pnl(realised, fees, unrealised, peak, open_now)
+    return _Pnl(realised, fees, _unrealised(qty, cost, marks), peak, open_now)
 
 
 def _streak(items: Sequence[bool]) -> int:
@@ -180,20 +232,28 @@ def summarise(
     active_since: datetime,
     now: datetime,
     decision_count: int | None = None,
+    since: datetime | None = None,
+    since_marks: Mapping[str, Decimal] | None = None,
 ) -> VersionHealth:
     """One version's health at ``now``. ``fills`` in fill order; ``decisions`` in any order,
-    possibly only the newest of them, with ``decision_count`` then giving how many exist."""
+    possibly only the newest of them, with ``decision_count`` then giving how many exist.
+    ``since`` is the owner's newest release of a hold, and ``since_marks`` the account's
+    marks at that time."""
     closed = trades(fills)
-    p = _pnl(fills, marks)
+    p = _pnl(fills, marks, since, since_marks)
     net = None if p.unrealised is None else p.realised - p.fees + p.unrealised
-    peak = p.peak_net if net is None else max(p.peak_net, net)
+    peak = p.peak_net if net is None or p.peak_net is None else max(p.peak_net, net)
+    recent = closed if since is None else [t for t in closed if t.closed_at >= since]
 
-    ordered = sorted(decisions, key=lambda d: d.bar_open_time)
-    data_no_trades = _streak([d.kind == "no_trade" and d.reason in DATA_REASONS for d in ordered])
     interval = Interval(timeframe)
+    ordered = sorted(decisions, key=lambda d: d.bar_open_time)
+    window = [d for d in ordered if since is None or d.bar_open_time + interval.delta > since]
+    data_no_trades = _streak([d.kind == "no_trade" and d.reason in DATA_REASONS for d in window])
     newest_closed_bar = floor_to_interval(now, interval) - interval.delta
     last_bar = ordered[-1].bar_open_time if ordered else None
     reference = last_bar if last_bar is not None else floor_to_interval(active_since, interval)
+    if since is not None:
+        reference = max(reference, floor_to_interval(since, interval))
     gap = max(0, (newest_closed_bar - reference) // interval.delta)
 
     return VersionHealth(
@@ -206,18 +266,19 @@ def summarise(
         closed_trades=len(closed),
         wins=sum(t.net > 0 for t in closed),
         losses=sum(t.net < 0 for t in closed),
-        consecutive_losses=_streak([t.net < 0 for t in closed]),
+        consecutive_losses=_streak([t.net < 0 for t in recent]),
         realised=p.realised,
         fees=p.fees,
         unrealised=p.unrealised,
         net=net,
         peak_net=peak,
-        drawdown=None if net is None else peak - net,
+        drawdown=None if net is None or peak is None else peak - net,
         open_instruments=p.open_instruments,
         decisions=len(ordered) if decision_count is None else decision_count,
         last_decided_bar=last_bar,
         decision_gap_bars=gap,
         consecutive_data_no_trades=data_no_trades,
+        measured_since=since,
         as_of=now,
     )
 

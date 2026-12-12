@@ -167,7 +167,7 @@ test("verdicts read plainly and show the API's numbers as sent", () => {
 
 test("every check the API can fail has a label", () => {
   const names = ["kill_switch", "policy", "account", "decision_integrity", "mode", "timing",
-    "strategy_state", "instrument_allowed", "instrument_rules", "duplicate", "conflict",
+    "strategy_state", "strategy_hold", "instrument_allowed", "instrument_rules", "duplicate", "conflict",
     "concurrent_positions", "daily_loss", "drawdown", "no_position", "sizing"];
   for (const name of names) assert.ok(CHECK_LABELS[name], name);
 });

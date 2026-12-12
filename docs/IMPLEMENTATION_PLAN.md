@@ -273,7 +273,11 @@ Slices ([ADR 0011](ADR/0011-monitoring-and-research-loop.md)):
   with bounds and no defaults. Per-version paper health (PnL, drawdown from the version's
   own peak, consecutive losses, decision gap, data no-trades), labelled simulated, and the
   breaches of the active policy, read-only at `/monitoring/health`. Nothing holds yet.
-- **C** The monitor: holds a version on a policy breach, alerts and notifies; holds web view.
+- **C ✅** The monitor: a step of the execution cycle, before approvals are executed, that
+  holds a version on a policy breach and raises a non-halting `strategy_held` alert, which
+  is delivered like any alert. With no usable policy it holds nothing and warns once per
+  cause. An owner's release restarts the measurement. The `/monitoring` web page shows
+  holds (with release), health and the policy (with a publish form, no defaults).
 - **D** Drift against the walk-forward expectation, with sample sizes stated.
 - **E** Research tasks that draft new versions only, and pause/retire recommendations.
 - **F** Version comparison, every figure labelled by basis.

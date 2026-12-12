@@ -49,6 +49,8 @@ export const ALERT_KIND_LABELS: Record<AlertKind, string> = {
   holdings_mismatch: "Holdings differ from the venue",
   reconciliation_failed: "A reconciliation pass could not finish",
   unprotected_position: "A position has no working stop",
+  strategy_held: "The monitor held a strategy version",
+  monitoring_unconfigured: "No monitoring policy is in force",
 };
 
 /** One line per alert: severity, subject, and how often it has been seen. */
