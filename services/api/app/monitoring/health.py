@@ -25,6 +25,10 @@ decisions on bars that closed since, the gap bars since, and the drawdown is mea
 the version's net PnL at the release, valued at the account's marks then. Without those
 marks it is unmeasured. Lifetime figures (trades, wins, losses, realised PnL, fees, net)
 always cover every fill.
+
+**Drift** (``app.monitoring.drift``) sets the trades since the version entered paper
+trading, or since the newest release, against the walk-forward expectation it was promoted
+on. Drift breaches are evaluated with the others.
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ from decimal import Decimal
 from typing import Final, Literal
 
 from app.market_data.types import Interval, floor_to_interval
+from app.monitoring.drift import Baseline, Drift, PaperTrade, crossing, drift_breaches, measure
 from app.monitoring.policy import Condition, MonitoringPolicy
 
 BASIS: Final = "simulated (paper)"
@@ -56,6 +61,9 @@ class FillRow:
     price: Decimal
     fee: Decimal
     filled_at: datetime
+    # The order's half spread plus slippage, by which this fill's price was crossed; zero
+    # for a limit fill.
+    crossing_bps: Decimal = Decimal(0)
 
 
 @dataclass(frozen=True)
@@ -71,6 +79,8 @@ class Trade:
     opened_at: datetime
     closed_at: datetime
     net: Decimal
+    entry_cost: Decimal = Decimal(0)  # what the buys paid, fees included
+    costs: Decimal = Decimal(0)  # fees plus spread and slippage, both sides
 
 
 @dataclass(frozen=True)
@@ -98,6 +108,7 @@ class VersionHealth:
     consecutive_data_no_trades: int
     measured_since: datetime | None  # the owner's newest release, or None
     as_of: datetime
+    drift: Drift | None = None
     basis: str = BASIS
 
 
@@ -114,23 +125,34 @@ def trades(fills: Sequence[FillRow]) -> list[Trade]:
     open_qty: dict[str, Decimal] = {}
     flow: dict[str, Decimal] = {}
     opened: dict[str, datetime] = {}
+    entry: dict[str, Decimal] = {}
+    costs: dict[str, Decimal] = {}
     closed: list[Trade] = []
     for f in fills:
         held = open_qty.get(f.instrument, ZERO)
+        if f.side == "buy" and held == 0:
+            opened[f.instrument] = f.filled_at
+            flow[f.instrument] = entry[f.instrument] = costs[f.instrument] = ZERO
+        if f.side == "sell" and f.quantity > held:
+            raise HealthInputError(f"a sale of {f.quantity} {f.instrument} exceeds {held}")
+        costs[f.instrument] += f.fee + crossing(f.side, f.quantity, f.price, f.crossing_bps)
         if f.side == "buy":
-            if held == 0:
-                opened[f.instrument] = f.filled_at
-                flow[f.instrument] = ZERO
             open_qty[f.instrument] = held + f.quantity
             flow[f.instrument] -= f.quantity * f.price + f.fee
+            entry[f.instrument] += f.quantity * f.price + f.fee
         else:
-            if f.quantity > held:
-                raise HealthInputError(f"a sale of {f.quantity} {f.instrument} exceeds {held}")
             open_qty[f.instrument] = held - f.quantity
             flow[f.instrument] += f.quantity * f.price - f.fee
             if open_qty[f.instrument] == 0:
                 closed.append(
-                    Trade(f.instrument, opened[f.instrument], f.filled_at, flow[f.instrument])
+                    Trade(
+                        f.instrument,
+                        opened[f.instrument],
+                        f.filled_at,
+                        flow[f.instrument],
+                        entry[f.instrument],
+                        costs[f.instrument],
+                    )
                 )
     return closed
 
@@ -234,11 +256,16 @@ def summarise(
     decision_count: int | None = None,
     since: datetime | None = None,
     since_marks: Mapping[str, Decimal] | None = None,
+    paper_since: datetime | None = None,
+    baseline: Baseline | None = None,
+    no_baseline: str | None = None,
 ) -> VersionHealth:
     """One version's health at ``now``. ``fills`` in fill order; ``decisions`` in any order,
     possibly only the newest of them, with ``decision_count`` then giving how many exist.
     ``since`` is the owner's newest release of a hold, and ``since_marks`` the account's
-    marks at that time."""
+    marks at that time. ``paper_since`` is when the version entered paper trading, and
+    ``baseline`` the walk-forward expectation it was promoted on (``no_baseline`` says why
+    there is none)."""
     closed = trades(fills)
     p = _pnl(fills, marks, since, since_marks)
     net = None if p.unrealised is None else p.realised - p.fees + p.unrealised
@@ -255,6 +282,17 @@ def summarise(
     if since is not None:
         reference = max(reference, floor_to_interval(since, interval))
     gap = max(0, (newest_closed_bar - reference) // interval.delta)
+    drift_since = paper_since
+    if paper_since is not None and since is not None:
+        drift_since = max(paper_since, since)
+    drift = measure(
+        baseline=baseline,
+        no_baseline=no_baseline,
+        trades=[PaperTrade(t.closed_at, t.net, t.entry_cost, t.costs) for t in closed],
+        since=drift_since,
+        timeframe=timeframe,
+        now=now,
+    )
 
     return VersionHealth(
         version_id=version_id,
@@ -280,6 +318,7 @@ def summarise(
         consecutive_data_no_trades=data_no_trades,
         measured_since=since,
         as_of=now,
+        drift=drift,
     )
 
 
@@ -324,4 +363,9 @@ def breaches(policy: MonitoringPolicy, health: VersionHealth) -> list[Breach]:
                 f"no decision for {health.decision_gap_bars} closed {health.timeframe} bars",
             )
         )
+    if policy.drift is not None and health.drift is not None:
+        found += [
+            Breach(d.condition, d.measured, d.threshold, d.detail)
+            for d in drift_breaches(policy.drift, health.drift)
+        ]
     return found

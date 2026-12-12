@@ -18,7 +18,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.auth.service import Principal, audit
-from app.monitoring.policy import MonitoringPolicy
+from app.monitoring.policy import CONTRACT_VERSION, MonitoringPolicy
 
 Environment = Literal["paper"]
 Unavailable = Literal["no_policy", "invalid_policy", "database_unavailable"]
@@ -147,6 +147,11 @@ async def publish_policy(
     rationale = rationale.strip()
     if not 1 <= len(rationale) <= MAX_RATIONALE:
         raise ValueError(f"a rationale of 1 to {MAX_RATIONALE} characters is required")
+    if policy.contract_version != CONTRACT_VERSION:
+        raise ValueError(
+            f"new policies use contract {CONTRACT_VERSION}; contract "
+            f"{policy.contract_version} only loads"
+        )
     environment = policy.environment
     # The same lock the trigger takes, so the version check below cannot race.
     await conn.execute(

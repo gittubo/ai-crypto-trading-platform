@@ -19,7 +19,7 @@ from app.monitoring.health import (
     summarise,
     trades,
 )
-from app.monitoring.policy import CONDITIONS, MonitoringPolicy
+from app.monitoring.policy import CONDITIONS, DRIFT_CONDITIONS, MonitoringPolicy
 from app.monitoring.service import DECISION_WINDOW
 
 T0 = datetime(2024, 1, 1, tzinfo=UTC)
@@ -29,13 +29,14 @@ HOUR = timedelta(hours=1)
 def example(**overrides: Any) -> dict[str, Any]:
     """Test values only. They are not recommended thresholds: those are the owner's to set."""
     body: dict[str, Any] = {
-        "contract_version": "1",
+        "contract_version": "2",
         "environment": "paper",
         "quote_currency": "USD",
         "hold_at_version_drawdown": "50",
         "hold_at_consecutive_losses": 3,
         "hold_at_consecutive_data_no_trades": 5,
         "hold_at_decision_gap_bars": 4,
+        "drift": {"min_trades": 5},
     }
     return body | overrides
 
@@ -92,7 +93,14 @@ def test_the_example_is_a_valid_policy() -> None:
     "override",
     [
         {"environment": "live"},
-        {"contract_version": "2"},
+        {"contract_version": "3"},
+        {"contract_version": "1"},  # contract 1 has no drift section
+        {"drift": None},
+        {"drift": {"min_trades": 0}},
+        {"drift": {"min_trades": 5, "hold_at_frequency_ratio": "1"}},
+        {"drift": {"min_trades": 5, "hold_at_expectancy_shortfall_pct": "0"}},
+        {"drift": {"min_trades": 5, "hold_at_cost_excess_bps": "1001"}},
+        {"drift": {"min_trades": 5, "unexpected": 1}},
         {"quote_currency": "usd"},
         {"hold_at_version_drawdown": "0"},
         {"hold_at_version_drawdown": "-1"},
@@ -286,7 +294,10 @@ def test_all_conditions_can_breach_together_in_a_fixed_order() -> None:
     losing = [fill("buy", "1", "100", at=0), fill("sell", "1", "50", at=1)] * 3
     h = health(losing, decisions=[nt(h) for h in range(5)], now=T0 + 20 * HOUR)
     found = breaches(policy(), h)
-    assert tuple(b.condition for b in found) == CONDITIONS
+    # The example's drift section sets no threshold, so only the other four can breach.
+    assert tuple(b.condition for b in found) == tuple(
+        c for c in CONDITIONS if c not in DRIFT_CONDITIONS
+    )
     first = found[0]
     assert (first.measured, first.threshold) == ("150", "50")
     assert "USD" in first.detail

@@ -12,6 +12,9 @@ import { ApiError, api, getSession } from "@/lib/client";
 import { utc } from "@/lib/decisions";
 import {
   breachText,
+  DRIFT_FIELDS,
+  driftText,
+  MIN_TRADES_LABEL,
   buildMonitoringPolicy,
   conditionLabel,
   holdLine,
@@ -277,7 +280,10 @@ export default function MonitoringPage() {
               : monitoringUnavailable(health.policy_unavailable_reason)}{" "}
             Drawdown, streaks and gaps count from your newest release of a version, where there
             is one. A blank figure could not be measured (a position without a price) and is
-            never a breach.
+            never a breach. Drift sets paper results since the version entered paper trading
+            (or your newest release) against the walk-forward test windows of the backtest it
+            was promoted on. Below the policy&apos;s minimum sample there is no drift verdict,
+            and a difference is an association, not a shown cause.
           </p>
         )}
         {health && health.versions.length === 0 && <p>No version is paper trading.</p>}
@@ -295,6 +301,7 @@ export default function MonitoringPage() {
                 <th>No-data streak</th>
                 <th>Bars without a decision</th>
                 <th>Measured since</th>
+                <th>Drift: simulated (paper) against backtest</th>
                 <th>Breaches</th>
               </tr>
             </thead>
@@ -318,6 +325,7 @@ export default function MonitoringPage() {
                   <td>{h.consecutive_data_no_trades}</td>
                   <td>{h.decision_gap_bars}</td>
                   <td>{h.measured_since ? utc(h.measured_since) : "start"}</td>
+                  <td>{driftText(h)}</td>
                   <td>{breachText(h)}</td>
                 </tr>
               ))}
@@ -349,6 +357,16 @@ export default function MonitoringPage() {
                   <tr key={f.key}>
                     <td>{f.label}</td>
                     <td>{String(active.policy?.[f.key])}</td>
+                  </tr>
+                ))}
+                <tr>
+                  <td>{MIN_TRADES_LABEL}</td>
+                  <td>{active.policy.drift?.min_trades ?? "no drift section (contract 1)"}</td>
+                </tr>
+                {DRIFT_FIELDS.map((f) => (
+                  <tr key={f.key}>
+                    <td>{f.label}</td>
+                    <td>{active.policy?.drift?.[f.key] ?? "not set: measured, never holds"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -404,6 +422,24 @@ export default function MonitoringPage() {
                 value={draft[field.key]}
                 onChange={(e) => setDraft({ ...draft, [field.key]: e.target.value })}
                 inputMode={field.kind === "int" ? "numeric" : "decimal"}
+              />
+            </label>
+          ))}
+          <label>
+            {MIN_TRADES_LABEL}{" "}
+            <input
+              value={draft.min_trades}
+              onChange={(e) => setDraft({ ...draft, min_trades: e.target.value })}
+              inputMode="numeric"
+            />
+          </label>
+          {DRIFT_FIELDS.map((field) => (
+            <label key={field.key}>
+              {field.label} (optional: leave empty to measure without holding){" "}
+              <input
+                value={draft[field.key]}
+                onChange={(e) => setDraft({ ...draft, [field.key]: e.target.value })}
+                inputMode="decimal"
               />
             </label>
           ))}

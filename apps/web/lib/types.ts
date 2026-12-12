@@ -565,14 +565,22 @@ export type HoldEvent = {
 
 export type HoldsView = { changed: boolean | null; held: HoldEvent[]; history: HoldEvent[] };
 
+export type DriftPolicy = {
+  min_trades: number;
+  hold_at_expectancy_shortfall_pct?: string | null;
+  hold_at_frequency_ratio?: string | null;
+  hold_at_cost_excess_bps?: string | null;
+};
+
 export type MonitoringPolicy = {
-  contract_version: "1";
+  contract_version: "1" | "2";
   environment: "paper";
   quote_currency: string;
   hold_at_version_drawdown: string;
   hold_at_consecutive_losses: number;
   hold_at_consecutive_data_no_trades: number;
   hold_at_decision_gap_bars: number;
+  drift?: DriftPolicy | null; // contract 2 only
 };
 
 export type StoredMonitoringPolicy = {
@@ -620,7 +628,33 @@ export type VersionHealth = {
   decision_gap_bars: number;
   consecutive_data_no_trades: number;
   measured_since: string | null;
+  drift: Drift | null;
   breaches: Breach[] | null;
+};
+
+export type DriftBaseline = {
+  run_id: number;
+  finished_at: string;
+  test_bars: number;
+  test_trades: number;
+  expectancy_pct: string | null;
+  round_trip_cost_bps: string;
+};
+
+export type Drift = {
+  basis: string;
+  baseline: DriftBaseline | null;
+  no_baseline: string | null;
+  since: string | null;
+  paper_bars: number;
+  paper_trades: number;
+  expected_trades: string | null;
+  trades_per_100_bars: string;
+  expected_per_100_bars: string | null;
+  expectancy_pct: string | null;
+  expected_expectancy_pct: string | null;
+  cost_bps: string | null;
+  modelled_cost_bps: string | null;
 };
 
 export type HealthView = {

@@ -1,6 +1,6 @@
 # ADR 0011: Milestone 8: monitoring and the research loop
 
-- Status: Accepted (slices A to C implemented)
+- Status: Accepted (slices A to D implemented)
 - Date: 2026-12-11
 - Context: M7 trades approved paper intents and keeps a paper account per strategy
   version. M8 watches those versions, stops one that misbehaves, and feeds what it learns
@@ -163,14 +163,61 @@ release; every version's health, labelled simulated (paper), with its breaches; 
 monitoring policy, with a publish form that has no defaults. The browser proxy allows the
 `monitoring` API root.
 
-## 6. Slices
+## 6. Drift (slice D)
+
+Drift sets a version's paper results against the expectation it was promoted on
+(`app.monitoring.drift`, pure functions).
+
+**The baseline** is the walk-forward test windows of the version's newest successful
+backtest that had finished when it first entered paper trading: the run whose
+`walk_forward_evidence` the promotion rested on. A run that did not show that evidence, no
+run at all, or a version that never entered paper trading gives no baseline, and the
+health view says which. From those windows:
+
+| Figure | Expected (backtest) | Measured (paper) |
+|---|---|---|
+| Trade frequency | test trades over test bars | closed trades over closed bars since the start of the sample |
+| Expectancy per trade | mean net return per trade, in % of what the entry cost (fee included), weighted by each window's trades | the same, from the version's round trips |
+| Cost per trade | the modelled round trip: fee, half spread and slippage on both sides, in bps of the entry | fees plus the spread and slippage recovered from each fill's price and its order's cost model (a limit fill has none), in bps of the entry |
+
+The modelled round trip assumes both sides cross the spread; a take profit fills as a
+limit and does not, so the backtest figure is the most a modelled trade costs and a paper
+take profit can only make the paper side look cheaper.
+
+**The sample** starts when the version entered paper trading, or at the owner's newest
+release if later (as for the other conditions, §4), so a drift breach the owner has looked
+at is measured afresh.
+
+**Verdicts.** Policy contract 2 adds a required `drift` section:
+
+| Field | Meaning |
+|---|---|
+| `min_trades` (1–1000) | no verdict below this many paper trades in the sample; for frequency, unless the baseline expected at least this many over the same bars, so a version that stopped trading is still judged |
+| `hold_at_expectancy_shortfall_pct` (optional) | walk-forward expectancy less paper expectancy, in percentage points |
+| `hold_at_frequency_ratio` (optional, above 1) | paper frequency off the expected frequency by this factor, either way; no trades against an expectation is unbounded |
+| `hold_at_cost_excess_bps` (optional) | paper cost per trade above the modelled round trip |
+
+A threshold left out is measured and shown but never holds. Drift breaches are conditions
+(`drift_expectancy`, `drift_frequency`, `drift_cost`) evaluated with the others, so the
+monitor (§5) holds on them in the same way. Contract 1 policies still load and verify with
+their original hash, and have no drift conditions; new policies are published as contract
+2. As with the other thresholds, none ships and the values are the owner's.
+
+Every drift figure names its sample and its basis, `simulated (paper) against backtest
+(walk-forward test windows)`. A difference between them is an association: it does not
+show why, and it is not evidence that the paper period was unlucky or the backtest wrong.
+
+`GET /monitoring/health` gives each version's `drift`; `/monitoring` shows it beside the
+other figures, and the policy form has the drift section, with no defaults.
+
+## 7. Slices
 
 | Slice | Delivers |
 |---|---|
 | **A** ✅ | This ADR. Strategy holds: migration, `app.risk.holds`, the `strategy_hold` risk check, the executor's entry refusal, owner API routes. |
 | **B** ✅ | Monitoring policy v1 (§4): owner-only, re-authenticated, append-only and hash-checked like the risk policy, with validation bounds and no defaults. Per-version paper health (PnL, drawdown, trades, consecutive losses, decision gap, consecutive data no-trades) and breach evaluation, shown read-only at `/monitoring/health`. |
 | **C** ✅ | The monitor (§5): a step of the execution cycle that holds a version on a breach (source `monitor`, the condition named) before approvals are executed, raises a non-halting `strategy_held` alert and notifies. With no usable policy it holds nothing and raises one `monitoring_unconfigured` warning per cause. Measurement restarts at the owner's release. The `/monitoring` web page: holds with release, health, and the policy. |
-| **D** | Drift: paper results compared with the walk-forward expectation the version was promoted on (trade frequency, expectancy per trade, cost per trade), with the sample size stated and no verdict below the policy's minimum trade count. A drift breach is a condition the policy may make holding. |
+| **D** ✅ | Drift (§6): paper results compared with the walk-forward expectation the version was promoted on (trade frequency, expectancy per trade, cost per trade), with the sample size stated and no verdict below the policy's minimum trade count. A drift breach is a condition the policy may make holding. |
 | **E** | Research tasks and recommendations: a drift or health finding opens a research hypothesis and may draft a child version in DRAFT through the existing drafting path; it never edits or moves the running version. Pause and retirement recommendations for the owner. Reports state that observed associations are not shown to be causes. |
 | **F** | Version comparison: API and web view setting two versions side by side (spec diff, backtest and walk-forward metrics, paper results), each figure labelled by basis (backtest, paper). |
 
@@ -181,5 +228,8 @@ monitoring policy, with a publish form that has no defaults. The browser proxy a
 - A hold is another reason an approved paper entry may not execute. The executor reports
   it as not executable, like an expired approval.
 - With no monitoring policy, nothing is held automatically; the owner is told once.
+- Drift compares paper results only with the backtest the version was promoted on, so a
+  version promoted without walk-forward evidence (by hand, in a test) has no drift verdict.
+  Small samples get no verdict at all, by design.
 - Pausing a live version (M9) will need the monitor to take the lifecycle transition as
   well as the hold; that is deferred with live trading itself.

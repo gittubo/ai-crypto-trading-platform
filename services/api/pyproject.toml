@@ -256,10 +256,10 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
-# The monitoring policy and the health figures are pure functions of their inputs.
-name = "Monitoring policy and health are pure: no database, jobs, network or model clients"
+# The monitoring policy, the health figures and drift are pure functions of their inputs.
+name = "Monitoring policy, health and drift are pure: no database, jobs, network or model clients"
 type = "forbidden"
-source_modules = ["app.monitoring.policy", "app.monitoring.health"]
+source_modules = ["app.monitoring.policy", "app.monitoring.health", "app.monitoring.drift"]
 forbidden_modules = [
     "app.db",
     "app.jobs",

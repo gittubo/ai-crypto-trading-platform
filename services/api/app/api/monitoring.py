@@ -73,6 +73,34 @@ class BreachOut(BaseModel):
     detail: str
 
 
+class BaselineOut(BaseModel):
+    run_id: int
+    finished_at: datetime
+    test_bars: int
+    test_trades: int
+    expectancy_pct: Decimal | None
+    round_trip_cost_bps: Decimal
+
+
+class DriftOut(BaseModel):
+    """Paper results since the version entered paper trading (or the newest release),
+    against the walk-forward test windows of the backtest it was promoted on."""
+
+    basis: str
+    baseline: BaselineOut | None
+    no_baseline: str | None
+    since: datetime | None
+    paper_bars: int
+    paper_trades: int
+    expected_trades: Decimal | None
+    trades_per_100_bars: Decimal
+    expected_per_100_bars: Decimal | None
+    expectancy_pct: Decimal | None
+    expected_expectancy_pct: Decimal | None
+    cost_bps: Decimal | None
+    modelled_cost_bps: Decimal | None
+
+
 class VersionHealthOut(BaseModel):
     version_id: int
     strategy_id: int
@@ -97,6 +125,7 @@ class VersionHealthOut(BaseModel):
     consecutive_data_no_trades: int
     # Streaks, gap and drawdown are measured from the owner's newest release, if any.
     measured_since: datetime | None
+    drift: DriftOut | None
     # None when no verified policy is active: nothing was evaluated.
     breaches: list[BreachOut] | None
 
@@ -116,7 +145,7 @@ def _out(s: StoredMonitoringPolicy) -> PolicyOut:
         version=s.version,
         verified=s.verified,
         content_sha256=s.content_sha256,
-        policy=s.policy.model_dump(mode="json") if s.policy else None,
+        policy=s.policy.body() if s.policy else None,
         rationale=s.rationale,
         created_by=s.created_by,
         created_at=s.created_at,
@@ -128,9 +157,14 @@ def _breach(b: Breach) -> BreachOut:
 
 
 def _health(h: VersionHealth, found: list[Breach] | None) -> VersionHealthOut:
-    fields = {k: v for k, v in h.__dict__.items() if k not in ("as_of", "basis")}
+    fields = {k: v for k, v in h.__dict__.items() if k not in ("as_of", "basis", "drift")}
+    drift = None
+    if h.drift is not None:
+        d = h.drift
+        baseline = None if d.baseline is None else BaselineOut(**d.baseline.__dict__)
+        drift = DriftOut(**(d.__dict__ | {"baseline": baseline}))
     return VersionHealthOut(
-        **fields | {"open_instruments": list(h.open_instruments)},
+        **fields | {"open_instruments": list(h.open_instruments), "drift": drift},
         breaches=None if found is None else [_breach(b) for b in found],
     )
 
@@ -184,6 +218,8 @@ async def publish(
             )
     except MonitoringPolicyConflictError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     return _out(stored)
 
 

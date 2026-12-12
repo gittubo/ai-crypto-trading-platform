@@ -10,11 +10,12 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime
 from decimal import Decimal
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.monitoring.drift import Baseline, baseline_from_run
 from app.monitoring.health import DecisionRow, FillRow, VersionHealth, summarise
 from app.risk import holds
 from app.risk.account import account_state
@@ -33,7 +34,8 @@ _VERSIONS = """
     ORDER BY v.id
 """
 _FILLS = """
-    SELECT o.version_id, o.instrument, o.side, f.quantity, f.price, f.fee, f.filled_at
+    SELECT o.version_id, o.instrument, o.side, o.order_type, o.costs, f.quantity, f.price,
+           f.fee, f.filled_at
     FROM fills f JOIN orders o ON o.id = f.order_id
     WHERE o.version_id = ANY(:ids)
     ORDER BY f.id
@@ -55,6 +57,23 @@ _RELEASES = """
 _MARKS_AT = """
     SELECT positions FROM paper_account_snapshots WHERE as_of <= :t
     ORDER BY as_of DESC, id DESC LIMIT 1
+"""
+# When each version first entered paper trading, and the newest successful backtest that
+# had finished by then: the run whose walk-forward evidence the promotion rested on.
+_BASELINES = """
+    SELECT t.version_id, t.created_at AS entered, r.id AS run_id, r.finished_at, r.result,
+           r.costs, r.verdicts
+    FROM (
+        SELECT DISTINCT ON (version_id) version_id, created_at FROM strategy_transitions
+        WHERE to_state = 'paper_trading' AND version_id = ANY(:ids)
+        ORDER BY version_id, id
+    ) t
+    LEFT JOIN LATERAL (
+        SELECT id, finished_at, result, costs, verdicts FROM backtest_runs
+        WHERE version_id = t.version_id AND status = 'succeeded'
+          AND finished_at <= t.created_at
+        ORDER BY id DESC LIMIT 1
+    ) r ON true
 """
 _DECISION_COUNTS = """
     SELECT version_id, count(*) AS n FROM trade_decisions
@@ -79,6 +98,25 @@ async def _marks_at(conn: AsyncConnection, at: datetime) -> dict[str, Decimal]:
     return {p["instrument"]: Decimal(str(p["mark_price"])) for p in row.positions}
 
 
+def _crossing_bps(order_type: str, costs: dict[str, str]) -> Decimal:
+    """A limit fill is never crossed; market and stop fills pay half the spread and the
+    slippage of the order's cost model."""
+    if order_type == "limit":
+        return Decimal(0)
+    return Decimal(str(costs["half_spread_bps"])) + Decimal(str(costs["slippage_bps"]))
+
+
+def _baseline(row: Any) -> tuple[Baseline | None, str | None]:
+    if row.run_id is None:
+        return None, "no successful backtest had finished when it entered paper trading"
+    shown = any(
+        v["requirement"] == "walk_forward_evidence" and v["satisfied"] for v in row.verdicts
+    )
+    if not shown:
+        return None, f"backtest run {row.run_id} did not show walk-forward evidence"
+    return baseline_from_run(row.run_id, row.finished_at, row.result, row.costs), None
+
+
 async def version_health(conn: AsyncConnection, *, now: datetime) -> list[VersionHealth]:
     """The health of every monitored version at ``now``, ordered by version id."""
     versions = list(await conn.execute(text(_VERSIONS), {"states": sorted(PAPER_STATES)}))
@@ -88,7 +126,15 @@ async def version_health(conn: AsyncConnection, *, now: datetime) -> list[Versio
     fills: dict[int, list[FillRow]] = defaultdict(list)
     for r in await conn.execute(text(_FILLS), {"ids": ids}):
         fills[r.version_id].append(
-            FillRow(r.instrument, r.side, r.quantity, r.price, r.fee, r.filled_at)
+            FillRow(
+                r.instrument,
+                r.side,
+                r.quantity,
+                r.price,
+                r.fee,
+                r.filled_at,
+                _crossing_bps(r.order_type, r.costs),
+            )
         )
     decisions: dict[int, list[DecisionRow]] = defaultdict(list)
     rows = await conn.execute(text(_DECISIONS), {"ids": ids, "window": DECISION_WINDOW})
@@ -103,6 +149,12 @@ async def version_health(conn: AsyncConnection, *, now: datetime) -> list[Versio
         r.version_id: r.created_at for r in await conn.execute(text(_RELEASES), {"ids": ids})
     }
     marks_then = {vid: await _marks_at(conn, at) for vid, at in released.items()}
+    entered: dict[int, datetime] = {}
+    baselines: dict[int, tuple[Baseline | None, str | None]] = {}
+    for r in await conn.execute(text(_BASELINES), {"ids": ids}):
+        entered[r.version_id] = r.entered
+        baselines[r.version_id] = _baseline(r)
+    never = (None, "it never entered paper trading")
     return [
         summarise(
             version_id=v.id,
@@ -119,6 +171,9 @@ async def version_health(conn: AsyncConnection, *, now: datetime) -> list[Versio
             now=now,
             since=released.get(v.id),
             since_marks=marks_then.get(v.id),
+            paper_since=entered.get(v.id),
+            baseline=baselines.get(v.id, never)[0],
+            no_baseline=baselines.get(v.id, never)[1],
         )
         for v in versions
     ]

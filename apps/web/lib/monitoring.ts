@@ -6,7 +6,7 @@
 // empty field is an error, never a filled-in suggestion.
 
 import { parseDecimal } from "./risk.ts";
-import type { HoldEvent, MonitoringPolicy, VersionHealth } from "./types.ts";
+import type { DriftPolicy, HoldEvent, MonitoringPolicy, VersionHealth } from "./types.ts";
 
 export type ThresholdKey =
   | "hold_at_version_drawdown"
@@ -51,7 +51,45 @@ export const THRESHOLD_FIELDS: readonly ThresholdField[] = [
   },
 ];
 
-export type MonitoringForm = Record<ThresholdKey | "quote_currency", string>;
+export type DriftKey =
+  | "hold_at_expectancy_shortfall_pct"
+  | "hold_at_frequency_ratio"
+  | "hold_at_cost_excess_bps";
+
+type DriftField = { key: DriftKey; label: string; above: number; max: string; places: number };
+
+// Drift thresholds are optional: one left empty is measured and shown but never holds. The
+// minimum sample is required. Bounds from services/api/app/monitoring/policy.py.
+export const DRIFT_FIELDS: readonly DriftField[] = [
+  {
+    key: "hold_at_expectancy_shortfall_pct",
+    label: "Hold when paper expectancy per trade is this many points below the walk-forward",
+    above: 0,
+    max: "100",
+    places: 4,
+  },
+  {
+    key: "hold_at_frequency_ratio",
+    label: "Hold when paper trade frequency is off the walk-forward rate by this factor",
+    above: 1,
+    max: "100",
+    places: 2,
+  },
+  {
+    key: "hold_at_cost_excess_bps",
+    label: "Hold when paper cost per trade exceeds the modelled round trip by this many bps",
+    above: 0,
+    max: "1000",
+    places: 2,
+  },
+];
+
+export const MIN_TRADES_LABEL = "No drift verdict below this many paper trades";
+
+export type MonitoringForm = Record<
+  ThresholdKey | DriftKey | "quote_currency" | "min_trades",
+  string
+>;
 
 /** The form's values as a policy, or the first problem found. */
 export function buildMonitoringPolicy(
@@ -77,16 +115,35 @@ export function buildMonitoringPolicy(
       values[field.key] = d;
     }
   }
+  const minTrades = form.min_trades.trim();
+  if (minTrades === "") return { error: `${MIN_TRADES_LABEL}: required. There is no default.` };
+  const min = /^\d{1,5}$/.test(minTrades) ? Number(minTrades) : NaN;
+  if (!(min >= 1 && min <= 1000)) {
+    return { error: `${MIN_TRADES_LABEL}: a whole number from 1 to 1000.` };
+  }
+  const drift: DriftPolicy = { min_trades: min };
+  for (const field of DRIFT_FIELDS) {
+    const raw = form[field.key].trim();
+    if (raw === "") continue; // measured and shown, never holds
+    const d = parseDecimal(raw, field.max, field.places);
+    if (d === null || !(Number(d) > field.above)) {
+      return {
+        error: `${field.label}: above ${field.above}, at most ${field.max}, ${field.places} decimals.`,
+      };
+    }
+    drift[field.key] = d;
+  }
   const v = values as Record<ThresholdKey, string | number>;
   return {
     policy: {
-      contract_version: "1",
+      contract_version: "2",
       environment: "paper",
       quote_currency: currency,
       hold_at_version_drawdown: String(v.hold_at_version_drawdown),
       hold_at_consecutive_losses: Number(v.hold_at_consecutive_losses),
       hold_at_consecutive_data_no_trades: Number(v.hold_at_consecutive_data_no_trades),
       hold_at_decision_gap_bars: Number(v.hold_at_decision_gap_bars),
+      drift,
     },
   };
 }
@@ -95,6 +152,8 @@ export function buildMonitoringPolicy(
 export function monitoringForm(policy: MonitoringPolicy | null): MonitoringForm {
   const form = { quote_currency: policy?.quote_currency ?? "" } as MonitoringForm;
   for (const field of THRESHOLD_FIELDS) form[field.key] = policy ? String(policy[field.key]) : "";
+  form.min_trades = policy?.drift ? String(policy.drift.min_trades) : "";
+  for (const field of DRIFT_FIELDS) form[field.key] = policy?.drift?.[field.key] ?? "";
   return form;
 }
 
@@ -103,6 +162,9 @@ export const CONDITION_LABELS: Record<string, string> = {
   consecutive_losses: "Losing streak",
   data_no_trades: "No usable data",
   decision_gap: "No decisions",
+  drift_expectancy: "Drift: expectancy",
+  drift_frequency: "Drift: frequency",
+  drift_cost: "Drift: cost",
 };
 
 export function conditionLabel(condition: string | null): string {
@@ -133,6 +195,19 @@ export function breachText(h: Pick<VersionHealth, "breaches">): string {
   if (h.breaches === null) return "not evaluated";
   if (h.breaches.length === 0) return "none";
   return h.breaches.map((b) => `${conditionLabel(b.condition)} ${b.measured} ≥ ${b.threshold}`).join("; ");
+}
+
+/** One line setting paper results against the walk-forward expectation, sample first. */
+export function driftText(h: Pick<VersionHealth, "drift">): string {
+  const d = h.drift;
+  if (d === null) return "not measured";
+  if (d.baseline === null) return `no baseline: ${d.no_baseline ?? "unknown"}`;
+  return [
+    `${d.paper_trades} trades in ${d.paper_bars} bars (expected ${d.expected_trades ?? "?"})`,
+    `expectancy ${d.expectancy_pct ?? "–"}% vs ${d.expected_expectancy_pct ?? "–"}%`,
+    `cost ${d.cost_bps ?? "–"} vs ${d.modelled_cost_bps ?? "–"} bps`,
+    `baseline: backtest run ${d.baseline.run_id}`,
+  ].join("; ");
 }
 
 /** A positive version id typed by the owner. */

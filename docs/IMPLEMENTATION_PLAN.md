@@ -278,7 +278,11 @@ Slices ([ADR 0011](ADR/0011-monitoring-and-research-loop.md)):
   is delivered like any alert. With no usable policy it holds nothing and warns once per
   cause. An owner's release restarts the measurement. The `/monitoring` web page shows
   holds (with release), health and the policy (with a publish form, no defaults).
-- **D** Drift against the walk-forward expectation, with sample sizes stated.
+- **D ✅** Drift: paper trade frequency, expectancy per trade and cost per trade against the
+  walk-forward test windows of the backtest the version was promoted on, each with its
+  sample stated and no verdict below the policy's minimum trade count. Monitoring policy
+  contract 2 adds optional drift thresholds that the monitor holds on; contract 1 still
+  loads. Shown on `/monitoring` with the owner's drift form (no defaults).
 - **E** Research tasks that draft new versions only, and pause/retire recommendations.
 - **F** Version comparison, every figure labelled by basis.
 

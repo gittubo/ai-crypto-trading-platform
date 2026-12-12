@@ -4,6 +4,8 @@ import { test } from "node:test";
 import {
   breachText,
   buildMonitoringPolicy,
+  DRIFT_FIELDS,
+  driftText,
   conditionLabel,
   holdLine,
   type MonitoringForm,
@@ -21,19 +23,25 @@ const FORM: MonitoringForm = {
   hold_at_consecutive_losses: "4",
   hold_at_consecutive_data_no_trades: "12",
   hold_at_decision_gap_bars: "6",
+  min_trades: "20",
+  hold_at_expectancy_shortfall_pct: "0.5",
+  hold_at_frequency_ratio: "",
+  hold_at_cost_excess_bps: "",
 };
 
 test("a complete form builds a paper policy", () => {
   const built = buildMonitoringPolicy(FORM);
   assert.ok("policy" in built);
   assert.deepEqual(built.policy, {
-    contract_version: "1",
+    contract_version: "2",
     environment: "paper",
     quote_currency: "USD",
     hold_at_version_drawdown: "250.5",
     hold_at_consecutive_losses: 4,
     hold_at_consecutive_data_no_trades: 12,
     hold_at_decision_gap_bars: 6,
+    // An empty drift threshold is left out: measured, never holding.
+    drift: { min_trades: 20, hold_at_expectancy_shortfall_pct: "0.5" },
   });
 });
 
@@ -106,4 +114,84 @@ test("breaches distinguish none from not evaluated", () => {
 test("a version id is a positive whole number", () => {
   assert.equal(parseVersionId(" 12 "), 12);
   for (const bad of ["", "0", "-1", "1.5", "x"]) assert.equal(parseVersionId(bad), null, bad);
+});
+
+const EMPTY_DRIFT = {
+  basis: "simulated (paper) against backtest (walk-forward test windows)",
+  baseline: null,
+  no_baseline: null,
+  since: null,
+  paper_bars: 0,
+  paper_trades: 0,
+  expected_trades: null,
+  trades_per_100_bars: "0",
+  expected_per_100_bars: null,
+  expectancy_pct: null,
+  expected_expectancy_pct: null,
+  cost_bps: null,
+  modelled_cost_bps: null,
+};
+
+test("the drift sample is required and its thresholds are bounded", () => {
+  const missing = buildMonitoringPolicy({ ...FORM, min_trades: "" });
+  assert.ok("error" in missing && missing.error.includes("no default"));
+  for (const value of ["0", "1001", "2.5"]) {
+    assert.ok("error" in buildMonitoringPolicy({ ...FORM, min_trades: value }), value);
+  }
+  for (const [key, value] of [
+    ["hold_at_frequency_ratio", "1"],
+    ["hold_at_frequency_ratio", "100.01"],
+    ["hold_at_expectancy_shortfall_pct", "0"],
+    ["hold_at_cost_excess_bps", "1000.5"],
+  ] as const) {
+    assert.ok("error" in buildMonitoringPolicy({ ...FORM, [key]: value }), `${key}=${value}`);
+  }
+  assert.equal(DRIFT_FIELDS.length, 3);
+});
+
+test("a contract 1 policy fills the form with an empty drift section", () => {
+  const form = monitoringForm({
+    contract_version: "1",
+    environment: "paper",
+    quote_currency: "USD",
+    hold_at_version_drawdown: "1",
+    hold_at_consecutive_losses: 1,
+    hold_at_consecutive_data_no_trades: 1,
+    hold_at_decision_gap_bars: 1,
+  });
+  assert.equal(form.min_trades, "");
+  assert.equal(form.hold_at_frequency_ratio, "");
+});
+
+test("drift reads sample first, or says why there is no baseline", () => {
+  assert.equal(driftText({ drift: null }), "not measured");
+  assert.equal(
+    driftText({ drift: { ...EMPTY_DRIFT, no_baseline: "it never entered paper trading" } }),
+    "no baseline: it never entered paper trading",
+  );
+  const text = driftText({
+    drift: {
+      ...EMPTY_DRIFT,
+      baseline: {
+        run_id: 7,
+        finished_at: "2024-01-01T00:00:00Z",
+        test_bars: 100,
+        test_trades: 50,
+        expectancy_pct: "0.5",
+        round_trip_cost_bps: "40",
+      },
+      paper_trades: 2,
+      paper_bars: 10,
+      expected_trades: "5",
+      expectancy_pct: "-0.1",
+      expected_expectancy_pct: "0.5",
+      cost_bps: "42",
+      modelled_cost_bps: "40",
+    },
+  });
+  assert.equal(
+    text,
+    "2 trades in 10 bars (expected 5); expectancy -0.1% vs 0.5%; " +
+      "cost 42 vs 40 bps; baseline: backtest run 7",
+  );
 });
