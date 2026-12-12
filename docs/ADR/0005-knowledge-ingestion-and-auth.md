@@ -50,6 +50,14 @@ database access: `create-owner` (password read from the TTY or stdin, never argv
 TOTP URI is printed once), `reset-owner-mfa` (new secret, all sessions revoked),
 `create-agent-token`, `revoke-agent-token`.
 
+**Password change (added after M8).** `POST /auth/password` (owner only) takes the
+current password, the new password and a fresh TOTP code. It re-authenticates first (403
+on failure, nothing changed), applies the password policy, refuses reuse of the current
+password, and revokes every other session; the calling session stays signed in. The audit
+entry `auth.password_changed` carries no secret. A forgotten password is still a CLI
+matter. Request-validation errors (422) list only `loc`, `msg` and `type`: FastAPI's
+default echoed the submitted body, which could include a password.
+
 **Web access.** The browser talks only to the Next.js origin, which proxies `/api/*` to
 the API (slice E). The session cookie is therefore first-party, and the API keeps CORS
 credentialed requests disabled.

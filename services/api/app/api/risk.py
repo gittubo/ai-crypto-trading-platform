@@ -5,8 +5,8 @@ Every route is owner-only: agent tokens are never the owner, and no scope grants
 access. Engaging the kill switch needs nothing more. Publishing a policy, releasing the
 switch, releasing a hold, funding the paper account and acknowledging an alert also
 re-authenticate with the owner's password and a fresh TOTP code.
-The credentials are unconstrained strings in the request model, so a validation error can
-never echo them; ``authenticate_owner`` does the checking.
+The credentials are unconstrained strings in the request model, and the app's 422 handler
+never echoes input (``app.main``); ``authenticate_owner`` does the checking.
 """
 
 from __future__ import annotations

@@ -120,6 +120,50 @@ async def logout(
     response.delete_cookie(SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="strict")
 
 
+class PasswordChange(BaseModel):
+    # Unconstrained strings: a validation error must never echo a password back.
+    current_password: str
+    new_password: str
+    totp_code: str
+
+
+@router.post("/password", status_code=status.HTTP_204_NO_CONTENT)
+async def change_password(
+    body: PasswordChange,
+    principal: OwnerPrincipal,
+    request: Request,
+    engine: Annotated[AsyncEngine, Depends(get_engine)],
+    keys: Annotated[AuthKeys, Depends(get_auth_keys)],
+) -> None:
+    """The owner's new password, after the current one and a fresh TOTP code. Every other
+    session ends; this one stays."""
+    async with engine.begin() as conn:  # its own transaction: failure counters are kept
+        outcome = await service.authenticate_owner(
+            conn,
+            keys,
+            name=principal.name,
+            password=body.current_password,
+            totp_code=body.totp_code,
+            now=utcnow(),
+            client=_client(request),
+            event="reauth",
+        )
+    if isinstance(outcome, AuthError) or outcome != principal.id:
+        log.warning("auth.password_change_refused")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "re-authentication failed")
+    try:
+        async with engine.begin() as conn:
+            await service.change_owner_password(
+                conn,
+                principal,
+                current_password=body.current_password,
+                new_password=body.new_password,
+            )
+    except service.PasswordPolicyError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    log.info("auth.password_changed")
+
+
 @router.get("/session", response_model=SessionResponse)
 async def session_info(
     principal: CurrentPrincipal,

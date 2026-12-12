@@ -60,7 +60,7 @@ Acceptance criteria:
 
 | Gap | Why it matters |
 |---|---|
-| No password-change route for the owner | A suspected password leak can only be contained (TOTP is still required, and `reset-owner-mfa` ends every session), not fixed. Needed before live |
+| ~~No password-change route for the owner~~ | ✅ Closed: `POST /auth/password` (re-authenticates, ends other sessions; ADR 0005). API only; there is no web form yet |
 
 ## 4. What happens next
 

@@ -187,6 +187,36 @@ async def reset_owner_mfa(conn: AsyncConnection, keys: AuthKeys, *, name: str) -
     return pyotp.TOTP(secret).provisioning_uri(name=name, issuer_name=TOTP_ISSUER)
 
 
+async def change_owner_password(
+    conn: AsyncConnection, principal: Principal, *, current_password: str, new_password: str
+) -> None:
+    """Replace the owner's password and end every other session. The caller has already
+    re-authenticated the owner with ``current_password`` and a fresh TOTP code; it is
+    passed here only to refuse reusing it. Neither password is logged or audited."""
+    if principal.kind is not PrincipalKind.OWNER:
+        raise AuthError("only the owner has a password")
+    check_password_policy(new_password)
+    if secrets.compare_digest(new_password.encode(), current_password.encode()):
+        raise PasswordPolicyError("the new password must differ from the current one")
+    await conn.execute(
+        text("UPDATE owner_credentials SET password_hash = :h WHERE principal_id = :id"),
+        {"h": _hasher.hash(new_password), "id": principal.id},
+    )
+    await conn.execute(
+        text(
+            "UPDATE sessions SET revoked_at = now() WHERE principal_id = :p "
+            "AND revoked_at IS NULL AND id IS DISTINCT FROM :keep"
+        ),
+        {"p": principal.id, "keep": principal.session_id},
+    )
+    await audit(
+        conn,
+        actor=principal.name,
+        action="auth.password_changed",
+        payload={"principal_id": principal.id, "kept_session_id": principal.session_id},
+    )
+
+
 def _matching_totp_step(secret: str, code: str, now: datetime) -> int | None:
     """The time step whose code equals ``code`` within ±1 step of ``now``, else None."""
     if not (len(code) == 6 and code.isdigit()):

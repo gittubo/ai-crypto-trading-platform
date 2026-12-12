@@ -36,7 +36,7 @@ Act on suspicion; do not wait for proof. Commands run from `services/api`.
 | What may be exposed | Do this |
 |---|---|
 | Owner TOTP secret or device | `uv run --env-file ../../.env python -m app.cli reset-owner-mfa --username <owner>`: issues a new secret and ends all sessions |
-| Owner password | Signing in also needs a TOTP code, so a password alone does not let anyone in. Run `reset-owner-mfa` as above to end every session. **Gap:** there is no password-change route yet; it is listed in the [M9 readiness review](../M9_READINESS.md) |
+| Owner password | Signing in also needs a TOTP code, so a password alone does not let anyone in. Change it with `POST /auth/password` (current password, new password and a fresh TOTP code); every other session ends. If the TOTP secret may also be exposed, run `reset-owner-mfa` as above first |
 | An agent token | `uv run --env-file ../../.env python -m app.cli revoke-agent-token --prefix tpa_xxxxxxxx` |
 | `APP_SECRET_KEY` | replace it in `.env` and restart. It encrypts the stored TOTP secret, so run `reset-owner-mfa` straight after |
 | `ANTHROPIC_API_KEY` | revoke it in the provider's console, set a new one in `.env`, restart |

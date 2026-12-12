@@ -9,7 +9,9 @@ from contextlib import asynccontextmanager
 
 import structlog
 from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.auth import router as auth_router
 from app.api.comparison import router as comparison_router
@@ -34,6 +36,17 @@ from app.knowledge.llm import llm_from_settings
 log = get_logger(__name__)
 
 REQUEST_ID_HEADER = "X-Request-ID"
+
+
+async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    """A 422 that says where and why, never what was sent. FastAPI's default echoes each
+    error's ``input``, which for a missing field is the whole body: with a password beside
+    it, that would hand the password back and into any log of the response."""
+    errors = [
+        {"loc": list(e.get("loc", ())), "msg": e.get("msg", ""), "type": e.get("type", "")}
+        for e in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": errors})
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -66,6 +79,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url=None if is_production else "/openapi.json",
     )
     app.state.settings = settings
+    app.add_exception_handler(RequestValidationError, _validation_error)  # type: ignore[arg-type]
     app.state.blob_store = LocalBlobStore(settings.blob_storage_dir)
     app.state.embedder = build_embedder(
         settings.embedding_provider.value, settings.embedding_model, settings.model_cache_dir
