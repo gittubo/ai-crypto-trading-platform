@@ -109,6 +109,18 @@ the plain alternative to running the strategy at all. It reports `beats_buy_and_
 and `beats_no_trade` on net return after costs. Neither is evidence by itself; §4
 decides what is. Comparing a result against bars it was not computed on is refused.
 
+**Capacity (added before M9, engine version 3).** Every comparison also carries
+`capacity`: each entry and exit fill's quantity as a percentage of the traded volume of
+the bar it filled in, reported as the maximum and the median, at the run's starting
+equity. Fills in bars with no recorded volume are counted and called out, because they
+could not have happened as simulated. Participation grows in proportion to account size;
+a caveat says so. Stored runs carry it in each evaluation (`capacity`). This is a
+measurement only. A participation limit is a risk-policy number for the owner (D6), and
+the pre-trade check that enforces it is M9 work. Tests in `tests/quant/test_metrics.py`
+work it by hand (5% and 10% gives a maximum of 10 and a median of 7.5), cover a fill in
+an empty bar and a run with no trades, and check that it rides with `compare`. The
+negative gate (measuring the entry bar twice instead of the exit bar) fails.
+
 Tests: `tests/quant/test_metrics.py`, 9 tests:
 - hand-checked metrics for a losing trade, drawdown depth and duration, annualisation,
   and Sharpe and Sortino;

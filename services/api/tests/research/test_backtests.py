@@ -201,7 +201,7 @@ def test_a_run_charges_its_trials_first_then_earns_evidence(owner: REnv) -> None
     assert run["status"] == "queued" and run["label"] == "backtest"
     assert run["trial_count"] == TRIALS and run["first_ordinal"] == 1
     assert run["costs"] == {"fee_bps": 10.0, "half_spread_bps": 5.0, "slippage_bps": 5.0}
-    assert (run["engine_version"], run["policy_version"]) == ("2", "1")
+    assert (run["engine_version"], run["policy_version"]) == ("3", "1")
     assert run["code_revision"] is None
     assert len(run["snapshot_sha256"]) == 64 and len(run["spec_hash"]) == 64
     # Charged before anything ran: every trial exists, registered.
@@ -218,6 +218,9 @@ def test_a_run_charges_its_trials_first_then_earns_evidence(owner: REnv) -> None
     assert result["split"]["out_of_sample"]["strategy"]["net_return_pct"] > 0
     assert result["trials"] == TRIALS
     assert "best of 2 configurations" in result["split"]["caveats"][0]
+    held_out = result["split"]["out_of_sample"]["capacity"]
+    assert held_out["label"] == "backtest" and held_out["fills"] > 0
+    assert held_out["max_participation_pct"] >= held_out["median_participation_pct"] > 0
 
     # The latest run's verdicts are what the lifecycle now sees.
     for source, target in (

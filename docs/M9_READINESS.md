@@ -53,7 +53,7 @@ Acceptance criteria:
 | Paper-forward results over a meaningful period | ✅ | Paper evidence policy v1: 30 days, 15 closed trades, positive net after fees (ADR 0011 §9). Thresholds chosen by Claude; the owner may ask for stricter ones |
 | Correct execution and reconciliation, no unresolved critical defects | 🟡 | Paper reconciliation raises alerts, and an open halting alert blocks review (slice G). Live reconciliation needs a venue |
 | No dependency on unrealistic fills | ✅ | No fills at touch without trade-through (A9) |
-| Capacity and liquidity | ❌ | Not measured. Needs order size against traded volume per bar before live |
+| Capacity and liquidity | 🟡 | Measured: every backtest reports each fill's share of its bar's volume (ADR 0007 §3, engine 3). Still needed: a participation limit in the risk policy (owner number, D6) and its pre-trade check |
 | Thresholds declared before the evaluation window | ✅ | Policies are versioned and every result names the version it was judged by |
 
 ## 3a. Other gaps found while writing the runbooks

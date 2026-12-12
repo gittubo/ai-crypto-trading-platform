@@ -61,6 +61,57 @@ class Metrics:
     caveats: tuple[str, ...]
 
 
+CAPACITY_CAVEAT: Final = (
+    "Participation is the order's quantity over the whole bar's traded volume on the data "
+    "source, at the backtest's starting equity. It grows in proportion to account size, and "
+    "a fill that takes a large share of a bar would move the price more than the cost model "
+    "assumes."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Capacity:
+    """How much of each fill bar's traded volume the strategy's orders would have taken."""
+
+    label: Literal["backtest"]
+    initial_equity: float
+    fills: int  # entries and exits
+    max_participation_pct: float | None  # None when no fill had volume to compare with
+    median_participation_pct: float | None
+    fills_on_empty_bars: int  # a fill in a bar with no recorded volume: not a realistic fill
+    caveats: tuple[str, ...]
+
+
+def capacity(result: BacktestResult, bars: Sequence[Bar]) -> Capacity:
+    """Each fill's quantity as a share of the volume of the bar it filled in."""
+    if len(bars) != len(result.equity):
+        raise ValueError("the result was not computed on these bars")
+    shares: list[float] = []
+    empty = 0
+    for t in result.trades:
+        for index in (t.entry_index, t.exit_index):
+            volume = bars[index].volume
+            if volume > 0:
+                shares.append(t.quantity / volume * 100)
+            else:
+                empty += 1
+    caveats = [CAPACITY_CAVEAT]
+    if empty:
+        caveats.append(
+            f"{empty} fills fell in bars with no recorded volume: those fills could not have "
+            "happened as simulated."
+        )
+    return Capacity(
+        label="backtest",
+        initial_equity=result.initial_equity,
+        fills=2 * len(result.trades),
+        max_participation_pct=max(shares) if shares else None,
+        median_participation_pct=statistics.median(shares) if shares else None,
+        fills_on_empty_bars=empty,
+        caveats=tuple(caveats),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Comparison:
     """A strategy and its baselines, on the same bars and under the same costs."""
@@ -71,6 +122,7 @@ class Comparison:
     costs: CostModel
     beats_buy_and_hold: bool  # higher net return after costs; not evidence on its own
     beats_no_trade: bool
+    capacity: Capacity  # the strategy's fills only
 
 
 def compute_metrics(result: BacktestResult, timeframe: str, subject: str = "strategy") -> Metrics:
@@ -235,6 +287,7 @@ def compare(result: BacktestResult, bars: Sequence[Bar], timeframe: str) -> Comp
         costs=costs,
         beats_buy_and_hold=strategy.net_return_pct > held.net_return_pct,
         beats_no_trade=strategy.net_return_pct > 0,
+        capacity=capacity(result, bars),
     )
 
 

@@ -3,6 +3,7 @@ and baselines run on the same bars under the same costs."""
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import statistics
 
@@ -10,9 +11,11 @@ import pytest
 
 from app.quant.backtest import BacktestResult, CostModel, run_backtest
 from app.quant.metrics import (
+    CAPACITY_CAVEAT,
     RATIO_CAVEAT,
     WIN_RATE_CAVEAT,
     buy_and_hold,
+    capacity,
     compare,
     compute_metrics,
     no_trade,
@@ -151,3 +154,50 @@ def test_no_trade_is_flat() -> None:
     m = compute_metrics(no_trade(50, FREE), "1h", "no_trade")
     assert (m.net_return_pct, m.exposure_pct, m.turnover, m.trade_count) == (0, 0, 0, 0)
     assert m.win_rate_pct is None and m.profit_factor is None and m.sharpe is None
+
+
+# --- capacity -----------------------------------------------------------------------------
+
+
+def with_volumes(series: list[Bar], volumes: list[float]) -> list[Bar]:
+    return [dataclasses.replace(b, volume=v) for b, v in zip(series, volumes, strict=True)]
+
+
+def test_capacity_is_each_fill_over_its_bars_volume() -> None:
+    series = bars(*LEAD, (100, 100, 97, 97))
+    result = run_backtest(make_spec(), series, FREE)
+    [trade] = result.trades
+    assert trade.quantity == pytest.approx(50)  # half of 10,000 at 100
+    assert trade.entry_index != trade.exit_index
+    volumes = [1.0] * len(series)
+    volumes[trade.entry_index], volumes[trade.exit_index] = 1_000.0, 500.0
+    cap = capacity(result, with_volumes(series, volumes))
+    assert (cap.label, cap.fills, cap.fills_on_empty_bars) == ("backtest", 2, 0)
+    assert cap.max_participation_pct == pytest.approx(10)  # 50 of 500
+    assert cap.median_participation_pct == pytest.approx(7.5)  # 5 and 10
+    assert cap.initial_equity == 10_000 and CAPACITY_CAVEAT in cap.caveats
+
+
+def test_a_fill_in_a_bar_without_volume_is_called_out() -> None:
+    series = bars(*LEAD, (100, 100, 97, 97))
+    result = run_backtest(make_spec(), series, FREE)
+    [trade] = result.trades
+    volumes = [1_000.0] * len(series)
+    volumes[trade.exit_index] = 0.0
+    cap = capacity(result, with_volumes(series, volumes))
+    assert cap.fills_on_empty_bars == 1
+    assert cap.max_participation_pct == pytest.approx(5)  # only the entry can be measured
+    assert any("no recorded volume" in c for c in cap.caveats)
+
+
+def test_no_trades_means_nothing_to_measure() -> None:
+    cap = capacity(curve_result([100, 100], 100, 100), bars((1, 1, 1, 1), (1, 1, 1, 1)))
+    assert (cap.fills, cap.max_participation_pct, cap.median_participation_pct) == (0, None, None)
+
+
+def test_capacity_rides_with_the_comparison_and_checks_its_bars() -> None:
+    series = lcg_bars(400)
+    result = run_backtest(make_spec(), series, FREE)
+    assert compare(result, series, "1h").capacity == capacity(result, series)
+    with pytest.raises(ValueError, match="not computed on these bars"):
+        capacity(result, series[:-1])

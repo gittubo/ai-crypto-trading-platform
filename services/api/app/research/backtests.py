@@ -265,6 +265,7 @@ def _evaluation(e: Evaluation, bars: Sequence[Bar]) -> dict[str, Any]:
         "buy_and_hold_net_return_pct": c.buy_and_hold.net_return_pct,
         "no_trade_net_return_pct": c.no_trade.net_return_pct,
         "beats_buy_and_hold": c.beats_buy_and_hold,
+        "capacity": asdict(c.capacity),
     }
 
 
