@@ -54,7 +54,8 @@ TOTP URI is printed once), `reset-owner-mfa` (new secret, all sessions revoked),
 current password, the new password and a fresh TOTP code. It re-authenticates first (403
 on failure, nothing changed), applies the password policy, refuses reuse of the current
 password, and revokes every other session; the calling session stays signed in. The audit
-entry `auth.password_changed` carries no secret. A forgotten password is still a CLI
+entry `auth.password_changed` carries no secret. The web Account page (`/account`) is the
+form for it; it clears every field on submit. A forgotten password is still a CLI
 matter. Request-validation errors (422) list only `loc`, `msg` and `type`: FastAPI's
 default echoed the submitted body, which could include a password.
 

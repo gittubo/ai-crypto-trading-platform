@@ -60,7 +60,7 @@ Acceptance criteria:
 
 | Gap | Why it matters |
 |---|---|
-| ~~No password-change route for the owner~~ | ✅ Closed: `POST /auth/password` (re-authenticates, ends other sessions; ADR 0005). API only; there is no web form yet |
+| ~~No password-change route for the owner~~ | ✅ Closed: `POST /auth/password` (re-authenticates, ends other sessions; ADR 0005), and the web Account page |
 
 ## 4. What happens next
 
