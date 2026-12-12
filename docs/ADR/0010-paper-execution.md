@@ -379,7 +379,7 @@ A pass runs these steps:
 
 Repeated findings count occurrences on the open alert. Reconciliation never cancels,
 sends or sells anything for a finding: it reports, and the owner decides (CLAUDE.md §9).
-The execution worker (§13) runs it once a minute.
+The execution worker (§13) runs it once a minute. What to do about each finding is in [the reconciliation runbook](../runbooks/reconciliation.md).
 
 ## 12. Telegram delivery (slice D3)
 

@@ -27,8 +27,8 @@ Legend: ✅ met and tested · 🟡 partly met · ❌ not built · 👤 owner dec
 | Very small, explicitly capped capital | 👤 | Caps come from the D6 policy. M9 must add a live-account allocation cap that sizing cannot exceed |
 | Independent monitoring | 🟡 | Monitor, holds, drift and alerts work for paper versions (ADR 0011). Live states are not yet monitored (ADR 0011 §2, "pause it (M9)") |
 | Tested kill switch | 🟡 | Append-only, DB-backed, fails closed, checked before every order, with CLI and SQL routes ([runbook](runbooks/kill-switch.md)). The exchange-side backstop (revoke key) cannot be tested until a venue exists |
-| Incident runbook | ❌ | Not written. Runbooks exist for kill switch, backup/restore and market data |
-| Reconciliation runbook | ❌ | Paper reconciliation is built and tested (ADR 0010 §11); a runbook for acting on its findings against a real venue is not written |
+| Incident runbook | 🟡 | [Written](runbooks/incident-response.md) for the paper platform; its **Live (M9)** steps need the venue |
+| Reconciliation runbook | 🟡 | [Written](runbooks/reconciliation.md) for each finding kind; venue console paths, trade-history export and a testnet drill need the venue |
 
 Acceptance criteria:
 
@@ -55,6 +55,12 @@ Acceptance criteria:
 | No dependency on unrealistic fills | ✅ | No fills at touch without trade-through (A9) |
 | Capacity and liquidity | ❌ | Not measured. Needs order size against traded volume per bar before live |
 | Thresholds declared before the evaluation window | ✅ | Policies are versioned and every result names the version it was judged by |
+
+## 3a. Other gaps found while writing the runbooks
+
+| Gap | Why it matters |
+|---|---|
+| No password-change route for the owner | A suspected password leak can only be contained (TOTP is still required, and `reset-owner-mfa` ends every session), not fixed. Needed before live |
 
 ## 4. What happens next
 
