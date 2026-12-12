@@ -186,7 +186,7 @@ OWNER_HOLD = {"a": "hold", "s": "owner", "c": None, "k": "owner"}
         ),
         ([OWNER_HOLD], "UPDATE strategy_holds SET reason = 'x'", {}, "UPDATE is not allowed"),
         ([OWNER_HOLD], "DELETE FROM strategy_holds", {}, "DELETE is not allowed"),
-        ([OWNER_HOLD], "TRUNCATE strategy_holds", {}, "TRUNCATE is not allowed"),
+        ([OWNER_HOLD], "TRUNCATE strategy_holds CASCADE", {}, "TRUNCATE is not allowed"),
     ],
 )
 def test_the_database_guards_holds(

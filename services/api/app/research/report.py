@@ -19,10 +19,10 @@ from typing import Any, Final
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.auth.service import Principal, Scope
-from app.research import backtests, drafting, ledger, registry
+from app.research import backtests, drafting, ledger, registry, tasks
 from app.research.lifecycle import EXPLANATIONS, RULES, Refusal, Requirement, decide
 
-REPORT_VERSION: Final = "1"
+REPORT_VERSION: Final = "2"
 NO_RESULTS: Final = (
     "No backtest, paper-trading or live result exists for this strategy. Paper trading "
     "arrives with M7. Nothing in this report is evidence that the strategy works."
@@ -158,6 +158,23 @@ async def build_report(
                 "evidence": [_evidence(e, may_read) for e in h.evidence],
             }
             for h in await ledger.list_hypotheses(conn, strategy_id)
+        ],
+        "research_tasks": [
+            {
+                "id": t.id,
+                "version_number": t.version_number,
+                "hypothesis_id": t.hypothesis_id,
+                "condition": t.condition,
+                "breaches": list(t.breaches),
+                "basis": t.basis,
+                "status": t.status,
+                "outcome": t.outcome,
+                "close_reason": t.close_reason,
+                "created_at": t.created_at,
+                "closed_at": t.closed_at,
+                "caveat": tasks.CAVEAT,
+            }
+            for t in await tasks.list_tasks(conn, strategy_id)
         ],
         "knowledge_text_included": may_read,
         "ledger": {
@@ -333,6 +350,26 @@ def render_markdown(report: dict[str, Any]) -> str:
                 out.append(f"  > {_line(e['quote'])}")
             else:
                 out.append("  (cited text withheld: this reader may not read the knowledge base)")
+    out += ["", "## Research tasks from monitoring"]
+    if not report["research_tasks"]:
+        out += ["", "None opened."]
+    else:
+        out += ["", f"_{tasks.CAVEAT} Measured in simulated (paper) trading._"]
+    for t in report["research_tasks"]:
+        state = t["status"] if t["outcome"] is None else f"closed, {t['outcome']}"
+        out += [
+            "",
+            f"### Task {t['id']}: version {t['version_number']}, {t['condition']}",
+            "",
+            f"- Status: {state}; hypothesis {t['hypothesis_id']}; opened {_when(t['created_at'])}",
+            *(
+                f"- {_line(b['condition'])}: {_line(b['detail'])} (threshold "
+                f"{_line(b['threshold'])})"
+                for b in t["breaches"]
+            ),
+        ]
+        if t["close_reason"]:
+            out.append(f"- Closed {_when(t['closed_at'])}: {_line(t['close_reason'])}")
     ledger_part = report["ledger"]
     out += [
         "",

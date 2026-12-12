@@ -6,7 +6,15 @@
 // empty field is an error, never a filled-in suggestion.
 
 import { parseDecimal } from "./risk.ts";
-import type { DriftPolicy, HoldEvent, MonitoringPolicy, VersionHealth } from "./types.ts";
+import type {
+  DriftPolicy,
+  HoldEvent,
+  MonitoringPolicy,
+  Recommendation,
+  ResearchTask,
+  TaskOutcome,
+  VersionHealth,
+} from "./types.ts";
 
 export type ThresholdKey =
   | "hold_at_version_drawdown"
@@ -214,4 +222,40 @@ export function driftText(h: Pick<VersionHealth, "drift">): string {
 export function parseVersionId(text: string): number | null {
   const value = text.trim();
   return /^[1-9]\d{0,15}$/.test(value) ? Number(value) : null;
+}
+
+// -- research tasks (slice E) --------------------------------------------------------------
+
+export const ACTION_LABELS: Record<Recommendation["action"], string> = {
+  pause: "Pause it (it is live)",
+  keep_held: "Keep it held while the research is open",
+  release: "Release the hold",
+  retire: "Retire the version",
+  decide: "Your call: release or retire",
+};
+
+export const OUTCOMES: readonly TaskOutcome[] = ["confirmed", "refuted", "inconclusive"];
+
+export function taskLine(t: ResearchTask): string {
+  const state = t.status === "open" ? "open" : `closed, ${t.outcome}`;
+  return (
+    `Task ${t.id}: strategy ${t.strategy_id} v${t.version_number}, ` +
+    `${conditionLabel(t.condition)} (${state}; hypothesis ${t.hypothesis_id})`
+  );
+}
+
+/** The close request for an open task, or what is wrong with the form. */
+export function closeRequest(
+  open: readonly Pick<ResearchTask, "id" | "status">[],
+  taskId: string,
+  outcome: string,
+  reason: string,
+): { path: string; body: { outcome: TaskOutcome; reason: string } } | string {
+  const id = Number(taskId);
+  if (!open.some((t) => t.id === id && t.status === "open")) return "Choose an open task.";
+  if (!(OUTCOMES as readonly string[]).includes(outcome)) return "Choose an outcome.";
+  const text = reason.trim();
+  if (!text) return "Give a reason.";
+  if (text.length > 2000) return "The reason is limited to 2000 characters.";
+  return { path: `/research/tasks/${id}/close`, body: { outcome: outcome as TaskOutcome, reason: text } };
 }

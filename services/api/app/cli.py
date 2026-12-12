@@ -58,6 +58,7 @@ from app.market_data.snapshots import create_snapshot, get_snapshot, load_snapsh
 from app.market_data.types import Interval, floor_to_interval
 from app.research.backtests import Backtester
 from app.research.drafting import SpecDrafter
+from app.research.tasks import FindingResearcher
 from app.risk import kill_switch
 from app.strategies.spec import json_schema_text
 
@@ -341,6 +342,7 @@ async def _run(args: argparse.Namespace) -> int:
                     **knowledge.handlers(),
                     **Backtester().handlers(),
                     **decisions.handlers(),
+                    **FindingResearcher().handlers(),
                 }
                 llm = llm_from_settings(settings)
                 if llm is not None:  # AI runs stay queued until a model is configured

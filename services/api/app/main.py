@@ -14,11 +14,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.auth import router as auth_router
 from app.api.decisions import router as decisions_router
 from app.api.drafts import router as drafts_router
+from app.api.drafts import task_router as task_drafts_router
 from app.api.execution import router as execution_router
 from app.api.health import router as health_router
 from app.api.knowledge import router as knowledge_router
 from app.api.monitoring import router as monitoring_router
 from app.api.research import router as research_router
+from app.api.research_tasks import router as research_tasks_router
 from app.api.risk import router as risk_router
 from app.api.strategies import router as strategies_router
 from app.core.config import AppEnv, Settings, get_settings
@@ -112,7 +114,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(knowledge_router)
     app.include_router(strategies_router)
     app.include_router(research_router)
+    app.include_router(research_tasks_router)
     app.include_router(drafts_router)
+    app.include_router(task_drafts_router)
     app.include_router(decisions_router)
     app.include_router(risk_router)
     app.include_router(execution_router)

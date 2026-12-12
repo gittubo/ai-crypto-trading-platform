@@ -283,7 +283,12 @@ Slices ([ADR 0011](ADR/0011-monitoring-and-research-loop.md)):
   sample stated and no verdict below the policy's minimum trade count. Monitoring policy
   contract 2 adds optional drift thresholds that the monitor holds on; contract 1 still
   loads. Shown on `/monitoring` with the owner's drift form (no defaults).
-- **E** Research tasks that draft new versions only, and pause/retire recommendations.
+- **E ✅** Research tasks: each monitor hold records an append-only finding and opens a
+  hypothesis and a research task (as the `research-desk` system principal, no model
+  call), stated as an observed association, not a cause. From an open task an AI draft of
+  a child of the version under research may be requested; the running version is never
+  changed. The owner closes tasks with an outcome; advisory pause, keep-held, release and
+  retire recommendations follow, and change nothing themselves.
 - **F** Version comparison, every figure labelled by basis.
 
 ### M9: Live spot pilot (separate readiness review)

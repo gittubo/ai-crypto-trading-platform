@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  ACTION_LABELS,
   breachText,
+  closeRequest,
   buildMonitoringPolicy,
   DRIFT_FIELDS,
   driftText,
@@ -12,9 +14,10 @@ import {
   monitoringForm,
   monitoringUnavailable,
   parseVersionId,
+  taskLine,
   THRESHOLD_FIELDS,
 } from "./monitoring.ts";
-import type { HoldEvent, MonitoringPolicy } from "./types.ts";
+import type { HoldEvent, MonitoringPolicy, ResearchTask } from "./types.ts";
 
 // Test values only. They are not recommended thresholds: those are the owner's to set.
 const FORM: MonitoringForm = {
@@ -194,4 +197,39 @@ test("drift reads sample first, or says why there is no baseline", () => {
     "2 trades in 10 bars (expected 5); expectancy -0.1% vs 0.5%; " +
       "cost 42 vs 40 bps; baseline: backtest run 7",
   );
+});
+
+const TASK = {
+  id: 4,
+  strategy_id: 1,
+  version_number: 2,
+  condition: "drift_cost",
+  status: "open",
+  outcome: null,
+  hypothesis_id: 9,
+} as unknown as ResearchTask;
+
+test("a task line names the version, the condition and the state", () => {
+  assert.match(taskLine(TASK), /^Task 4: strategy 1 v2, .+ \(open; hypothesis 9\)$/);
+  const closed = { ...TASK, status: "closed", outcome: "refuted" } as ResearchTask;
+  assert.match(taskLine(closed), /closed, refuted/);
+});
+
+test("a close request needs an open task, an outcome and a reason", () => {
+  const open = [TASK];
+  assert.equal(closeRequest(open, "5", "refuted", "x"), "Choose an open task.");
+  assert.equal(closeRequest([{ id: 4, status: "closed" }], "4", "refuted", "x"), "Choose an open task.");
+  assert.equal(closeRequest(open, "4", "maybe", "x"), "Choose an outcome.");
+  assert.equal(closeRequest(open, "4", "refuted", "  "), "Give a reason.");
+  assert.equal(closeRequest(open, "4", "refuted", "x".repeat(2001)), "The reason is limited to 2000 characters.");
+  assert.deepEqual(closeRequest(open, "4", "confirmed", " seen "), {
+    path: "/research/tasks/4/close",
+    body: { outcome: "confirmed", reason: "seen" },
+  });
+});
+
+test("every recommended action has a label", () => {
+  for (const action of ["pause", "keep_held", "release", "retire", "decide"] as const) {
+    assert.ok(ACTION_LABELS[action].length > 0);
+  }
 });

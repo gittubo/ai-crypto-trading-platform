@@ -189,7 +189,7 @@ def test_a_valid_draft_becomes_a_draft_version_with_provenance(owner: REnv) -> N
     assert (run["version_strategy_id"], run["version_number"]) == (1, 1)
     assert run["cited_claim_ids"] == [claim] and run["served_model"] == "served-test-model"
     assert (run["model_calls"], run["input_tokens"], run["output_tokens"]) == (1, 1000, 200)
-    assert run["prompt_version"] == "spec-draft-v1" and len(run["input_sha256"]) == 64
+    assert run["prompt_version"] == "spec-draft-v2" and len(run["input_sha256"]) == 64
 
     version = owner.get("/strategies/1/versions/1").json()
     assert version["state"] == "draft" and version["executable"] is False

@@ -12,6 +12,8 @@ pass stops the version's entries in that same pass:
   ``monitoring_unconfigured`` warning says so. It is raised once per cause (no policy, or
   that version failing): acknowledging it is final until the cause changes, so the owner
   is not told the same thing every minute.
+- Each new hold also records a finding (``app.monitoring.findings``) in the same
+  transaction, which queues the research job that opens a hypothesis for the owner.
 - If the database cannot be read, the pass fails and the cycle does not execute approvals.
 
 The monitor only ever holds. Releasing is the owner's (ADR 0011 §2), and a release starts
@@ -29,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.auth.service import Principal, PrincipalKind
 from app.core.logging import get_logger
+from app.monitoring.findings import record_finding
 from app.monitoring.health import Breach, VersionHealth, breaches
 from app.monitoring.service import version_health
 from app.monitoring.store import MonitoringUnavailableError, load_active_policy
@@ -104,6 +107,7 @@ async def _hold(
         )
         if not changed or event is None:
             return False
+        await record_finding(conn, principal, hold_id=event.id, health=health, found=found)
         name = f"strategy {health.strategy_id} version {health.version_number}"
         await raise_alert(
             conn,

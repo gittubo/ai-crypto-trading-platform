@@ -664,3 +664,42 @@ export type HealthView = {
   policy_unavailable_reason: string | null;
   versions: VersionHealth[];
 };
+
+// Research tasks opened by monitoring findings (ADR 0011 §7). Advisory only.
+export type FindingBreach = { condition: string; measured: string; threshold: string; detail: string };
+
+export type ResearchTask = {
+  id: number;
+  finding_id: number;
+  hold_id: number;
+  strategy_id: number;
+  version_id: number;
+  version_number: number;
+  version_state: string;
+  hypothesis_id: number;
+  condition: string;
+  breaches: FindingBreach[];
+  basis: string;
+  measured_since: string | null;
+  status: "open" | "closed";
+  outcome: TaskOutcome | null;
+  close_reason: string | null;
+  closed_by: string | null;
+  closed_at: string | null;
+  created_by: string;
+  created_at: string;
+  caveat: string;
+};
+
+export type TaskOutcome = "confirmed" | "refuted" | "inconclusive";
+
+export type Recommendation = {
+  task_id: number;
+  strategy_id: number;
+  version_id: number;
+  version_number: number;
+  action: "pause" | "keep_held" | "release" | "retire" | "decide";
+  reason: string;
+  caveat: string;
+  advisory: string;
+};

@@ -1,6 +1,6 @@
 # ADR 0011: Milestone 8: monitoring and the research loop
 
-- Status: Accepted (slices A to D implemented)
+- Status: Accepted (slices A to E implemented)
 - Date: 2026-12-11
 - Context: M7 trades approved paper intents and keeps a paper account per strategy
   version. M8 watches those versions, stops one that misbehaves, and feeds what it learns
@@ -210,7 +210,53 @@ show why, and it is not evidence that the paper period was unlucky or the backte
 `GET /monitoring/health` gives each version's `drift`; `/monitoring` shows it beside the
 other figures, and the policy form has the drift section, with no defaults.
 
-## 7. Slices
+## 7. Research tasks and recommendations (slice E)
+
+**A finding.** Each hold the monitor makes records a `monitoring_findings` row in the same
+transaction: the version, the hold, every condition reached with its measured value,
+threshold and detail, the basis and the start of the measurement. Findings are
+append-only, and only a system principal writes one (a database trigger). The monitor
+then queues a `research.monitoring_finding` job. That is its only link to the research
+layer: monitoring still imports nothing from it, so a research failure cannot stop a hold.
+
+**A research task.** The job, run as the new `research-desk` system principal, opens one
+hypothesis in the strategy's research ledger and one `research_tasks` row per finding; a
+retried job opens nothing more. The text is built from the finding by fixed templates, one
+per condition; no model writes it. The statement names the version, the condition and the
+measured figures, states what may have weakened, and ends: *an observed association
+between this version and the monitoring condition; no cause has been shown*. The
+falsification says what would refute it (for example, a drift that does not recur over a
+fresh paper period at least as long) and that a refutation on paper is no evidence for
+live trading.
+
+**Research changes no running version.** From an open task, anyone who may request an
+AI draft (`strategies:write` and `knowledge:read`) may ask for one at
+`POST /research/tasks/{id}/draft`, with reviewed claims as for any draft. The draft is a
+child of the version under research (`parent_number`, which may differ from the newest
+version), and the model also reads the finding, as data, with its caveat (prompt
+`spec-draft-v2`). The result is a new DRAFT version that goes through every gate. Nothing
+edits, moves, releases or retires the version under research.
+
+**Closing.** Only the owner closes a task, once, with an outcome (`confirmed`, `refuted`,
+`inconclusive`) and a reason (enforced in the database too). Closing changes no version.
+
+**Recommendations.** `GET /research/recommendations` (owner only) gives, for each version,
+from its newest task:
+
+| Task | Version | Recommendation |
+| --- | --- | --- |
+| open | live | pause it (M9) |
+| open | held | keep it held |
+| confirmed | not retired | retire it |
+| refuted | still held | release the hold |
+| inconclusive | still held | the owner's call |
+
+Each carries the association caveat and says it is advisory: the API pauses, releases and
+retires nothing. Those remain the owner's actions at `/risk/holds` and in the lifecycle.
+The research report (format 2) lists the tasks with the caveat; `/monitoring` shows the
+tasks, the recommendations and a close form.
+
+## 8. Slices
 
 | Slice | Delivers |
 |---|---|
@@ -218,7 +264,7 @@ other figures, and the policy form has the drift section, with no defaults.
 | **B** ✅ | Monitoring policy v1 (§4): owner-only, re-authenticated, append-only and hash-checked like the risk policy, with validation bounds and no defaults. Per-version paper health (PnL, drawdown, trades, consecutive losses, decision gap, consecutive data no-trades) and breach evaluation, shown read-only at `/monitoring/health`. |
 | **C** ✅ | The monitor (§5): a step of the execution cycle that holds a version on a breach (source `monitor`, the condition named) before approvals are executed, raises a non-halting `strategy_held` alert and notifies. With no usable policy it holds nothing and raises one `monitoring_unconfigured` warning per cause. Measurement restarts at the owner's release. The `/monitoring` web page: holds with release, health, and the policy. |
 | **D** ✅ | Drift (§6): paper results compared with the walk-forward expectation the version was promoted on (trade frequency, expectancy per trade, cost per trade), with the sample size stated and no verdict below the policy's minimum trade count. A drift breach is a condition the policy may make holding. |
-| **E** | Research tasks and recommendations: a drift or health finding opens a research hypothesis and may draft a child version in DRAFT through the existing drafting path; it never edits or moves the running version. Pause and retirement recommendations for the owner. Reports state that observed associations are not shown to be causes. |
+| **E** ✅ | Research tasks and recommendations (§7): a drift or health finding opens a research hypothesis and may draft a child version in DRAFT through the existing drafting path; it never edits or moves the running version. Pause and retirement recommendations for the owner. Reports state that observed associations are not shown to be causes. |
 | **F** | Version comparison: API and web view setting two versions side by side (spec diff, backtest and walk-forward metrics, paper results), each figure labelled by basis (backtest, paper). |
 
 ## Consequences
@@ -231,5 +277,8 @@ other figures, and the policy form has the drift section, with no defaults.
 - Drift compares paper results only with the backtest the version was promoted on, so a
   version promoted without walk-forward evidence (by hand, in a test) has no drift verdict.
   Small samples get no verdict at all, by design.
+- Every monitor hold now opens a research task; with many holds the owner gets many tasks.
+  They cost no model call, and closing one is quick, but they are not deduplicated across
+  holds of the same version.
 - Pausing a live version (M9) will need the monitor to take the lifecycle transition as
   well as the hold; that is deferred with live trading itself.

@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.strategies import Engine, Reader, Writer
 from app.auth.service import Scope
@@ -15,6 +15,8 @@ from app.knowledge.llm import StructuredLLM
 from app.research import drafting, registry
 
 router = APIRouter(prefix="/strategy-drafts", tags=["research"])
+# A child version drafted from an open research task (ADR 0011 §7).
+task_router = APIRouter(prefix="/research/tasks", tags=["research"])
 
 
 class DraftIn(BaseModel):
@@ -44,6 +46,8 @@ class DraftOut(BaseModel):
     version_strategy_id: int | None
     version_number: int | None
     outcome_detail: str | None
+    research_task_id: int | None = None
+    parent_number: int | None = None
     requested_by: str
     created_at: datetime
     started_at: datetime | None
@@ -100,5 +104,37 @@ async def get_draft(run_id: int, _: Reader, engine: Engine) -> dict[str, Any]:
     try:
         async with engine.connect() as conn:
             return await drafting.get_draft(conn, run_id)
+    except ERRORS as exc:
+        raise _http(exc) from exc
+
+
+class TaskDraftIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    claim_ids: Annotated[list[int], Field(min_length=1, max_length=drafting.MAX_CLAIMS)]
+    guidance: Annotated[str | None, Field(max_length=drafting.MAX_GUIDANCE)] = None
+
+
+@task_router.post("/{task_id}/draft", response_model=DraftOut, status_code=status.HTTP_202_ACCEPTED)
+async def draft_from_task(
+    task_id: int, body: TaskDraftIn, principal: Writer, request: Request, engine: Engine
+) -> dict[str, Any]:
+    if not principal.has_scope(Scope.KNOWLEDGE_READ):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"missing scope {Scope.KNOWLEDGE_READ}")
+    llm: StructuredLLM | None = request.app.state.llm
+    if llm is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "no LLM provider is configured")
+    try:
+        async with engine.begin() as conn:
+            return await drafting.request_draft(
+                conn,
+                principal,
+                llm,
+                request.app.state.settings.llm_effort.value,
+                claim_ids=body.claim_ids,
+                strategy_id=None,
+                new_strategy_name=None,
+                guidance=body.guidance,
+                research_task_id=task_id,
+            )
     except ERRORS as exc:
         raise _http(exc) from exc

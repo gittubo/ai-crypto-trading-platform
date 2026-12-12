@@ -135,6 +135,7 @@ def test_the_markdown_export_is_a_download_whose_content_cannot_add_headings(
         "## Versions",
         "## Hypotheses",
         "### Hypothesis 1",
+        "## Research tasks from monitoring",
         "## Experiment ledger",
         "## AI drafts",
     ]

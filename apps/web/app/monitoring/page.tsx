@@ -11,7 +11,9 @@ import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { ApiError, api, getSession } from "@/lib/client";
 import { utc } from "@/lib/decisions";
 import {
+  ACTION_LABELS,
   breachText,
+  closeRequest,
   DRIFT_FIELDS,
   driftText,
   MIN_TRADES_LABEL,
@@ -21,7 +23,9 @@ import {
   type MonitoringForm,
   monitoringForm,
   monitoringUnavailable,
+  OUTCOMES,
   parseVersionId,
+  taskLine,
   THRESHOLD_FIELDS,
 } from "@/lib/monitoring";
 import { figure, requirePaper, SIMULATED } from "@/lib/paper";
@@ -30,6 +34,8 @@ import type {
   ActiveMonitoringPolicy,
   HealthView,
   HoldsView,
+  Recommendation,
+  ResearchTask,
   StoredMonitoringPolicy,
 } from "@/lib/types";
 
@@ -39,9 +45,19 @@ type View = {
   health: HealthView | null;
   policy: ActiveMonitoringPolicy | null;
   history: StoredMonitoringPolicy[];
+  tasks: ResearchTask[];
+  recommendations: Recommendation[];
 };
 
-const SIGNED_OUT: View = { signedIn: false, holds: null, health: null, policy: null, history: [] };
+const SIGNED_OUT: View = {
+  signedIn: false,
+  holds: null,
+  health: null,
+  policy: null,
+  history: [],
+  tasks: [],
+  recommendations: [],
+};
 
 type Request = { path: string; body: object };
 
@@ -85,14 +101,24 @@ export default function MonitoringPage() {
 
   const fetchView = useCallback(async (): Promise<View> => {
     if ((await getSession()) === null) return SIGNED_OUT;
-    const [holds, health, policy, history] = await Promise.all([
+    const [holds, health, policy, history, tasks, recommendations] = await Promise.all([
       api<HoldsView>("/risk/holds"),
       api<HealthView>("/monitoring/health"),
       api<ActiveMonitoringPolicy>("/monitoring/policy"),
       api<StoredMonitoringPolicy[]>("/monitoring/policies"),
+      api<ResearchTask[]>("/research/tasks"),
+      api<Recommendation[]>("/research/recommendations"),
     ]);
     // Health figures are shown only when the API says they are simulated.
-    return { signedIn: true, holds, health: requirePaper(health), policy, history };
+    return {
+      signedIn: true,
+      holds,
+      health: requirePaper(health),
+      policy,
+      history,
+      tasks,
+      recommendations,
+    };
   }, []);
 
   const load = useCallback(async () => {
@@ -158,6 +184,9 @@ export default function MonitoringPage() {
   const health = view?.health ?? null;
   const active = view?.policy?.active ?? null;
   const latestVersion = view?.history[0]?.version ?? null;
+  const tasks = view?.tasks ?? [];
+  const openTasks = tasks.filter((t) => t.status === "open");
+  const recommendations = view?.recommendations ?? [];
 
   return (
     <main>
@@ -267,6 +296,89 @@ export default function MonitoringPage() {
               ))}
             </ul>
           </details>
+        )}
+      </section>
+
+      <section style={box}>
+        <h2>Research tasks and recommendations</h2>
+        <p>
+          Each hold by the monitor opens a research task with a hypothesis in the strategy&apos;s
+          research ledger. A finding is an observed association between a version and a
+          condition, measured in simulated (paper) trading; no cause has been shown. Research
+          never changes the version it is about: a revision is a new draft version, requested
+          through the API from an open task. The recommendations below are advisory: nothing
+          is paused, released or retired until you do it.
+        </p>
+        {view && recommendations.length === 0 && <p>No recommendation.</p>}
+        {recommendations.length > 0 && (
+          <ul>
+            {recommendations.map((r) => (
+              <li key={r.task_id}>
+                <strong>
+                  Strategy {r.strategy_id} v{r.version_number}: {ACTION_LABELS[r.action]}
+                </strong>{" "}
+                ({r.reason}). {r.caveat}
+              </li>
+            ))}
+          </ul>
+        )}
+        {view && tasks.length === 0 && <p>No research task has been opened.</p>}
+        {tasks.length > 0 && (
+          <ul>
+            {tasks.map((t) => (
+              <li key={t.id}>
+                {taskLine(t)}, opened {utc(t.created_at)}.{" "}
+                {t.breaches.map((b) => `${b.detail} (threshold ${b.threshold})`).join("; ")}
+                {t.close_reason && ` Closed ${utc(t.closed_at ?? "")}: ${t.close_reason}`}
+              </li>
+            ))}
+          </ul>
+        )}
+        {openTasks.length > 0 && (
+          <>
+            <h3>Close a task</h3>
+            <form
+              style={grid}
+              onSubmit={(e) =>
+                send(
+                  e,
+                  (f) =>
+                    closeRequest(
+                      openTasks,
+                      String(f.get("task_id") ?? ""),
+                      String(f.get("outcome") ?? ""),
+                      String(f.get("reason") ?? ""),
+                    ),
+                  "Task closed.",
+                )
+              }
+            >
+              <select name="task_id" defaultValue="">
+                <option value="" disabled>
+                  Open task
+                </option>
+                {openTasks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {taskLine(t)}
+                  </option>
+                ))}
+              </select>
+              <select name="outcome" defaultValue="">
+                <option value="" disabled>
+                  Outcome
+                </option>
+                {OUTCOMES.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+              <input name="reason" placeholder="What did the research show?" maxLength={2000} />
+              <span>
+                <button type="submit">Close task</button>
+              </span>
+            </form>
+          </>
         )}
       </section>
 
