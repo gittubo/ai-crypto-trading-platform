@@ -31,7 +31,7 @@ from app.jobs import queue
 from app.jobs.worker import Handler, RetryLaterError
 from app.knowledge.llm import LLMPermanentError, LLMTransientError, StructuredLLM
 from app.research import registry, tasks
-from app.research.registry import ConflictError, NotFoundError
+from app.research.registry import ConflictError, LimitAuthorityError, NotFoundError
 from app.strategies.spec import StrategySpec, json_schema_text
 
 KIND_DRAFT: Final = "research.spec_draft"
@@ -548,6 +548,15 @@ async def _store(
         return
     cited = sorted(set(draft.cited_claim_ids))
     principal = Principal(run.pid, PrincipalKind(run.kind), run.name, frozenset())
+    # Declared risk limits never come from the model, whoever asked for the draft: the
+    # draft gets the parent's limits unchanged, or none (ADR 0006 §2a).
+    inherited = None
+    if run.strategy_id is not None:
+        versions = await registry.list_versions(conn, run.strategy_id)
+        wanted = versions[-1].number if run.parent_number is None else run.parent_number
+        base = next((v for v in versions if v.number == wanted), None)
+        inherited = None if base is None else base.spec.risk_limits
+    spec = spec.with_risk_limits(inherited)
     rationale = (
         f"AI draft (run {run_id}, model {served}, prompt {PROMPT_VERSION}) from claims "
         f"{', '.join(map(str, cited))}. {draft.rationale.strip()}"
@@ -567,7 +576,7 @@ async def _store(
                 version = await registry.create_strategy(
                     conn, principal, name=run.new_strategy_name, spec=spec, rationale=rationale
                 )
-    except (ConflictError, NotFoundError) as exc:
+    except (ConflictError, NotFoundError, LimitAuthorityError) as exc:
         await _finish(conn, run_id, "rejected", str(exc), cited=cited)
         return
     await _finish(conn, run_id, "succeeded", None, cited=cited, version_id=version.id)

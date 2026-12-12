@@ -237,13 +237,29 @@ def test_drift_breaches_join_the_policy_breaches() -> None:
     assert [b.condition for b in breaches(policy, h)] == ["drift_frequency"]
 
 
-def test_a_contract_1_policy_still_loads_with_its_original_hash() -> None:
-    body = {k: v for k, v in example(contract_version="1").items() if k != "drift"}
-    v1 = MonitoringPolicy.model_validate(body)
-    assert v1.drift is None and v1.body() == body
-    # What slice B hashed: the canonical JSON of the body as published.
+@pytest.mark.parametrize(
+    ("contract", "absent"),
+    [("1", {"drift", "max_strategy_drawdown_pct"}), ("2", {"max_strategy_drawdown_pct"})],
+)
+def test_older_contracts_still_load_with_their_original_hash(
+    contract: str, absent: set[str]
+) -> None:
+    body = {k: v for k, v in example(contract_version=contract).items() if k not in absent}
+    if "drift" in body:
+        # A stored drift section spells out every threshold, unset ones as null.
+        unset = dict.fromkeys(
+            (
+                "hold_at_expectancy_shortfall_pct",
+                "hold_at_frequency_ratio",
+                "hold_at_cost_excess_bps",
+            )
+        )
+        body["drift"] = unset | body["drift"]
+    old = MonitoringPolicy.model_validate(body)
+    assert old.max_strategy_drawdown_pct is None and old.body() == body
+    # What was hashed when published: the canonical JSON of the body as published.
     published = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    assert v1.content_hash() == hashlib.sha256(published.encode()).hexdigest()
+    assert old.content_hash() == hashlib.sha256(published.encode()).hexdigest()
 
 
 def test_only_market_and_stop_fills_carry_spread_and_slippage() -> None:

@@ -365,3 +365,38 @@ def test_consent_withdrawn_while_the_model_answers_stores_nothing(owner: REnv) -
     assert len(llm.calls) == 1 and run["status"] == "failed"
     assert "does not permit AI processing" in run["outcome_detail"]
     assert owner.get("/strategies").json() == []
+
+
+def _limit(spec: dict[str, Any], pct: str) -> dict[str, Any]:
+    return {**spec, "spec_version": "2", "risk_limits": {"max_drawdown_pct": pct}}
+
+
+@db
+def test_declared_limits_never_come_from_the_model(renv: REnv) -> None:
+    # ADR 0006 §2a: a draft carries its parent's limits unchanged, whatever the model
+    # wrote and whoever asked; a new strategy drafted by the model declares none.
+    renv.as_owner()
+    claim = insert_claim(renv)
+    renv.create(spec=_limit({**EXAMPLE_SPEC, "name": "v1"}, "20"))
+    llm = FakeLLM(draft(_limit({**EXAMPLE_SPEC, "name": "v2"}, "60"), cited=[claim]))
+    _request(renv, llm, claim_ids=[claim], strategy_id=1)
+    run_all(renv, llm)
+    assert _run_row(renv)["status"] == "succeeded"
+    version = renv.get("/strategies/1/versions/2").json()
+    assert version["spec"]["risk_limits"] == {"max_drawdown_pct": "20"}
+    assert version["diff"] == [{"path": "name", "op": "changed", "old": "v1", "new": "v2"}]
+
+    # The same from an agent: the model dropping the limit cannot remove it either.
+    renv.as_agent(Scope.KNOWLEDGE_READ, Scope.STRATEGIES_READ, Scope.STRATEGIES_WRITE)
+    llm = FakeLLM(draft({**EXAMPLE_SPEC, "name": "v3"}, cited=[claim]))
+    assert _request(renv, llm, claim_ids=[claim], strategy_id=1).status_code == 202
+    run_all(renv, llm)
+    version = renv.get("/strategies/1/versions/3").json()
+    assert version["created_by"] == "researcher"
+    assert version["spec"]["risk_limits"] == {"max_drawdown_pct": "20"}
+
+    llm = FakeLLM(draft(_limit({**EXAMPLE_SPEC, "name": "new"}, "30"), cited=[claim]))
+    _request(renv, llm, claim_ids=[claim], new_strategy_name="Fresh")
+    run_all(renv, llm)
+    assert _run_row(renv)["status"] == "succeeded"
+    assert "risk_limits" not in renv.get("/strategies/2/versions/1").json()["spec"]

@@ -29,7 +29,7 @@ HOUR = timedelta(hours=1)
 def example(**overrides: Any) -> dict[str, Any]:
     """Test values only. They are not recommended thresholds: those are the owner's to set."""
     body: dict[str, Any] = {
-        "contract_version": "2",
+        "contract_version": "3",
         "environment": "paper",
         "quote_currency": "USD",
         "hold_at_version_drawdown": "50",
@@ -37,6 +37,7 @@ def example(**overrides: Any) -> dict[str, Any]:
         "hold_at_consecutive_data_no_trades": 5,
         "hold_at_decision_gap_bars": 4,
         "drift": {"min_trades": 5},
+        "max_strategy_drawdown_pct": "30",
     }
     return body | overrides
 
@@ -93,8 +94,13 @@ def test_the_example_is_a_valid_policy() -> None:
     "override",
     [
         {"environment": "live"},
-        {"contract_version": "3"},
+        {"contract_version": "4"},
         {"contract_version": "1"},  # contract 1 has no drift section
+        {"contract_version": "2"},  # contract 2 has no drawdown ceiling
+        {"max_strategy_drawdown_pct": None},  # contract 3 needs one: no default
+        {"max_strategy_drawdown_pct": "0"},
+        {"max_strategy_drawdown_pct": "100.01"},
+        {"max_strategy_drawdown_pct": "12.34567"},
         {"drift": None},
         {"drift": {"min_trades": 0}},
         {"drift": {"min_trades": 5, "hold_at_frequency_ratio": "1"}},

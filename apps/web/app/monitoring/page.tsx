@@ -13,6 +13,7 @@ import { utc } from "@/lib/decisions";
 import {
   ACTION_LABELS,
   breachText,
+  CEILING_LABEL,
   closeRequest,
   DRIFT_FIELDS,
   driftText,
@@ -481,6 +482,13 @@ export default function MonitoringPage() {
                     <td>{active.policy?.drift?.[f.key] ?? "not set: measured, never holds"}</td>
                   </tr>
                 ))}
+                <tr>
+                  <td>{CEILING_LABEL}</td>
+                  <td>
+                    {active.policy.max_strategy_drawdown_pct ??
+                      "none (contract 1 or 2): no strategy can meet paper evidence v2"}
+                  </td>
+                </tr>
               </tbody>
             </table>
           </>
@@ -555,6 +563,14 @@ export default function MonitoringPage() {
               />
             </label>
           ))}
+          <label>
+            {CEILING_LABEL} (a strategy declaring more is refused, not clamped){" "}
+            <input
+              value={draft.max_strategy_drawdown_pct}
+              onChange={(e) => setDraft({ ...draft, max_strategy_drawdown_pct: e.target.value })}
+              inputMode="decimal"
+            />
+          </label>
           <textarea name="rationale" placeholder="Why these thresholds?" rows={2} maxLength={2000} />
           <Reauth />
           <span>

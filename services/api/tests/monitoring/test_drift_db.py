@@ -156,7 +156,11 @@ def test_the_monitor_holds_a_version_that_stopped_trading_against_its_expectatio
     assert hold_events(ready) == [(version_id(ready, 1), "hold", "monitor", "drift_frequency")]
 
 
-def test_new_policies_are_published_as_contract_2(ready: REnv) -> None:
-    with pytest.raises(ValueError, match="new policies use contract 2"):
-        publish_as(ready, owner_of(ready), contract_version="1", drift=None)
+def test_new_policies_are_published_as_contract_3(ready: REnv) -> None:
+    with pytest.raises(ValueError, match="new policies use contract 3"):
+        publish_as(
+            ready, owner_of(ready), contract_version="1", drift=None, max_strategy_drawdown_pct=None
+        )
+    with pytest.raises(ValueError, match="new policies use contract 3"):
+        publish_as(ready, owner_of(ready), contract_version="2", max_strategy_drawdown_pct=None)
     assert ready.sql("SELECT count(*) FROM monitoring_policies").scalar() == 0

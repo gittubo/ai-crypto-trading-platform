@@ -130,6 +130,8 @@ def _http(exc: registry.RegistryError | ValueError) -> HTTPException:
         return HTTPException(status.HTTP_404_NOT_FOUND, str(exc))
     if isinstance(exc, registry.ConflictError):
         return HTTPException(status.HTTP_409_CONFLICT, str(exc))
+    if isinstance(exc, registry.LimitAuthorityError):
+        return HTTPException(status.HTTP_403_FORBIDDEN, str(exc))
     return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc))
 
 

@@ -144,7 +144,7 @@ def build_parser() -> argparse.ArgumentParser:
     kill_engage = kill_sub.add_parser("engage", help="stop all new orders; positions stay open")
     kill_engage.add_argument("--reason", required=True)
     sub.add_parser("contract-check", help="verify the live provider contract (read-only)")
-    sub.add_parser("strategy-schema", help="print the StrategySpec v1 JSON Schema")
+    sub.add_parser("strategy-schema", help="print the StrategySpec v2 JSON Schema")
     sub.add_parser("decision-schema", help="print the trade decision v1 JSON Schema")
     return parser
 

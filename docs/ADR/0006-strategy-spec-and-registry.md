@@ -52,10 +52,51 @@ shorts and leverage need a later spec version and their own review.
   whatever key order or number spelling they arrived in. Slice C uses the hash to make
   versions immutable and to detect a "new" version that changes nothing.
 - **The JSON Schema** is generated from the model and published at
-  `packages/strategy-spec/strategy-spec.v1.schema.json` (`python -m app.cli
-  strategy-schema`). A test fails when the file drifts from the code. Another test checks,
-  with an independent JSON Schema validator, that the schema accepts a valid spec and
-  rejects free-text rules, futures and a missing stop.
+  `packages/strategy-spec/strategy-spec.v2.schema.json` (`python -m app.cli
+  strategy-schema`); it accepts v1 and v2 documents. A test fails when the file drifts
+  from the code. Another test checks, with an independent JSON Schema validator, that the
+  schema accepts a valid spec and rejects free-text rules, futures and a missing stop. The
+  v1 file is kept as published and frozen: a test checks it still accepts v1 documents
+  and refuses v2 ones.
+
+## 2a. Spec v2: declared risk limits, and who may set them (implemented)
+
+Paper evidence policy v2 (ADR 0011 §9) compares a version's mark-to-market paper drawdown
+with a maximum the strategy declares about itself. Spec v2 adds that declaration:
+
+```json
+"spec_version": "2",
+"risk_limits": {"max_drawdown_pct": "20"}
+```
+
+- **Shape.** `risk_limits` is optional, and allowed only with `spec_version` `"2"`.
+  `max_drawdown_pct` is a percentage above 0 and at most 100. A v2 spec without limits is
+  valid; it simply cannot meet paper evidence v2 (*missing limit refuses eligibility*).
+- **Backward compatibility.** v1 is unchanged. A v1 spec's canonical JSON has no
+  `risk_limits` key, so every existing version keeps its content hash; a test pins the
+  hash of the v1 example as published before v2 existed.
+- **It only makes evidence harder to meet.** The declared limit is compared with the
+  measured drawdown. It never sizes or approves anything, and it cannot override the
+  platform-wide ceiling, `max_strategy_drawdown_pct` in monitoring policy contract 3
+  (ADR 0011 §6): a declaration above the ceiling refuses eligibility, it is not clamped.
+  The 35% backtest validation threshold (ADR 0003 D7, ADR 0007) is a separate check, not a
+  substitute for a missing declaration.
+- **Only the owner introduces, raises or removes a limit.** Anyone else, an AI agent
+  included, may only keep the parent version's limit or lower it, and may not declare one
+  on a version whose parent has none (or on a new strategy). This is checked twice:
+  `registry.check_limit_authority` before a version is stored (the API returns 403), and
+  migration 0033's trigger `strategy_versions_limit_authority`, which refuses the same
+  insert in the database whatever path it takes. The trigger also keeps the stored
+  `spec_version` column equal to the spec's own and refuses `risk_limits` on a v1 spec.
+- **Never from model output.** An AI draft (§6.4) gets the parent version's limits
+  unchanged, or none for a new strategy, whatever the model wrote and whoever asked for the
+  draft. The owner sets a limit by publishing a new version by hand.
+- **Spot and long only**, like the rest of v1. Futures, shorts and leverage need their own
+  valuation, exposure, margin and liquidation-risk model, and a later spec version.
+
+Tests: `tests/strategies/test_spec.py` (v1 hash pinned, bounds, v2 only),
+`tests/research/test_limit_authority.py` (API and database), and
+`test_declared_limits_never_come_from_the_model` in `tests/research/test_drafting.py`.
 
 ## 3. Reference evaluator and its guarantees (implemented)
 
@@ -271,6 +312,8 @@ Migration 0014, `app/research/drafting.py`, `/strategy-drafts` in `app/api/draft
   (`spec-draft-v1`), effort, a SHA-256 of prompt plus input, model calls, tokens, the
   cited claim ids, and the outcome. Requests and outcomes are audited
   (`research.draft_requested`, `research.draft_finished`).
+- **Declared risk limits** (§2a) are never taken from the model: the stored version
+  carries the parent's limits unchanged, or none.
 - **Not yet verified against a real model.** Tests use a fake model; no API key is
   available in development. How often a real model produces a valid spec at the first or
   second attempt is unmeasured; the first real runs should be watched.

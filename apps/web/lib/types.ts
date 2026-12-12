@@ -590,14 +590,15 @@ export type DriftPolicy = {
 };
 
 export type MonitoringPolicy = {
-  contract_version: "1" | "2";
+  contract_version: "1" | "2" | "3";
   environment: "paper";
   quote_currency: string;
   hold_at_version_drawdown: string;
   hold_at_consecutive_losses: number;
   hold_at_consecutive_data_no_trades: number;
   hold_at_decision_gap_bars: number;
-  drift?: DriftPolicy | null; // contract 2 only
+  drift?: DriftPolicy | null; // contracts 2 and 3
+  max_strategy_drawdown_pct?: string | null; // contract 3 only
 };
 
 export type StoredMonitoringPolicy = {

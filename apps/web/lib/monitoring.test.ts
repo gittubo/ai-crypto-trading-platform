@@ -30,13 +30,14 @@ const FORM: MonitoringForm = {
   hold_at_expectancy_shortfall_pct: "0.5",
   hold_at_frequency_ratio: "",
   hold_at_cost_excess_bps: "",
+  max_strategy_drawdown_pct: "30",
 };
 
 test("a complete form builds a paper policy", () => {
   const built = buildMonitoringPolicy(FORM);
   assert.ok("policy" in built);
   assert.deepEqual(built.policy, {
-    contract_version: "2",
+    contract_version: "3",
     environment: "paper",
     quote_currency: "USD",
     hold_at_version_drawdown: "250.5",
@@ -45,7 +46,19 @@ test("a complete form builds a paper policy", () => {
     hold_at_decision_gap_bars: 6,
     // An empty drift threshold is left out: measured, never holding.
     drift: { min_trades: 20, hold_at_expectancy_shortfall_pct: "0.5" },
+    max_strategy_drawdown_pct: "30",
   });
+});
+
+test("contract 3 requires the drawdown ceiling, bounded, with no default", () => {
+  const missing = buildMonitoringPolicy({ ...FORM, max_strategy_drawdown_pct: " " });
+  assert.ok("error" in missing && missing.error.includes("no default"));
+  for (const value of ["0", "-1", "100.01", "12.34567", "x"]) {
+    const built = buildMonitoringPolicy({ ...FORM, max_strategy_drawdown_pct: value });
+    assert.ok("error" in built, value);
+  }
+  const top = buildMonitoringPolicy({ ...FORM, max_strategy_drawdown_pct: "100" });
+  assert.ok("policy" in top && top.policy.max_strategy_drawdown_pct === "100");
 });
 
 test("every threshold is required and there is no default", () => {
@@ -164,6 +177,9 @@ test("a contract 1 policy fills the form with an empty drift section", () => {
   });
   assert.equal(form.min_trades, "");
   assert.equal(form.hold_at_frequency_ratio, "");
+  // Saving it again publishes contract 3, so the ceiling must be chosen: never carried in.
+  assert.equal(form.max_strategy_drawdown_pct, "");
+  assert.ok("error" in buildMonitoringPolicy({ ...form, quote_currency: "USD" }));
 });
 
 test("drift reads sample first, or says why there is no baseline", () => {

@@ -94,8 +94,14 @@ export const DRIFT_FIELDS: readonly DriftField[] = [
 
 export const MIN_TRADES_LABEL = "No drift verdict below this many paper trades";
 
+// Contract 3: the platform-wide ceiling on the maximum drawdown a strategy may declare
+// (ADR 0011 §9). A strategy declaring more than this is refused paper evidence, never
+// clamped. Required, no default; bounds from services/api/app/monitoring/policy.py.
+export const CEILING_LABEL =
+  "Platform ceiling on a strategy's declared maximum drawdown, in percent";
+
 export type MonitoringForm = Record<
-  ThresholdKey | DriftKey | "quote_currency" | "min_trades",
+  ThresholdKey | DriftKey | "quote_currency" | "min_trades" | "max_strategy_drawdown_pct",
   string
 >;
 
@@ -141,10 +147,14 @@ export function buildMonitoringPolicy(
     }
     drift[field.key] = d;
   }
+  const ceilingRaw = form.max_strategy_drawdown_pct.trim();
+  if (ceilingRaw === "") return { error: `${CEILING_LABEL}: required. There is no default.` };
+  const ceiling = parseDecimal(ceilingRaw, "100", 4);
+  if (ceiling === null) return { error: `${CEILING_LABEL}: above 0, at most 100, 4 decimals.` };
   const v = values as Record<ThresholdKey, string | number>;
   return {
     policy: {
-      contract_version: "2",
+      contract_version: "3",
       environment: "paper",
       quote_currency: currency,
       hold_at_version_drawdown: String(v.hold_at_version_drawdown),
@@ -152,6 +162,7 @@ export function buildMonitoringPolicy(
       hold_at_consecutive_data_no_trades: Number(v.hold_at_consecutive_data_no_trades),
       hold_at_decision_gap_bars: Number(v.hold_at_decision_gap_bars),
       drift,
+      max_strategy_drawdown_pct: ceiling,
     },
   };
 }
@@ -162,6 +173,7 @@ export function monitoringForm(policy: MonitoringPolicy | null): MonitoringForm 
   for (const field of THRESHOLD_FIELDS) form[field.key] = policy ? String(policy[field.key]) : "";
   form.min_trades = policy?.drift ? String(policy.drift.min_trades) : "";
   for (const field of DRIFT_FIELDS) form[field.key] = policy?.drift?.[field.key] ?? "";
+  form.max_strategy_drawdown_pct = policy?.max_strategy_drawdown_pct ?? "";
   return form;
 }
 

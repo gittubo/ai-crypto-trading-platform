@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Final
 
 from sqlalchemy import text
@@ -36,6 +37,36 @@ class NotFoundError(RegistryError):
 
 class ConflictError(RegistryError):
     pass
+
+
+class LimitAuthorityError(RegistryError):
+    """Someone other than the owner tried to introduce, raise or remove a risk limit."""
+
+
+def _declared_drawdown(spec: dict[str, Any] | None) -> Decimal | None:
+    raw = ((spec or {}).get("risk_limits") or {}).get("max_drawdown_pct")
+    return None if raw is None else Decimal(str(raw))
+
+
+def check_limit_authority(
+    principal: Principal, parent_spec: dict[str, Any] | None, spec: StrategySpec
+) -> None:
+    """Only the owner may introduce or raise a strategy's declared risk limits (ADR 0006
+    §2a). Anyone else, an AI researcher included, may keep the parent's limit or lower it,
+    and may neither add one where the parent has none nor drop one the parent has. Migration
+    0033 enforces the same rule in the database."""
+    if principal.kind is PrincipalKind.OWNER:
+        return
+    parent = _declared_drawdown(parent_spec)
+    child = spec.max_drawdown_pct
+    if parent is None and child is not None:
+        raise LimitAuthorityError("only the owner may declare a maximum drawdown")
+    if parent is not None and child is None:
+        raise LimitAuthorityError("only the owner may remove the declared maximum drawdown")
+    if parent is not None and child is not None and child > parent:
+        raise LimitAuthorityError(
+            f"only the owner may raise the declared maximum drawdown above {parent:f}%"
+        )
 
 
 class CorruptVersionError(RuntimeError):
@@ -270,6 +301,7 @@ async def create_version(
     elif parent_number is not None:
         raise NotFoundError(f"parent version {parent_number} not found")
 
+    check_limit_authority(principal, parent.spec if parent is not None else None, spec)
     dumped = spec.model_dump(mode="json")
     diff = spec_diff(parent.spec, dumped) if parent is not None else []
     version_id = (

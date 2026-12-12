@@ -1,4 +1,4 @@
-"""Strategy specification v1: a closed, typed rule language (ADR 0006).
+"""Strategy specification v1 and v2: a closed, typed rule language (ADR 0006).
 
 A spec is data. Its rules are expression trees over a fixed set of price fields and
 indicators; free text appears only in descriptive fields and is never evaluated.
@@ -7,6 +7,12 @@ spec with open questions is not executable (it cannot leave research).
 
 v1 is deliberately narrow: spot, long-only, one timeframe, a mandatory stop-loss. The
 sizing block is a research assumption for backtests; the risk engine never reads it.
+
+v2 is v1 plus an optional ``risk_limits`` block: the strategy's declared maximum paper
+drawdown (ADR 0006 §2a). Paper evidence v2 compares the version's measured drawdown with it,
+and refuses a version that has none (ADR 0011 §9). Only the owner may introduce or raise it
+(``app.research.registry``, with a database trigger behind it). A v1 spec cannot carry the
+block, and serialises exactly as it did before v2, so its hash is unchanged.
 """
 
 from __future__ import annotations
@@ -26,7 +32,8 @@ from pydantic import (
     model_validator,
 )
 
-SPEC_VERSION: Final = "1"
+SPEC_VERSION: Final = "1"  # what new specs default to; "2" adds risk_limits
+SPEC_VERSIONS: Final = ("1", "2")
 MAX_PERIOD: Final = 500
 MAX_LAG: Final = 500
 MAX_DEPTH: Final = 8  # of one rule tree (entry or exit_when)
@@ -214,6 +221,14 @@ class Sizing(_Node):
     fraction: Annotated[Num, Field(gt=0, le=1)]  # of equity per position; never leverage
 
 
+class RiskLimits(_Node):
+    """Limits the strategy declares about itself (spec v2). They can only make paper
+    evidence harder to meet: the platform's own ceilings still apply (ADR 0011 §9)."""
+
+    # Peak-to-trough fall of the version's paper NAV, in percent, measured mark-to-market.
+    max_drawdown_pct: Annotated[Num, Field(gt=0, le=100)]
+
+
 class TradeFrequency(_Node):
     min_per_month: Annotated[Num, Field(ge=0)]
     max_per_month: Annotated[Num, Field(ge=0)]
@@ -233,7 +248,7 @@ class OpenQuestion(_Node):
 
 
 class StrategySpec(_Node):
-    spec_version: Literal["1"]
+    spec_version: Literal["1", "2"]
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
     summary: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] = ""
     market: Market
@@ -245,6 +260,14 @@ class StrategySpec(_Node):
     expected_trades_per_month: TradeFrequency
     known_failure_modes: Annotated[list[Text], Field(min_length=1, max_length=10)]
     open_questions: Annotated[list[OpenQuestion], Field(max_length=50)] = []
+    # v2 only. Left out of the serialised spec when absent, so v1 specs hash as before.
+    risk_limits: Annotated[RiskLimits | None, Field(exclude_if=lambda v: v is None)] = None
+
+    @model_validator(mode="after")
+    def _limits_need_v2(self) -> StrategySpec:
+        if self.risk_limits is not None and self.spec_version != "2":
+            raise ValueError("risk_limits needs spec_version 2")
+        return self
 
     @model_validator(mode="after")
     def _bounded_rules(self) -> StrategySpec:
@@ -296,6 +319,18 @@ class StrategySpec(_Node):
 
     def content_hash(self) -> str:
         return hashlib.sha256(self.canonical_json().encode()).hexdigest()
+
+    @property
+    def max_drawdown_pct(self) -> Decimal | None:
+        return None if self.risk_limits is None else self.risk_limits.max_drawdown_pct
+
+    def with_risk_limits(self, limits: RiskLimits | None) -> StrategySpec:
+        """This spec with ``limits`` in place of its own, as v2 when there are any. Used to
+        carry a parent's limits into an AI draft, which may never set them itself."""
+        version = "2" if limits is not None else self.spec_version
+        return StrategySpec.model_validate(
+            self.model_dump(mode="json") | {"spec_version": version, "risk_limits": limits}
+        )
 
 
 def _children(node: Series | Condition) -> list[Series | Condition]:
@@ -355,6 +390,6 @@ def lookback(node: Series | Condition) -> int:
 def json_schema_text() -> str:
     """The published JSON Schema (packages/strategy-spec), byte-stable."""
     schema = StrategySpec.model_json_schema(mode="validation")
-    schema["$id"] = "https://trading-platform.local/schemas/strategy-spec.v1.json"
-    schema["title"] = "StrategySpec v1"
+    schema["$id"] = "https://trading-platform.local/schemas/strategy-spec.v2.json"
+    schema["title"] = "StrategySpec v2 (also accepts v1)"
     return json.dumps(schema, indent=2, sort_keys=True) + "\n"

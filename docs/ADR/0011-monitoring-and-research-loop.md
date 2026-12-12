@@ -200,8 +200,8 @@ at is measured afresh.
 A threshold left out is measured and shown but never holds. Drift breaches are conditions
 (`drift_expectancy`, `drift_frequency`, `drift_cost`) evaluated with the others, so the
 monitor (§5) holds on them in the same way. Contract 1 policies still load and verify with
-their original hash, and have no drift conditions; new policies are published as contract
-2. As with the other thresholds, none ships and the values are the owner's.
+their original hash, and have no drift conditions; new policies were published as contract
+2 until contract 3 (below). As with the other thresholds, none ships and the values are the owner's.
 
 Every drift figure names its sample and its basis, `simulated (paper) against backtest
 (walk-forward test windows)`. A difference between them is an association: it does not
@@ -209,6 +209,15 @@ show why, and it is not evidence that the paper period was unlucky or the backte
 
 `GET /monitoring/health` gives each version's `drift`; `/monitoring` shows it beside the
 other figures, and the policy form has the drift section, with no defaults.
+
+**Contract 3: the platform drawdown ceiling.** Contract 3 keeps the drift section and adds
+a required `max_strategy_drawdown_pct` (above 0, at most 100, at most 4 decimals): the
+highest maximum drawdown any strategy may declare (ADR 0006 §2a). Paper evidence v2 (§9)
+refuses a version whose declared limit is above it; the declaration is never clamped down
+to it. There is no default, as for every other threshold. New policies are published as
+contract 3 only; contracts 1 and 2 still load and verify with their original hash and have
+no ceiling, so under them no version can meet paper evidence v2 until the owner publishes
+a contract 3 policy.
 
 ## 7. Research tasks and recommendations (slice E)
 

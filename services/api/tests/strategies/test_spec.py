@@ -1,4 +1,4 @@
-"""StrategySpec v1: what is accepted, what is refused, and canonical identity."""
+"""StrategySpec v1 and v2: what is accepted, what is refused, and canonical identity."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from app.strategies.spec import MAX_DEPTH, MAX_NODES, StrategySpec, json_schema_text
+from app.strategies.spec import MAX_DEPTH, MAX_NODES, RiskLimits, StrategySpec, json_schema_text
 
 CLOSE = {"kind": "price", "field": "close"}
 _DELETE = object()
@@ -143,10 +143,10 @@ def test_rule_trees_are_bounded() -> None:
 
 def test_published_json_schema_matches_the_code() -> None:
     root = Path(__file__).resolve().parents[4]
-    published = root / "packages/strategy-spec/strategy-spec.v1.schema.json"
+    published = root / "packages/strategy-spec/strategy-spec.v2.schema.json"
     assert published.read_text() == json_schema_text(), (
         "regenerate: uv run python -m app.cli strategy-schema "
-        "> ../../packages/strategy-spec/strategy-spec.v1.schema.json"
+        "> ../../packages/strategy-spec/strategy-spec.v2.schema.json"
     )
 
 
@@ -159,3 +159,65 @@ def test_published_schema_is_usable_without_pydantic() -> None:
     assert list(validator.iter_errors(free_text))
     assert list(validator.iter_errors(_with("market.market_type", "futures")))
     assert list(validator.iter_errors(_with("exit.stop_loss", _DELETE)))
+
+
+# Spec v2: declared risk limits (ADR 0006 §2a).
+
+# The content hash of example() as v1 was published, before v2 existed. Changing the
+# model must never move an existing version's identity.
+V1_EXAMPLE_HASH = "822930ef47de21be320242196bde0b563a40db23a245799868e7fdc72d68cf30"
+
+
+def _v2(limit: Any = "20") -> dict[str, Any]:
+    return _with("spec_version", "2") | {"risk_limits": {"max_drawdown_pct": limit}}
+
+
+def test_v1_identity_is_unchanged_by_v2() -> None:
+    spec = StrategySpec.model_validate(example())
+    assert spec.content_hash() == V1_EXAMPLE_HASH
+    assert "risk_limits" not in json.loads(spec.canonical_json())
+    assert spec.max_drawdown_pct is None
+
+
+def test_v2_declares_a_drawdown_limit() -> None:
+    spec = StrategySpec.model_validate(_v2("20.0"))
+    assert spec.max_drawdown_pct == 20
+    assert json.loads(spec.canonical_json())["risk_limits"] == {"max_drawdown_pct": "20"}
+    assert spec.content_hash() != V1_EXAMPLE_HASH
+    # Without limits a v2 spec is still valid: eligibility, not the spec, requires one.
+    bare = StrategySpec.model_validate(_with("spec_version", "2"))
+    assert bare.max_drawdown_pct is None
+
+
+@pytest.mark.parametrize("limit", ["0", "-5", "100.01", "lots", None])
+def test_drawdown_limit_is_bounded(limit: Any) -> None:
+    with pytest.raises(ValidationError):
+        StrategySpec.model_validate(_v2(limit))
+
+
+def test_risk_limits_need_spec_v2() -> None:
+    with pytest.raises(ValidationError, match="spec_version"):
+        StrategySpec.model_validate(example() | {"risk_limits": {"max_drawdown_pct": "20"}})
+    with pytest.raises(ValidationError):
+        StrategySpec.model_validate(_with("spec_version", "3"))
+    with pytest.raises(ValidationError):
+        StrategySpec.model_validate(_v2() | {"risk_limits": {"max_drawdown_pct": "20", "x": 1}})
+
+
+def test_with_risk_limits_carries_a_parent_limit() -> None:
+    v1 = StrategySpec.model_validate(example())
+    limited = v1.with_risk_limits(RiskLimits.model_validate({"max_drawdown_pct": "15"}))
+    assert limited.spec_version == "2"
+    assert limited.max_drawdown_pct == 15
+    assert v1.with_risk_limits(None).content_hash() == V1_EXAMPLE_HASH
+
+
+def test_published_v1_schema_is_frozen() -> None:
+    # The v1 file stays as published; v1 documents still pass it and v2 ones do not.
+    root = Path(__file__).resolve().parents[4]
+    v1 = json.loads((root / "packages/strategy-spec/strategy-spec.v1.schema.json").read_text())
+    validator = Draft202012Validator(v1)
+    assert not list(validator.iter_errors(example()))
+    assert list(validator.iter_errors(_v2()))
+    v2 = Draft202012Validator(json.loads(json_schema_text()))
+    assert not list(v2.iter_errors(_v2()))
