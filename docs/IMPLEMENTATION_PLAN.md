@@ -1,7 +1,8 @@
 # Implementation plan
 
-Status as of 2026-12-10: **Milestones 0 and 1 complete**; open decisions resolved in ADR 0003 (except D1b, D6). Nothing
-beyond M1 is implemented.
+Status as of 2026-12-12: **Milestones 0 to 8 implemented** (M8 slices A to F; slice G in
+progress). Open decisions resolved in ADR 0003, except D1b and D6. M9 has not started; its
+readiness review is [M9_READINESS.md](M9_READINESS.md).
 
 This document records (1) gaps and risks found while reviewing the blueprint, (2) the
 milestone plan with additions those gaps require, and (3) decisions the owner must make.
@@ -297,6 +298,7 @@ Slices ([ADR 0011](ADR/0011-monitoring-and-research-loop.md)):
 Only after D1, D6 and D9 are decided and M0–M8 are signed off. Flipping
 `LIVE_TRADING_SUPPORTED` is part of this milestone's reviewed change, together with the
 multi-condition gate described in ADR 0002.
+The readiness review, with each requirement's status, is [M9_READINESS.md](M9_READINESS.md).
 
 ### M10–M11
 As in the blueprint. Futures stays research/paper-only until its own review.
