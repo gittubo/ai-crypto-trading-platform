@@ -6,7 +6,8 @@ import { type FormEvent, useCallback, useEffect, useState } from "react";
 
 import { isActive } from "@/lib/backtests";
 import { ApiError, api, getSession } from "@/lib/client";
-import { describeStep, stateLabel } from "@/lib/strategies";
+import { parseTotp } from "@/lib/risk";
+import { describeStep, paperEvidenceLine, stateLabel } from "@/lib/strategies";
 import {
   type Hypothesis,
   type ReportVersion,
@@ -194,6 +195,7 @@ function VersionCard({ version: v, onMove }: { version: ReportVersion; onMove: S
           </ul>
         </>
       )}
+      {v.paper_evidence && <p>{paperEvidenceLine(v.paper_evidence)}</p>}
       {v.next_steps.length > 0 && (
         <div style={{ display: "grid", gap: "0.4rem" }}>
           <input
@@ -220,6 +222,22 @@ function VersionCard({ version: v, onMove }: { version: ReportVersion; onMove: S
                   {describeStep(step)}
                 </button>
               </span>
+            ) : step.reauthenticate ? (
+              <ConfirmStep
+                key={step.to_state}
+                label={describeStep(step)}
+                disabled={!reason.trim()}
+                onConfirm={async (credentials) => {
+                  const moved = await onMove(`/versions/${v.number}/transitions`, {
+                    from_state: v.state,
+                    to_state: step.to_state,
+                    reason: reason.trim(),
+                    ...credentials,
+                  });
+                  if (moved) setReason("");
+                  return moved;
+                }}
+              />
             ) : (
               <small key={step.to_state}>{describeStep(step)}</small>
             ),
@@ -240,6 +258,57 @@ function VersionCard({ version: v, onMove }: { version: ReportVersion; onMove: S
         </details>
       )}
     </article>
+  );
+}
+
+/** A step the API takes only with the owner's password and a fresh TOTP code. They are
+ *  read from the form on submit, sent once, and cleared either way: nothing is kept. */
+function ConfirmStep({
+  label,
+  disabled,
+  onConfirm,
+}: {
+  label: string;
+  disabled: boolean;
+  onConfirm: (credentials: { password: string; totp_code: string }) => Promise<boolean>;
+}) {
+  const [hint, setHint] = useState<string | null>(null);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const element = event.currentTarget;
+    const form = new FormData(element);
+    const password = String(form.get("password") ?? "");
+    const totp = parseTotp(String(form.get("totp_code") ?? ""));
+    element.reset();
+    if (!password || totp === null) {
+      setHint("Enter your password and a fresh 6-digit code.");
+      return;
+    }
+    setHint(null);
+    await onConfirm({ password, totp_code: totp });
+  }
+  return (
+    <form onSubmit={submit} style={{ display: "grid", gap: "0.3rem", maxWidth: 420 }}>
+      <input
+        name="password"
+        type="password"
+        placeholder="Your password"
+        autoComplete="current-password"
+        required
+      />
+      <input
+        name="totp_code"
+        placeholder="Fresh 6-digit code"
+        inputMode="numeric"
+        autoComplete="one-time-code"
+        maxLength={7}
+        required
+      />
+      <button type="submit" disabled={disabled}>
+        {label}
+      </button>
+      {hint && <small>{hint}</small>}
+    </form>
   );
 }
 

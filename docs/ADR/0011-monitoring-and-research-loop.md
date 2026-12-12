@@ -1,6 +1,6 @@
 # ADR 0011: Milestone 8: monitoring and the research loop
 
-- Status: Accepted (slices A to F implemented)
+- Status: Accepted (slices A to G implemented)
 - Date: 2026-12-11
 - Context: M7 trades approved paper intents and keeps a paper account per strategy
   version. M8 watches those versions, stops one that misbehaves, and feeds what it learns
@@ -277,7 +277,46 @@ is a live result and that figures compare only within one basis. Two backtest ru
 differ in data and costs; the page points to each run. The strategy page has a compare
 form with the tables.
 
-## 9. Slices
+## 9. Paper evidence and approval for live (slice G)
+
+ADR 0006 §5 left two lifecycle requirements unsatisfiable until the milestones that could
+produce them: `paper_evidence` (M7) and the owner's re-authentication (M8). Both milestones
+shipped without wiring them, so no version could reach `ELIGIBLE_FOR_REVIEW` (found by the
+[M9 readiness review](../M9_READINESS.md)). Slice G wires them. Live trading stays
+impossible: `APPROVED_FOR_LIVE -> LIVE` still needs `LIVE_TRADING_SUPPORTED`, which is false.
+
+**Granted, never stored.** `registry.satisfied_requirements` still never reports either
+requirement. The API proves them for one move and passes them to `registry.transition` as
+`granted`, which accepts only these two (anything else is a `ValueError`) and accepts
+re-authentication only from an owner. The audit event records what was granted. A caller
+that proves nothing, such as a script or a future job, gets the old fail-closed behaviour.
+
+**Paper evidence policy v1** (`app/monitoring/evidence.py`). Like validation policy v1
+(D7), these are research thresholds that Claude chose, fixed before any paper result was
+seen. They are not trading risk limits, and the owner may ask for a stricter version:
+
+| Condition | v1 |
+|---|---|
+| Days in the window | at least 30 |
+| Closed paper trades in the window | at least 15 (the out-of-sample floor) |
+| Paper net result after fees, open positions marked | positive; unvalued fails |
+| Monitoring hold on the version | none |
+| Open halting alert (e.g. a reconciliation mismatch) | none |
+
+The window is the drift window (§6): from the version's first entry into paper trading,
+or from the owner's newest release of a hold if later. Every unmet condition is listed. The
+verdict is judged in the same transaction as the move, and it is labelled `simulated
+(paper)`. It is returned with a refusal, by `GET /strategies/{id}/versions/{n}/paper-evidence`
+(strategies:read), and in the research report for versions in paper trading.
+
+**Re-authentication.** A transition request may carry `password` and `totp_code`. They are
+checked only when the step needs re-authentication and the caller is the owner. A wrong
+pair is a 403, checked in its own transaction so failure counters are kept. Without them,
+the step is refused with `owner_reauthentication` unmet. The report marks a step the owner
+can take this way with `reauthenticate`, and the web page asks for the password and a fresh
+code for it, sends them once and clears them.
+
+## 10. Slices
 
 | Slice | Delivers |
 |---|---|
@@ -287,6 +326,7 @@ form with the tables.
 | **D** ✅ | Drift (§6): paper results compared with the walk-forward expectation the version was promoted on (trade frequency, expectancy per trade, cost per trade), with the sample size stated and no verdict below the policy's minimum trade count. A drift breach is a condition the policy may make holding. |
 | **E** ✅ | Research tasks and recommendations (§7): a drift or health finding opens a research hypothesis and may draft a child version in DRAFT through the existing drafting path; it never edits or moves the running version. Pause and retirement recommendations for the owner. Reports state that observed associations are not shown to be causes. |
 | **F** ✅ | Version comparison (§8): API and web view setting two versions side by side (spec diff, backtest and walk-forward metrics, paper results), each figure labelled by basis (backtest, paper). |
+| **G** ✅ | Paper evidence and approval (§9): paper evidence policy v1 judged from paper health, owner re-authentication on approval, both granted for one move and audited. Live stays shut. |
 
 ## Consequences
 

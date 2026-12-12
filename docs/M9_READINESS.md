@@ -23,7 +23,7 @@ Legend: ✅ met and tested · 🟡 partly met · ❌ not built · 👤 owner dec
 |---|---|---|
 | Exchange and jurisdictional eligibility confirmed | 👤 | Depends on D1b |
 | Trading-only key, withdrawal disabled, IP restricted | ❌ | No exchange key settings or SDK exist (ADR 0002 §5). M9 must add: keys only in the execution worker (A3, built in M7), a startup check that refuses a key with withdrawal permission where the venue reports it, and IP restriction set at the venue |
-| Human approval for each initial live strategy | 🟡 | The lifecycle makes approval owner-only, with re-authentication required (ADR 0006 §5). **Gap: nothing can yet satisfy `paper_evidence` or owner re-authentication, so no version can reach `ELIGIBLE_FOR_REVIEW`.** ADR 0006 assigned these to M7 and M8; they were not wired. Closed by M8 slice G |
+| Human approval for each initial live strategy | ✅ | Approval is owner-only and re-authenticated; review needs paper evidence (ADR 0011 §9, M8 slice G). Found missing by this review and closed. Going live is still refused |
 | Very small, explicitly capped capital | 👤 | Caps come from the D6 policy. M9 must add a live-account allocation cap that sizing cannot exceed |
 | Independent monitoring | 🟡 | Monitor, holds, drift and alerts work for paper versions (ADR 0011). Live states are not yet monitored (ADR 0011 §2, "pause it (M9)") |
 | Tested kill switch | 🟡 | Append-only, DB-backed, fails closed, checked before every order, with CLI and SQL routes ([runbook](runbooks/kill-switch.md)). The exchange-side backstop (revoke key) cannot be tested until a venue exists |
@@ -50,16 +50,16 @@ Acceptance criteria:
 | Several chronological periods or regimes | 🟡 | Anchored walk-forward folds with a profitable-fold fraction. No explicit regime labelling |
 | Walk-forward and out-of-sample evidence | ✅ | Lifecycle requires both |
 | Parameter sensitivity | ✅ | Profitable-grid fraction in sample |
-| Paper-forward results over a meaningful period | ❌ → slice G | Paper health and drift exist (ADR 0011); no policy turns them into evidence yet |
-| Correct execution and reconciliation, no unresolved critical defects | 🟡 | Paper reconciliation raises alerts; slice G makes an open halting alert block review |
+| Paper-forward results over a meaningful period | ✅ | Paper evidence policy v1: 30 days, 15 closed trades, positive net after fees (ADR 0011 §9). Thresholds chosen by Claude; the owner may ask for stricter ones |
+| Correct execution and reconciliation, no unresolved critical defects | 🟡 | Paper reconciliation raises alerts, and an open halting alert blocks review (slice G). Live reconciliation needs a venue |
 | No dependency on unrealistic fills | ✅ | No fills at touch without trade-through (A9) |
 | Capacity and liquidity | ❌ | Not measured. Needs order size against traded volume per bar before live |
 | Thresholds declared before the evaluation window | ✅ | Policies are versioned and every result names the version it was judged by |
 
 ## 4. What happens next
 
-1. **M8 slice G (technical, no live path):** a versioned paper-evidence policy, and approval
-   with re-authentication, so a version can be reviewed. This is what ADR 0006 deferred.
+1. ✅ **M8 slice G (technical, no live path):** a versioned paper-evidence policy, and
+   approval with re-authentication, so a version can be reviewed (ADR 0011 §9).
 2. **Owner:** decide D1b and D6, and sign off M5, M6 and M8.
 3. **M9 itself, once 2 is done:** venue adapter in the execution worker, key handling with
    a withdrawal-permission refusal, the ADR 0002 multi-condition gate, live monitoring,

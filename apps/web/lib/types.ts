@@ -80,8 +80,24 @@ export type StrategySummary = {
 export type NextStep = {
   to_state: string;
   allowed: boolean;
+  /** The owner may take it by re-authenticating: the only thing it still needs. */
+  reauthenticate: boolean;
   reduces_exposure: boolean;
   unmet: { requirement: string; explanation: string }[];
+};
+
+/** Whether a version's paper record counts as evidence for review (simulated, not live). */
+export type PaperEvidence = {
+  met: boolean;
+  reasons: string[];
+  policy_version: string;
+  since: string | null;
+  days: number | null;
+  closed_trades: number | null;
+  net: string | null;
+  held: boolean;
+  halting_alert: boolean;
+  basis: string;
 };
 
 export type ReportVersion = {
@@ -107,6 +123,7 @@ export type ReportVersion = {
     created_at: string;
   }[];
   next_steps: NextStep[];
+  paper_evidence: PaperEvidence | null;
 };
 
 export type Evidence = {

@@ -1,18 +1,26 @@
-"""Strategy registry and lifecycle endpoints (ADR 0006 §4-5)."""
+"""Strategy registry and lifecycle endpoints (ADR 0006 §4-5).
+
+Two lifecycle requirements are proved here, for one move, and passed to the registry
+(ADR 0011 §9): paper evidence, judged by the paper evidence policy in the same
+transaction, and the owner's re-authentication, from a password and a fresh TOTP code in
+the request. The credentials are unconstrained optional strings, so a validation error can
+never echo them; ``authenticate_owner`` does the checking."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.auth.deps import get_engine, require_scope
-from app.auth.service import Principal, Scope
+from app.api.risk import Keys, _reauthenticate
+from app.auth.deps import get_engine, require_scope, utcnow
+from app.auth.service import Principal, PrincipalKind, Scope
+from app.monitoring import evidence
 from app.research import registry
-from app.research.lifecycle import EXPLANATIONS, RULES, Refusal, State
+from app.research.lifecycle import EXPLANATIONS, RULES, Refusal, Requirement, State, rule_for
 from app.strategies.spec import StrategySpec
 
 router = APIRouter(prefix="/strategies", tags=["strategies"])
@@ -40,6 +48,9 @@ class TransitionIn(BaseModel):
     from_state: State
     to_state: State
     reason: Annotated[str, Field(min_length=1, max_length=registry.MAX_REASON)]
+    # Only for a step that needs the owner's re-authentication; ignored otherwise.
+    password: str | None = None
+    totp_code: str | None = None
 
 
 class StrategyOut(BaseModel):
@@ -204,11 +215,34 @@ async def get_version(strategy_id: int, number: int, _: Reader, engine: Engine) 
 
 @router.post("/{strategy_id}/versions/{number}/transitions", response_model=VersionOut)
 async def transition(
-    strategy_id: int, number: int, body: TransitionIn, principal: Writer, engine: Engine
+    strategy_id: int,
+    number: int,
+    body: TransitionIn,
+    principal: Writer,
+    request: Request,
+    engine: Engine,
+    keys: Keys,
 ) -> VersionOut:
+    rule = rule_for(body.from_state, body.to_state)
+    needs = rule.requires if rule is not None else frozenset()
+    granted: set[Requirement] = set()
+    if (
+        Requirement.OWNER_REAUTHENTICATION in needs
+        and principal.kind is PrincipalKind.OWNER
+        and body.password is not None
+        and body.totp_code is not None
+    ):
+        await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+        granted.add(Requirement.OWNER_REAUTHENTICATION)
+    paper: evidence.PaperVerdict | None = None
     try:
         # A refusal is committed (its audit event) before it is reported.
         async with engine.begin() as conn:
+            if Requirement.PAPER_EVIDENCE in needs:
+                version = await registry.get_version(conn, strategy_id, number)
+                paper = await evidence.paper_evidence(conn, version.id, now=utcnow())
+                if paper.met:
+                    granted.add(Requirement.PAPER_EVIDENCE)
             outcome = await registry.transition(
                 conn,
                 principal,
@@ -217,6 +251,7 @@ async def transition(
                 from_state=body.from_state,
                 to_state=body.to_state,
                 reason=body.reason,
+                granted=frozenset(granted),
             )
     except (registry.RegistryError, ValueError) as exc:
         raise _http(exc) from exc
@@ -228,16 +263,28 @@ async def transition(
         if decision.refusal is Refusal.ACTOR_NOT_ALLOWED
         else status.HTTP_409_CONFLICT
     )
-    raise HTTPException(
-        code,
-        {
-            "refusal": decision.refusal.value if decision.refusal else None,
-            "message": decision.reason,
-            "unmet": [
-                {"requirement": r.value, "explanation": EXPLANATIONS[r]} for r in decision.unmet
-            ],
-        },
-    )
+    detail: dict[str, Any] = {
+        "refusal": decision.refusal.value if decision.refusal else None,
+        "message": decision.reason,
+        "unmet": [{"requirement": r.value, "explanation": EXPLANATIONS[r]} for r in decision.unmet],
+    }
+    if paper is not None and Requirement.PAPER_EVIDENCE in decision.unmet:
+        detail["paper_evidence"] = evidence.as_dict(paper)
+    raise HTTPException(code, detail)
+
+
+@router.get("/{strategy_id}/versions/{number}/paper-evidence")
+async def paper_evidence(
+    strategy_id: int, number: int, _: Reader, engine: Engine
+) -> dict[str, Any]:
+    """The paper evidence verdict for a version now (simulated paper results, not live)."""
+    try:
+        async with engine.connect() as conn:
+            version = await registry.get_version(conn, strategy_id, number)
+            verdict = await evidence.paper_evidence(conn, version.id, now=utcnow())
+    except registry.RegistryError as exc:
+        raise _http(exc) from exc
+    return evidence.as_dict(verdict)
 
 
 @router.get("/{strategy_id}/versions/{number}/transitions", response_model=list[TransitionOut])

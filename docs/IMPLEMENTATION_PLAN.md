@@ -1,7 +1,6 @@
 # Implementation plan
 
-Status as of 2026-12-12: **Milestones 0 to 8 implemented** (M8 slices A to F; slice G in
-progress). Open decisions resolved in ADR 0003, except D1b and D6. M9 has not started; its
+Status as of 2026-12-12: **Milestones 0 to 8 implemented** (M8 slices A to G). Open decisions resolved in ADR 0003, except D1b and D6. M9 has not started; its
 readiness review is [M9_READINESS.md](M9_READINESS.md).
 
 This document records (1) gaps and risks found while reviewing the blueprint, (2) the
@@ -293,6 +292,10 @@ Slices ([ADR 0011](ADR/0011-monitoring-and-research-loop.md)):
 - **F ✅** Version comparison: two versions of a strategy side by side (spec diff, newest
   backtest's in-sample, out-of-sample and walk-forward figures, paper results), each block
   labelled by basis and kept apart, with the statement that none is a live result.
+- **G ✅** Paper evidence and approval: paper evidence policy v1 (30 days, 15 closed trades,
+  positive net after fees, no hold, no halting alert) judged from paper health, and owner
+  re-authentication on approval for live. Both are granted for one move and audited; live
+  stays shut. Found missing by the [M9 readiness review](M9_READINESS.md).
 
 ### M9: Live spot pilot (separate readiness review)
 Only after D1, D6 and D9 are decided and M0–M8 are signed off. Flipping

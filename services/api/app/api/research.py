@@ -15,10 +15,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.api.strategies import Reader, Writer
-from app.auth.deps import get_engine
+from app.auth.deps import get_engine, utcnow
 from app.auth.service import Principal, Scope
+from app.monitoring import evidence
 from app.research import backtests, ledger, registry, report
 from app.research.ledger import Outcome, Stance
+from app.research.lifecycle import State
 
 router = APIRouter(prefix="/strategies/{strategy_id}", tags=["research"])
 Engine = Annotated[AsyncEngine, Depends(get_engine)]
@@ -409,7 +411,11 @@ async def ledger_summary(strategy_id: int, _: Reader, engine: Engine) -> LedgerO
 async def _report(strategy_id: int, principal: Principal, engine: AsyncEngine) -> dict[str, Any]:
     try:
         async with engine.connect() as conn:
-            return await report.build_report(conn, principal, strategy_id)
+            versions = await registry.list_versions(conn, strategy_id)
+            in_paper = [v.id for v in versions if v.state is State.PAPER_TRADING]
+            verdicts = await evidence.paper_evidence_all(conn, in_paper, now=utcnow())
+            paper = {vid: evidence.as_dict(v) for vid, v in verdicts.items()}
+            return await report.build_report(conn, principal, strategy_id, paper=paper)
     except ERRORS as exc:
         raise _http(exc) from exc
 

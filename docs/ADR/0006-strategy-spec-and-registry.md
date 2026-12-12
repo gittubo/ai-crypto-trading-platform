@@ -152,6 +152,9 @@ engine (M7). Re-authentication will be built in M8, the first milestone in which
 can reach ELIGIBLE_FOR_REVIEW. So today nothing gets past BACKTESTING, and a version forced
 to ELIGIBLE_FOR_REVIEW with SQL still cannot be approved (tested).
 
+*Update (M8 slice G):* both are now proved by the API for one move and granted to
+the registry; see [ADR 0011 §9](0011-monitoring-and-research-loop.md).
+
 **Tests pin the table's invariants:**
 - agents stay in DRAFT and RESEARCH;
 - only the owner approves or goes live, and only with re-authentication;

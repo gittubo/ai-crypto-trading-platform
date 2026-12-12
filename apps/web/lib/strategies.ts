@@ -13,6 +13,7 @@ export function stateLabel(state: string): string {
 export type StepView = {
   to_state: string;
   allowed: boolean;
+  reauthenticate?: boolean;
   reduces_exposure: boolean;
   unmet: { requirement: string; explanation: string }[];
 };
@@ -22,6 +23,9 @@ export function describeStep(step: StepView): string {
   const target = stateLabel(step.to_state);
   if (step.allowed) {
     return step.reduces_exposure ? `Move back to ${target}` : `Promote to ${target}`;
+  }
+  if (step.reauthenticate) {
+    return `Promote to ${target} (confirm with your password and a fresh code)`;
   }
   const needs = step.unmet.map((u) => u.explanation).join("; ");
   return `${target}: blocked. ${needs || "Not allowed from here."}`;
@@ -39,4 +43,17 @@ export function parseClaimIds(text: string): number[] | null {
     if (!ids.includes(id)) ids.push(id);
   }
   return ids.length <= MAX_DRAFT_CLAIMS ? ids : null;
+}
+
+export type PaperEvidenceView = {
+  met: boolean;
+  reasons: string[];
+  policy_version: string;
+  basis: string;
+};
+
+/** One line on whether the paper record counts as evidence, and if not, why. */
+export function paperEvidenceLine(p: PaperEvidenceView): string {
+  const head = `Paper evidence (policy ${p.policy_version}, ${p.basis}, not live)`;
+  return p.met ? `${head}: met.` : `${head}: not met. ${p.reasons.join("; ")}`;
 }

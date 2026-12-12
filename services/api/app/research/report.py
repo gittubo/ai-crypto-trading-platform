@@ -2,9 +2,10 @@
 platform knows about it, as JSON and as Markdown for export.
 
 The report states what has *not* been shown as plainly as what has: its results section
-labels every result by kind and says outright which kinds do not exist (paper and live
-results cannot before M7), and each version lists the evidence its next lifecycle step
-still needs. A backtest is a simulation: nothing in the report shows that a strategy works.
+labels every result by kind and says outright which kinds do not exist, and each version
+lists the evidence its next lifecycle step still needs, with the paper evidence verdict
+that the API passes in for versions in paper trading (ADR 0011 §9). A backtest is a
+simulation: nothing in the report shows that a strategy works.
 
 Cited text from the knowledge base (claim statements and quotes) is included only for a
 reader who may read the knowledge base.
@@ -12,17 +13,18 @@ reader who may read the knowledge base.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any, Final
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.auth.service import Principal, Scope
+from app.auth.service import Principal, PrincipalKind, Scope
 from app.research import backtests, drafting, ledger, registry, tasks
 from app.research.lifecycle import EXPLANATIONS, RULES, Refusal, Requirement, decide
 
-REPORT_VERSION: Final = "2"
+REPORT_VERSION: Final = "3"
 NO_RESULTS: Final = (
     "No backtest, paper-trading or live result exists for this strategy. Paper trading "
     "arrives with M7. Nothing in this report is evidence that the strategy works."
@@ -35,10 +37,17 @@ BACKTESTS_ONLY: Final = (
 
 
 def _next_steps(
-    version: registry.Version, principal: Principal, evidence: frozenset[Requirement]
+    version: registry.Version,
+    principal: Principal,
+    evidence: frozenset[Requirement],
+    paper_met: bool = False,
 ) -> list[dict[str, Any]]:
-    """Every move this reader may make from the version's state, and what each still needs."""
+    """Every move this reader may make from the version's state, and what each still needs.
+    A step whose only unmet requirement is the owner's re-authentication is marked
+    ``reauthenticate``: the owner can take it by giving the password and a TOTP code."""
     have = registry.satisfied_requirements(version.spec, evidence)
+    if paper_met and version.spec.is_executable:
+        have |= {Requirement.PAPER_EVIDENCE}
     steps = []
     for rule in RULES:
         if rule.source is not version.state:
@@ -50,6 +59,10 @@ def _next_steps(
             {
                 "to_state": rule.target.value,
                 "allowed": decision.allowed,
+                "reauthenticate": (
+                    principal.kind is PrincipalKind.OWNER
+                    and set(decision.unmet) == {Requirement.OWNER_REAUTHENTICATION}
+                ),
                 "reduces_exposure": rule.reduces_exposure,
                 "unmet": [
                     {"requirement": r.value, "explanation": EXPLANATIONS[r]} for r in decision.unmet
@@ -95,8 +108,15 @@ def _backtest(run: dict[str, Any]) -> dict[str, Any]:
 
 
 async def build_report(
-    conn: AsyncConnection, principal: Principal, strategy_id: int
+    conn: AsyncConnection,
+    principal: Principal,
+    strategy_id: int,
+    *,
+    paper: Mapping[int, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    """``paper`` maps a version id to its paper evidence verdict (with ``met``), computed
+    by the caller, which may read monitoring; this layer may not."""
+    paper = paper or {}
     strategy = await registry.get_strategy(conn, strategy_id)  # NotFoundError
     versions = await registry.list_versions(conn, strategy_id)
     drafts = await drafting.list_drafts(conn, strategy_id)
@@ -129,8 +149,12 @@ async def build_report(
                 "created_at": v.created_at,
                 "transitions": [asdict(t) for t in transitions],
                 "next_steps": _next_steps(
-                    v, principal, await registry.backtest_evidence(conn, v.id)
+                    v,
+                    principal,
+                    await registry.backtest_evidence(conn, v.id),
+                    bool(paper.get(v.id, {}).get("met")),
                 ),
+                "paper_evidence": paper.get(v.id),
                 "spec": v.spec.model_dump(mode="json"),
             }
         )
@@ -316,6 +340,14 @@ def render_markdown(report: dict[str, Any]) -> str:
         if v["open_questions"]:
             out.append("- Open questions:")
             out += [f"  - `{q['path']}`: {_line(q['question'])}" for q in v["open_questions"]]
+        paper = v.get("paper_evidence")
+        if paper:
+            met = "met" if paper["met"] else "not met"
+            out.append(
+                f"- Paper evidence, policy {paper['policy_version']} (paper results are "
+                f"simulated, not live): {met}"
+            )
+            out += [f"  - {_line(r)}" for r in paper["reasons"]]
         if v["next_steps"]:
             out.append("- Next steps for this reader:")
             for step in v["next_steps"]:

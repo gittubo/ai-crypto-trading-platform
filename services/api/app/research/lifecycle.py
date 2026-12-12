@@ -65,10 +65,11 @@ EXPLANATIONS: Final[dict[Requirement, str]] = {
     Requirement.BACKTEST_EVIDENCE: "the latest backtest must meet the in-sample policy",
     Requirement.OUT_OF_SAMPLE_EVIDENCE: "the latest backtest must meet the out-of-sample policy",
     Requirement.WALK_FORWARD_EVIDENCE: "the latest backtest must meet the walk-forward policy",
-    Requirement.PAPER_EVIDENCE: "needs forward paper-trading results (M7)",
+    Requirement.PAPER_EVIDENCE: (
+        "needs forward paper-trading results that meet the paper evidence policy"
+    ),
     Requirement.OWNER_REAUTHENTICATION: (
-        "needs the owner to re-authenticate for this step (built with M8, when the step "
-        "can first be reached)"
+        "needs the owner to re-authenticate (password and a fresh TOTP code) for this step"
     ),
     Requirement.LIVE_TRADING_SUPPORTED: (
         "live trading is disabled in this build until the Milestone 9 readiness review"

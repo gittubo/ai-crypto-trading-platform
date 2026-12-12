@@ -16,7 +16,7 @@ from typing import Any, Final
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.auth.service import Principal, audit
+from app.auth.service import Principal, PrincipalKind, audit
 from app.core.safety import LIVE_TRADING_SUPPORTED
 from app.quant.validation import DEFAULT_POLICY
 from app.research.lifecycle import Decision, Requirement, State, decide
@@ -106,6 +106,8 @@ def spec_diff(old: Any, new: Any, path: str = "") -> list[dict[str, Any]]:
     return [{"path": path or "$", "op": "changed", "old": old, "new": new}]
 
 
+GRANTABLE: Final = frozenset({Requirement.PAPER_EVIDENCE, Requirement.OWNER_REAUTHENTICATION})
+
 BACKTEST_REQUIREMENTS: Final = frozenset(
     {
         Requirement.BACKTEST_EVIDENCE,
@@ -119,9 +121,9 @@ def satisfied_requirements(
     spec: StrategySpec, evidence: frozenset[Requirement] = frozenset()
 ) -> frozenset[Requirement]:
     """What is true of a version now. ``evidence`` is what its latest backtest showed
-    (``backtest_evidence``). Paper evidence cannot exist before the paper engine (M7), and
-    owner re-authentication is built with the step that first needs it (M8), so those stay
-    unmet: the transitions that need them fail closed."""
+    (``backtest_evidence``). Paper evidence and owner re-authentication are never true
+    here: the API proves them for one move and passes them to ``transition`` as ``granted``
+    (ADR 0011 §9), so every other path to those steps fails closed."""
     have: set[Requirement] = set()
     if spec.is_executable:
         have.add(Requirement.EXECUTABLE)
@@ -383,14 +385,23 @@ async def transition(
     from_state: State,
     to_state: State,
     reason: str,
+    granted: frozenset[Requirement] = frozenset(),
 ) -> TransitionOutcome:
     """Move a version if the policy allows it. A refusal is returned, not raised, so the
-    caller commits the audit event that records it."""
+    caller commits the audit event that records it. ``granted`` holds what the caller has
+    just proved for this move, and may only be paper evidence or owner re-authentication;
+    re-authentication counts only for an owner."""
     reason = _text(reason, "reason", MAX_REASON)
+    if not granted <= GRANTABLE:
+        raise ValueError("only paper evidence and owner re-authentication may be granted")
+    if Requirement.OWNER_REAUTHENTICATION in granted and principal.kind is not PrincipalKind.OWNER:
+        raise ValueError("only the owner re-authenticates")
     version = await get_version(conn, strategy_id, number, for_update=True)
     if version.state is not from_state:
         raise ConflictError(f"version is {version.state.value}, not {from_state.value}")
     have = satisfied_requirements(version.spec, await backtest_evidence(conn, version.id))
+    if version.spec.is_executable:
+        have |= granted
     decision = decide(from_state, to_state, principal.kind, have)
     payload = {
         "strategy_id": strategy_id,
@@ -399,6 +410,7 @@ async def transition(
         "from": from_state.value,
         "to": to_state.value,
         "reason": reason,
+        "granted": sorted(r.value for r in granted),
     }
     if not decision.allowed:
         await audit(
