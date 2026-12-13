@@ -188,7 +188,7 @@ the account's equity. The service checks the same, under the risk-check and acco
 | Fees | Deducted when charged, on both sides. A fill in another currency fails closed (`allocation_currency`). |
 | Reserved funds | Approved entries of this version still pending reserve their `cash_required`, which includes the entry-side cost. |
 | Available capital | Version cash less those reservations. Each entry is sized so its `cash_required` fits in it. |
-| Several orders | Checks run one at a time under the `risk_checks` advisory lock, and each sees the approvals before it. An approval reserves until its order is terminal and every fill is booked, and its fills count from when they are recorded. Between those two moments a fill is counted twice: conservative, never missing. |
+| Several orders | Checks run one at a time under the `risk_checks` advisory lock, and each sees the approvals before it. An approval reserves until its order is terminal and every fill is booked (§8), whatever its expiry once it has an order, and its fills count from when they are recorded. Between those two moments a fill is counted twice: conservative, never missing. |
 
 Exits, stops and take-profits need no room and are never blocked by an allocation. The
 account-wide cash limit still applies on top, so no version can spend cash the account does
@@ -291,6 +291,67 @@ only reports what the API says.
 - Pure helpers in `apps/web/lib/risk.ts` have unit tests. A browser smoke run against a
   live API covered sign-in, the outage messages, a refused re-authentication, publishing,
   a deposit, engaging and releasing the kill switch, and an unknown decision.
+
+## 8. Reservation lifecycle and concurrency (M6 corrective)
+
+**The gap it closes.** Until this change an approval stopped reserving as soon as its
+intent expired, even when its order was still working or had filled at the venue without
+the fill being synced or booked yet. A second entry checked in that window could be sized
+against capital the first order could still spend. The executor also checked expiry
+without the lock, so a check could release an approval as expired while that approval's
+order was being recorded.
+
+**The lifecycle.** An approved check reserves its `cash_required`, its risk and its
+exposure from the moment it is recorded until one of these holds:
+
+| State of the approval | Reserves? |
+|---|---|
+| No order, `expires_at > now` | Yes |
+| No order, `expires_at <= now` | No: the executor will not record an order for it |
+| Order `pending_submit`, `open`, `partially_filled` or `unknown` | Yes, whatever the approval's expiry |
+| Order terminal (`filled`, `cancelled`, `rejected`, `expired`), a fill not yet booked into the paper account | Yes |
+| Order terminal, every fill booked | No: the account now holds what it did |
+
+- Expiry releases an approval only while it has no order.
+- An order releases its approval only once the account holds everything it did. That
+  covers a delayed fill: one filled at the venue before the approval expired but synced
+  or booked after.
+- An order of unknown outcome keeps reserving until reconciliation settles it.
+- A partly filled order reserves its whole `cash_required` until its fills are booked,
+  while those fills also count in the account. That overstates usage and is conservative.
+
+**One lock.** `RESERVATION_LOCK` (`pg_advisory_xact_lock(hashtext('risk_checks'))`) is held
+by:
+- `evaluate`;
+- `set_allocation`, which then takes the account lock;
+- the executor's order-recording transaction.
+
+Under the lock, the executor first looks again for an order already recorded for the
+approval. It then rechecks expiry against the clock as it is at that moment, and records
+the order only if the approval is still valid. A check that saw an approval as expired,
+and its capital as free, can therefore never see an order for that approval appear later.
+The executor takes no account lock, so the lock order (risk checks, then account) holds
+everywhere.
+
+**Tests.**
+- `tests/execution/test_reservation.py` covers the lifecycle above:
+  - a delayed fill;
+  - an unfilled expiry;
+  - a partial fill;
+  - the executor's expiry recheck;
+  - the executor waiting on the lock.
+- `tests/risk/test_concurrency.py` runs checks and allocation changes at the same time.
+  Each runs on its own connection and transaction, under the real lock, queued behind a
+  gate connection and seen waiting in `pg_locks`. It verifies that:
+  - two or three strategies never commit the same cash;
+  - each check sees the approvals granted before it as pending;
+  - one version's two entries stay within its allocation;
+  - concurrent allocations never exceed equity;
+  - an allocation lowered during a check is seen whole, before or after the check, never
+    half-applied.
+
+  With the lock removed from `evaluate`, the check races fail. The allocation race still
+  holds without it because the database trigger rechecks the total.
 
 ## Consequences
 

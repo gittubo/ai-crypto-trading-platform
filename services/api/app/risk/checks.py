@@ -11,6 +11,10 @@ advisory lock, so two checks never spend the same capacity:
 - the version's capital allocation and its own fills (ADR 0009 §5a);
 - approvals still pending.
 
+The same lock serialises every change to what is reserved: the executor records an
+approval's order under it, and only before the approval expires, so an approval is never
+released by expiry while its order is being recorded (ADR 0009 §8).
+
 It reads nothing an intent says about size, risk or safety. From the intent it takes only
 the instrument, the action, the worst entry price, the stop distance and the assumed costs.
 Outages fail closed, as rejections:
@@ -143,9 +147,14 @@ async def list_checks(conn: AsyncConnection, limit: int = LIST_LIMIT) -> list[Ri
     return [_check(r, created=False) for r in rows]
 
 
+RESERVATION_LOCK: Final = "SELECT pg_advisory_xact_lock(hashtext('risk_checks'))"
+"""Held by every check, allocation change and order recording for an approval. Taken
+before the account lock whenever both are held."""
+
+
 @dataclass(frozen=True)
 class _Pending:
-    """An approved check whose intent has not expired: capacity it will use."""
+    """An approved check that can still spend: capacity it will use. See `_pending`."""
 
     instrument: str
     action: str
@@ -160,13 +169,18 @@ async def _pending(conn: AsyncConnection, now: datetime) -> list[_Pending]:
         text(
             "SELECT rc.instrument, rc.action, rc.notional, rc.risk_amount, rc.cash_required, "
             "d.version_id FROM risk_checks rc JOIN trade_decisions d ON d.id = rc.decision_id "
-            "WHERE outcome = 'approved' AND expires_at > :now AND NOT EXISTS ("
-            # Done: its order is terminal and every fill is in the account, which now holds
-            # whatever it did. Until then it still reserves, so no exposure goes uncounted.
-            "SELECT 1 FROM orders o WHERE o.risk_check_id = rc.id "
-            "AND o.state IN ('filled', 'cancelled', 'rejected', 'expired') AND NOT EXISTS ("
+            "WHERE outcome = 'approved' AND ("
+            # No order yet: it reserves until it expires, because the executor records an
+            # order only under this same lock and only before expiry (ADR 0009 §8).
+            "(expires_at > :now AND NOT EXISTS ("
+            "SELECT 1 FROM orders o WHERE o.risk_check_id = rc.id)) "
+            # An order exists: it reserves whatever the approval's expiry says, until the
+            # order is terminal and every fill is in the account, which then holds whatever
+            # it did. A working, unknown or late-filled order never frees its capital early.
+            "OR EXISTS (SELECT 1 FROM orders o WHERE o.risk_check_id = rc.id AND NOT ("
+            "o.state IN ('filled', 'cancelled', 'rejected', 'expired') AND NOT EXISTS ("
             "SELECT 1 FROM fills f WHERE f.order_id = o.id AND NOT EXISTS ("
-            "SELECT 1 FROM paper_account_snapshots s WHERE s.fill_id = f.id))) ORDER BY rc.id"
+            "SELECT 1 FROM paper_account_snapshots s WHERE s.fill_id = f.id))))) ORDER BY rc.id"
         ),
         {"now": now},
     )
@@ -295,7 +309,7 @@ async def evaluate(
     ``LookupError`` for an unknown decision and ``NotATradeIntentError`` for a no-trade."""
     if principal.kind not in (PrincipalKind.OWNER, PrincipalKind.SYSTEM):
         raise PermissionError("only the owner or the system may run risk checks")
-    await conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('risk_checks'))"))
+    await conn.execute(text(RESERVATION_LOCK))
     existing = (
         await conn.execute(text(_SELECT + " WHERE c.decision_id = :d"), {"d": decision_id})
     ).one_or_none()

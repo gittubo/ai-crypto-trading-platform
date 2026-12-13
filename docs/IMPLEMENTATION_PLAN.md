@@ -200,6 +200,14 @@ Slices ([ADR 0009](ADR/0009-risk-gateway.md)):
   - the active policy and its history, and publishing with re-authentication and no default limits;
   - the paper account and deposits;
   - pre-trade checks with every failed check shown.
+- **Corrective (after the M5–M8 acceptance review) ✅** The reservation lifecycle and
+  concurrency ([ADR 0009 §8](ADR/0009-risk-gateway.md)):
+  - an approval with an order keeps its capital reserved until the order is terminal and
+    every fill is booked, whatever the approval's expiry;
+  - the executor records an order only under the reservation lock, after rechecking
+    expiry;
+  - permanent concurrency tests run checks and allocation changes at once, on separate
+    transactions under the real lock.
 
 ### M7: Paper execution and reconciliation
 Paper adapter behind the same interface as live adapters, order state machine, idempotent

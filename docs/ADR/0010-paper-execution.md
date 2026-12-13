@@ -171,7 +171,10 @@ enforces the following with checks and triggers, not just the code:
 2. refuses a rejected or expired approval, and an intent that no longer matches its hash
    or the approval's action and instrument;
 3. checks the kill switch;
-4. records the order (`pending_submit`), with an event and an audit event;
+4. records the order (`pending_submit`), with an event and an audit event. It does this
+   under the risk gateway's reservation lock, after looking again for an order already
+   recorded and rechecking expiry against the clock at that moment, so an approval a check
+   has released as expired never gains an order (ADR 0009 §8);
 5. checks the kill switch again: an order caught here is withdrawn (`cancelled`,
    `kill_switch`) and never sent;
 6. counts the send, then sends.

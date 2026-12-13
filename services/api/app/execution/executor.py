@@ -57,7 +57,7 @@ from app.execution.orders import (
 from app.execution.paper import costs_from, costs_json
 from app.execution.types import OrderRequest, OrderState, VenueFill, VenueOrder
 from app.risk.account import account_state, instrument_rules
-from app.risk.checks import get_check
+from app.risk.checks import RESERVATION_LOCK, get_check
 from app.risk.holds import HoldStateUnknownError, held_for_entry
 from app.risk.kill_switch import TradingHaltedError, ensure_trading_allowed
 
@@ -387,6 +387,21 @@ class Executor:
             slippage_bps=expected.slippage_bps,
         ).at_least(COST_FLOOR)
         async with self.engine.begin() as conn:
+            # Under the reservation lock, and against the clock as it is now: a check that
+            # counted this approval as expired, and so free, must never see an order for it
+            # appear after. Until the order is recorded the approval reserves until expiry;
+            # once recorded it reserves until its fills are booked (ADR 0009 §8).
+            await conn.execute(text(RESERVATION_LOCK))
+            recorded = (
+                await conn.execute(
+                    text("SELECT * FROM orders WHERE risk_check_id = :c"), {"c": check_id}
+                )
+            ).one_or_none()
+            if recorded is not None:
+                return _stored(recorded)
+            now = self.now()
+            if now >= check.expires_at:
+                raise NotExecutableError("the approval has expired")
             row = (
                 await conn.execute(
                     text(
