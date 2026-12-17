@@ -322,6 +322,11 @@ Slices ([ADR 0011](ADR/0011-monitoring-and-research-loop.md)):
   apart; evidence re-judged on every move into LIVE, with the policy version audited.
   Sizing also caps risk and notional on the version's own capital (ADR 0009 §5b). The
   web pages state simulated, Coinbase 5m candles, and not live ready.
+- **Pre-M9 fix 1 ✅** Per-version open risk and asset exposure (ADR 0009 §5c): each version
+  is held to the policy's open-risk and per-asset exposure percentages on its own base,
+  counting its holdings at marks, its pending approvals and its outstanding orders, on top
+  of the same caps for the whole account. Migration 0035 refuses at the database an
+  approved entry beyond what the version's allocation allows, or for a version with none.
 
 ### M9: Live spot pilot (separate readiness review)
 Only after D1, D6 and D9 are decided and M0–M8 are signed off. Flipping

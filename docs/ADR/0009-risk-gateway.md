@@ -223,7 +223,70 @@ equity, and the allocation capped only cash. Sizing now also applies two version
 The account-wide limits still apply on top. A loss lowers the base; a larger allocation
 never lifts it above what the version is actually worth. A holding without a mark, or a
 negative holding, fails the check (`allocation`, "version_valuation") rather than guess.
-Open-risk and asset-exposure caps are still account-wide, not per version.
+Open-risk and asset-exposure caps were then still account-wide only; §5c adds them per
+version.
+
+## 5c. Per-version open risk and asset exposure (pre-M9 fix 1)
+
+Every entry is now held to the owner's policy at two levels at once: the whole paper
+account, and the strategy version that proposed it. No new policy fields: the version
+level applies the same owner-set percentages to the version base of §5b. Sizing takes the
+smallest room of all limits; `binding_limit` names the one that bound.
+
+**What counts as exposure and open risk.** Both levels count the same three things:
+
+1. *Open positions.* For each instrument with a quantity `q > 0`, at the account's mark
+   `m` and the position's stop `s`:
+   - exposure in the base asset (BTC for BTC-USD) = `q × m`;
+   - open risk = `q × max(m − s, 0)`, the loss from the mark to the stop. A position whose
+     stop is at or above its mark has locked in a gain and carries no open risk.
+   At account level these are the account's positions. At version level they are the
+   version's own net holdings from its fills (bought − sold per instrument), valued at the
+   account's mark for that instrument and its stop. The duplicate-position check is
+   account-wide, so one version holds any instrument; the account position's stop is
+   that version's stop.
+2. *Pending approvals.* An approved entry with no order yet that has not expired.
+3. *Outstanding orders.* An approved entry whose order is not terminal, or is terminal but
+   has a fill not yet in the account (§8).
+
+For 2 and 3 the approved figures are reserved: `risk_amount` (risk at the stop) as open
+risk, `notional` as exposure in the instrument's base asset, and `cash_required` as cash.
+The account level reserves every such approval; the version level reserves those whose
+decision came from that version. A reservation is released only as §8 says, never by an
+allocation change.
+
+**The caps.** With `B` the version base, `E` the account's equity and `P` the policy:
+
+| limit | room |
+|---|---|
+| `open_risk` | `E × P.max_open_risk_pct − account open risk − all reserved risk` |
+| `asset_exposure` | `E × P.max_asset_exposure_pct − account exposure(asset) − all reserved exposure(asset)` |
+| `version_open_risk` | `B × P.max_open_risk_pct − version open risk − version reserved risk` |
+| `version_asset_exposure` | `B × P.max_asset_exposure_pct − version exposure(asset) − version reserved exposure(asset)` |
+
+(percentages divided by 100). A negative room sizes to zero and the check is rejected
+(`sizing`). Because every version's reservations and holdings are also in the account's
+figures, several versions together can never exceed the account's caps, whatever each
+version's own room.
+
+**Valuation.** A version holding with no account mark, or a negative holding, fails the
+check (`allocation`, "version_valuation") rather than guess. The account itself is refused
+when its state is older than `max_state_age_seconds` (§6), so marks are never stale here.
+
+**Serialisation.** Every check, allocation change and order recording for an approval holds
+`RESERVATION_LOCK`, then the account lock. A check therefore sees every earlier approval
+and the allocation as it stands; an allocation lowered while a check waits is the one that
+check uses.
+
+**Database backstop.** Migration 0035 adds a `BEFORE INSERT` trigger on `risk_checks`: an
+approved `open_long` must belong to a version with an allocation above zero, and its
+`cash_required` may not exceed that allocation, nor its `risk_amount` the allocation ×
+`max_risk_per_trade_pct`, nor its `notional` the allocation × `max_position_notional_pct`
+or × `max_asset_exposure_pct`, under the policy the check names. The allocation is an
+upper bound of the base, so the trigger is a coarse backstop; the mark-dependent caps above
+live in the application, under the lock. Allocations and policies are writable only by the
+owner (application role checks and database guards, §2, §5a); an agent principal can change
+neither, nor write `risk_checks`.
 
 ## 6. Pre-trade checks and circuit breakers (implemented in slice D)
 

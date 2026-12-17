@@ -15,7 +15,7 @@ Legend: ✅ met and tested · 🟡 partly met · ❌ not built · 👤 owner dec
 | D1b trading venue | 👤 open | Owner's jurisdiction is Nigeria. Venue and product eligibility, API terms and testnet availability must be confirmed for the chosen venue; nothing is assumed |
 | D6 risk limits and capital | 👤 open | The risk gateway refuses to start without an owner-published policy (ADR 0009 §1) |
 | D9 live approval mode | ✅ decided | `live_assisted` only: every order human-approved (ADR 0003) |
-| M0–M8 signed off | 👤 open | M5, M6 and M8 sign-offs are outstanding. The M6 corrective items (reservation lifecycle, concurrency tests; ADR 0009 §8) and the M8 corrective items (evidence v3, valuation age, version sizing; ADR 0011 §9b, ADR 0009 §5b) are done |
+| M0–M8 signed off | 👤 open | M5, M6 and M8 sign-offs are outstanding. The M6 corrective items (reservation lifecycle, concurrency tests; ADR 0009 §8) and the M8 corrective items (evidence v3, valuation age, version sizing; ADR 0011 §9b, ADR 0009 §5b) are done, as are per-version open-risk and exposure limits (pre-M9 fix 1, ADR 0009 §5c) |
 
 ## 2. Blueprint Milestone 9 requirements
 

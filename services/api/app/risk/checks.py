@@ -53,7 +53,7 @@ from app.risk.account import (
 )
 from app.risk.policy import RiskPolicy
 from app.risk.service import RiskUnavailableError, StoredPolicy, active_policy
-from app.risk.sizing import Reserved, Sized, SizingInput, size_long
+from app.risk.sizing import Reserved, Sized, SizingInput, VersionBook, size_long
 
 # The lifecycle states a paper intent may be acted on in. app.research.lifecycle is out of
 # reach (risk imports no research code), so a test keeps this equal to the decision
@@ -261,30 +261,57 @@ def _allocation_room(
     return None if cash is None else cash - reserved
 
 
-def _version_base(
-    v: _Verdict, capital: allocations.VersionCapital, account: AccountState
-) -> Decimal | None:
-    """The version's capital base for its percentage caps (ADR 0009 §5b): the smaller of
-    its allocation and its equity, its cash plus what it holds at the account's marks.
-    Raising the allocation never lifts the base above what the version is worth, and a
-    holding without a mark cannot be valued, so nothing is sized (fail closed)."""
+def _version_book(
+    v: _Verdict,
+    capital: allocations.VersionCapital,
+    account: AccountState,
+    pending: list[_Pending],
+) -> VersionBook | None:
+    """The version's own book (ADR 0009 §5b, §5c).
+
+    - base: the smaller of its allocation and its equity, its cash plus what it holds at
+      the account's marks. Raising the allocation never lifts the base above what the
+      version is worth.
+    - open risk: for each holding, quantity * (mark - stop), nothing once the stop is at or
+      above the mark: the rule the account uses for its positions. One version at a time
+      holds an instrument (the duplicate check is account-wide), so the account position's
+      stop is that version's stop.
+    - exposure: each holding's value at the mark, by base asset.
+    - reserved: the risk, cash and notional of its own approved entries still pending.
+
+    A holding without a mark, or a negative one, cannot be valued: nothing is sized (fail
+    closed)."""
     cash = capital.cash
     if capital.allocation is None or cash is None:
         return None
-    marks = {p.instrument: p.mark_price for p in account.positions}
+    held = {p.instrument: p for p in account.positions}
     equity = cash
+    open_risk = Decimal(0)
+    exposure: list[tuple[str, Decimal]] = []
     for instrument, quantity in capital.holdings:
-        if quantity < 0 or instrument not in marks:
+        position = held.get(instrument)
+        if quantity < 0 or position is None:
             v.fail(
                 "allocation",
                 f"version_valuation: the version holds {quantity:f} {instrument}, "
                 "which the account cannot value",
             )
             return None
-        equity += quantity * marks[instrument]
+        value = quantity * position.mark_price
+        equity += value
+        open_risk += quantity * max(position.mark_price - position.stop_price, Decimal(0))
+        exposure.append((instrument.split("-")[0], value))
     base = min(capital.allocation.amount, equity)
-    v.inputs["allocation"] |= {"equity": _dec(equity), "base": _dec(base)}
-    return base
+    reserved = _reserved([p for p in pending if p.version_id == capital.version_id])
+    v.inputs["allocation"] |= {
+        "equity": _dec(equity),
+        "base": _dec(base),
+        "open_risk": _dec(open_risk),
+        "exposure": {asset: _dec(value) for asset, value in exposure},
+        "reserved_open_risk": _dec(reserved.open_risk),
+        "reserved_exposure": {asset: _dec(n) for asset, n in reserved.exposure},
+    }
+    return VersionBook(base, open_risk, tuple(exposure), reserved)
 
 
 def _size(
@@ -295,7 +322,7 @@ def _size(
     intent: TradeIntent,
     reserved: Reserved,
     allocation_room: Decimal | None,
-    version_base: Decimal | None,
+    version: VersionBook | None,
 ) -> Sized | None:
     if intent.exit_policy is None:  # the contract requires one for open_long
         v.fail("decision_integrity", "an entry without a stop cannot be sized")
@@ -313,7 +340,7 @@ def _size(
         request,
         reserved,
         allocation_room=allocation_room,
-        version_base=version_base,
+        version=version,
     )
     v.inputs["sizing"] = {
         "entry_price": _dec(request.entry_price),
@@ -457,22 +484,22 @@ async def evaluate(
                 )
             _breakers(v, policy, account, await daily_baseline(conn, now))
             room: Decimal | None = None
-            base: Decimal | None = None
+            book: VersionBook | None = None
             capital: allocations.VersionCapital | None = None
             try:
                 capital = await allocations.capital(conn, row.version_id, account.quote_currency)
                 room = _allocation_room(v, capital, pending)
-                base = _version_base(v, capital, account)
+                book = _version_book(v, capital, account, pending)
             except RiskUnavailableError as exc:
                 v.fail("allocation", f"{exc.reason}: {exc.detail}")
             if (
                 capital is not None
-                and (capital.allocation is None or base is not None)
+                and (capital.allocation is None or book is not None)
                 and intent is not None
                 and rules is not None
                 and rules.trading_enabled
             ):
-                sized = _size(v, policy, account, rules, intent, _reserved(pending), room, base)
+                sized = _size(v, policy, account, rules, intent, _reserved(pending), room, book)
                 if sized is not None:
                     quantity, notional = sized.quantity, sized.notional
                     risk_amount, cash_required = sized.risk_amount, sized.cash_required

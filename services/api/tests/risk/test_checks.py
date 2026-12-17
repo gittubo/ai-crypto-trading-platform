@@ -28,7 +28,7 @@ from app.risk import account, allocations, checks, kill_switch
 from app.risk.checks import RiskCheck
 from app.risk.policy import RiskPolicy
 from app.risk.service import RiskUnavailableError, publish_policy
-from app.risk.sizing import Sized, SizingInput, size_long
+from app.risk.sizing import Sized, SizingInput, VersionBook, size_long
 from app.strategies.spec import StrategySpec
 from tests.auth.test_auth_api import _run
 from tests.conftest import UNREACHABLE_DATABASE_URL, requires_db
@@ -248,7 +248,7 @@ def test_a_valid_intent_is_approved_with_a_quantity_risk_computed(desk: REnv) ->
             round_trip_bps=intent.expected_costs.round_trip_bps,
         ),
         allocation_room=Decimal(10000),  # the whole allocation, nothing spent or pending
-        version_base=Decimal(10000),  # the allocation, and the version's equity
+        version=VersionBook(Decimal(10000)),  # the allocation, its equity; nothing held
     )
     assert isinstance(expected, Sized)
     assert result.quantity == expected.quantity and result.binding_limit == expected.binding

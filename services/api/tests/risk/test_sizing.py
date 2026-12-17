@@ -23,6 +23,7 @@ from app.risk.sizing import (
     Sized,
     SizingInput,
     Unsized,
+    VersionBook,
     size_long,
     unit_cash,
     unit_risk,
@@ -35,9 +36,14 @@ UNLIMITED = D("1e12")  # an allocation too large to bind, for tests of the other
 
 
 def size(
-    *args: Any, room: Decimal | None = UNLIMITED, base: Decimal | None = UNLIMITED
+    *args: Any,
+    room: Decimal | None = UNLIMITED,
+    base: Decimal | None = UNLIMITED,
+    book: VersionBook | None = None,
 ) -> Sized | Unsized:
-    return size_long(*args, allocation_room=room, version_base=base)
+    if book is None and base is not None:
+        book = VersionBook(base)
+    return size_long(*args, allocation_room=room, version=book)
 
 
 def policy(**over: Any) -> RiskPolicy:
@@ -316,6 +322,10 @@ def fr(value: Decimal) -> Fraction:
     costs=dec("0", "200", 1),
     room=st.none() | dec("-1000", "10000000", 2),
     vbase=dec("-1000", "10000000", 2),
+    v_risk=dec("0", "100000", 2),
+    v_held=dec("0", "1000000", 2),
+    v_reserved_risk=dec("0", "100000", 2),
+    v_reserved=dec("0", "1000000", 2),
 )
 def test_sizing_never_breaks_a_limit_and_rounds_down(
     p: RiskPolicy,
@@ -329,8 +339,19 @@ def test_sizing_never_breaks_a_limit_and_rounds_down(
     costs: Decimal,
     room: Decimal | None,
     vbase: Decimal,
+    v_risk: Decimal,
+    v_held: Decimal,
+    v_reserved_risk: Decimal,
+    v_reserved: Decimal,
 ) -> None:
     acct = account(cash, held)
+    asset = inst.split("-")[0]
+    book = VersionBook(
+        vbase,
+        open_risk=v_risk,
+        exposure=((asset, v_held), ("OTHER", D(1))),
+        reserved=Reserved(open_risk=v_reserved_risk, exposure=((asset, v_reserved),)),
+    )
     venue = rules(increment, None if min_notional is None else str(min_notional))
     result = size_long(
         p,
@@ -338,7 +359,7 @@ def test_sizing_never_breaks_a_limit_and_rounds_down(
         venue,
         SizingInput(inst, price, stop, costs),
         allocation_room=room,
-        version_base=None if room is None else vbase,
+        version=None if room is None else book,
     )
     if room is None and acct.equity > 0:  # no allocation: nothing is ever opened
         assert isinstance(result, Unsized) and result.reason == "no_allocation"
@@ -377,6 +398,14 @@ def test_sizing_never_breaks_a_limit_and_rounds_down(
             q * price_f,
             fr(vbase) * fr(p.max_position_notional_pct) / 100,
         ),
+        "version_open_risk": (
+            q * risk,
+            fr(vbase) * fr(p.max_open_risk_pct) / 100 - fr(v_risk) - fr(v_reserved_risk),
+        ),
+        "version_asset_exposure": (
+            q * price_f,
+            fr(vbase) * fr(p.max_asset_exposure_pct) / 100 - fr(v_held) - fr(v_reserved),
+        ),
     }
     assert set(limits) == set(LIMITS)
     for name, (used, allowed) in limits.items():
@@ -398,10 +427,17 @@ def capital(amount: str, bought: str = "0", fees: str = "0", **held: str) -> Ver
     return VersionCapital(7, allocation, D(bought), D(0), D(fees), holdings)
 
 
-def base_of(cap: VersionCapital, acct: AccountState) -> tuple[Decimal | None, list[str]]:
+def book_of(
+    cap: VersionCapital, acct: AccountState, pending: list[Any] | None = None
+) -> tuple[VersionBook | None, list[str]]:
     v = checks._Verdict(NOW)
     v.inputs["allocation"] = {}
-    return checks._version_base(v, cap, acct), [f["detail"] for f in v.failures]
+    return checks._version_book(v, cap, acct, pending or []), [f["detail"] for f in v.failures]
+
+
+def base_of(cap: VersionCapital, acct: AccountState) -> tuple[Decimal | None, list[str]]:
+    book, failures = book_of(cap, acct)
+    return (None if book is None else book.base), failures
 
 
 def test_an_idle_allocation_is_its_own_base() -> None:

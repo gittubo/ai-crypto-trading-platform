@@ -35,6 +35,8 @@ Limit = Literal[
     "allocation",  # what is left of the strategy version's own capital (ADR 0009 §5a)
     "version_risk_per_trade",  # max_risk_per_trade_pct of the version's capital base
     "version_position_notional_pct",  # max_position_notional_pct of that base
+    "version_open_risk",  # what is left of max_open_risk_pct of that base (ADR 0009 §5c)
+    "version_asset_exposure",  # what is left of max_asset_exposure_pct of that base
 ]
 LIMITS: Final[tuple[Limit, ...]] = (
     "risk_per_trade",
@@ -46,6 +48,8 @@ LIMITS: Final[tuple[Limit, ...]] = (
     "allocation",
     "version_risk_per_trade",
     "version_position_notional_pct",
+    "version_open_risk",
+    "version_asset_exposure",
 )
 Refusal = Literal[
     "currency_mismatch",
@@ -112,6 +116,25 @@ class Reserved:
 NOTHING_RESERVED: Final = Reserved()
 
 
+@dataclass(frozen=True)
+class VersionBook:
+    """The strategy version's own capital and commitments (ADR 0009 §5b, §5c). The policy's
+    percentages apply to ``base`` as well as to the account's equity, so one version can
+    never use more of the account's risk or exposure than its own capital supports.
+
+    ``open_risk`` and ``exposure`` come from the version's own open positions at the
+    account's marks; ``reserved`` from its own approved entries still pending (no order
+    yet, or an order not yet terminal and fully booked)."""
+
+    base: Decimal  # min(allocation, version cash + its holdings at marks)
+    open_risk: Decimal = _ZERO
+    exposure: tuple[tuple[str, Decimal], ...] = ()  # (base asset, value at the mark)
+    reserved: Reserved = NOTHING_RESERVED
+
+    def exposure_in(self, base_asset: str) -> Decimal:
+        return sum((v for asset, v in self.exposure if asset == base_asset), _ZERO)
+
+
 def unit_risk(entry_price: Decimal, stop_distance_pct: Decimal, round_trip_bps: Decimal) -> Decimal:
     """Loss per unit if the stop is hit, round-trip costs included."""
     with localcontext(_CONTEXT):
@@ -132,16 +155,18 @@ def size_long(
     reserved: Reserved = NOTHING_RESERVED,
     *,
     allocation_room: Decimal | None,
-    version_base: Decimal | None,
+    version: VersionBook | None,
 ) -> Sized | Unsized:
     """``allocation_room`` is the version's cash less its pending entries' cash
     (``allocations.VersionCapital``), or None when the version has no allocation: then
     nothing is opened. It is required, so no caller can forget the cap.
 
-    ``version_base`` is the version's own capital base: the smaller of its allocation and
-    its equity at the account's marks (ADR 0009 §5b). The per-trade risk and notional
-    percentages apply to it as well as to the account, so a small allocation is never
-    sized as if it owned the whole account's equity. None means no allocation."""
+    ``version`` is the version's own book (``VersionBook``): its capital base, the smaller
+    of its allocation and its equity at the account's marks (ADR 0009 §5b), and what it
+    already holds and has pending. Every percentage limit applies to that base as well as
+    to the account (§5c), so a small allocation is never sized as if it owned the whole
+    account's equity, and the versions together still fit the account's limits. None
+    means no allocation."""
     quote = request.instrument.split("-")[1]
     if not quote == account.quote_currency == policy.quote_currency:
         return Unsized(
@@ -155,7 +180,7 @@ def size_long(
     equity = account.equity
     if equity <= 0:
         return Unsized("no_equity", "the account has no equity", {})
-    if allocation_room is None or version_base is None:
+    if allocation_room is None or version is None:
         return Unsized("no_allocation", "the strategy version has no capital allocated", {})
 
     price = request.entry_price
@@ -175,8 +200,14 @@ def size_long(
             - reserved.exposure_in(base),
             "cash": account.cash - reserved.cash,
             "allocation": allocation_room,
-            "version_risk_per_trade": version_base * policy.max_risk_per_trade_pct / 100,
-            "version_position_notional_pct": version_base * policy.max_position_notional_pct / 100,
+            "version_risk_per_trade": version.base * policy.max_risk_per_trade_pct / 100,
+            "version_position_notional_pct": version.base * policy.max_position_notional_pct / 100,
+            "version_open_risk": version.base * policy.max_open_risk_pct / 100
+            - version.open_risk
+            - version.reserved.open_risk,
+            "version_asset_exposure": version.base * policy.max_asset_exposure_pct / 100
+            - version.exposure_in(base)
+            - version.reserved.exposure_in(base),
         }
         per_unit: dict[Limit, Decimal] = {
             "risk_per_trade": risk_unit,
@@ -188,6 +219,8 @@ def size_long(
             "allocation": cash_unit,
             "version_risk_per_trade": risk_unit,
             "version_position_notional_pct": price,
+            "version_open_risk": risk_unit,
+            "version_asset_exposure": price,
         }
         caps: dict[Limit, Decimal] = {
             limit: max(rooms[limit], _ZERO) / per_unit[limit] for limit in LIMITS
