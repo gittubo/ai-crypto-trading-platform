@@ -1,6 +1,7 @@
-"""Paper evidence v2 measurements (ADR 0011 §9a): a version's mark-to-market drawdown on its
-virtual allocation, and its execution shortfall. Pure functions: no database, network or
-model, so the same inputs always give the same figures.
+"""Paper evidence measurements (ADR 0011 §9a, §9b): a version's mark-to-market drawdown on
+its virtual allocation, its exposure, and the paper simulator's modelled execution costs
+against candle reference prices (``Shortfall``: modelled, never observed slippage). Pure
+functions: no database, network or model, so the same inputs always give the same figures.
 
 **Unitised NAV.** A version's capital is its allocation (ADR 0009 §5a). The first
 allocation buys units at a NAV of 1.0. Every later change of the allocation buys or redeems
@@ -81,6 +82,10 @@ class NavDrawdown:
     trough_at: datetime | None
     nav_now: Decimal | None
     candles_valued: int
+    # Reported apart from the drawdown, never mixed into it: the largest share of the
+    # version's equity held in open positions at any valuation (closes). A low figure next
+    # to a low drawdown means idle allocated capital, not a safe strategy.
+    max_exposure_pct: Decimal | None = None
 
 
 def _fail(problem: str, valued: int = 0) -> NavDrawdown:
@@ -109,6 +114,7 @@ class _Book:
         self.worst = ZERO
         self.trough: Decimal | None = None
         self.trough_at: datetime | None = None
+        self.exposure = ZERO
 
     def held(self) -> list[str]:
         return [i for i, q in self.qty.items() if q > 0]
@@ -130,7 +136,12 @@ class _Book:
         if at < self.start or self.units <= 0:
             return
         self._fall(self.equity({**self.last, **low}) / self.units, at)
-        value = self.equity({**self.last, **prices}) / self.units
+        marked = {**self.last, **prices}
+        equity = self.equity(marked)
+        if equity > 0:
+            held = sum((self.qty[i] * marked[i] for i in self.held()), ZERO)
+            self.exposure = max(self.exposure, held / equity)
+        value = equity / self.units
         if self.peak is None or value > self.peak:
             self.peak, self.peak_at = value, at
         self._fall(value, at)
@@ -242,6 +253,7 @@ def nav_drawdown(
         trough_at=book.trough_at,
         nav_now=(book.equity(book.last) / book.units).quantize(PLACES),
         candles_valued=valued,
+        max_exposure_pct=(book.exposure * HUNDRED).quantize(PLACES),
     )
 
 
@@ -260,8 +272,10 @@ class ShortfallFill:
 
 @dataclass(frozen=True, slots=True)
 class Shortfall:
-    """Realised execution against reference prices, measured apart from the fill model:
-    a market order against the open of the 5m candle it filled in, a stop against its stop
+    """The paper simulator's fills against candle reference prices, measured apart from the
+    fill model's arithmetic. The fills themselves are modelled, so this measures modelled
+    costs, not observed execution (paper evidence v3 judges it as ``paper_cost_model``).
+    A market order against the open of the 5m candle it filled in, a stop against its stop
     price (so a gap through the stop counts), a take-profit limit against its limit price.
     A favourable fill counts as 0. Every figure is in basis points of the reference."""
 

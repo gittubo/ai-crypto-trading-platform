@@ -3,10 +3,22 @@ and for approval (ADR 0011 §9 and §9a).
 
 The lifecycle's PAPER_TRADING -> ELIGIBLE_FOR_REVIEW and ELIGIBLE_FOR_REVIEW ->
 APPROVED_FOR_LIVE steps both need ``paper_evidence``, judged afresh at each step on the
-record as it stands then. Policy v2 (this module) replaced v1 before any version reached
+record as it stands then, under the current policy: a verdict is never stored and reused,
+so a version judged under an earlier policy is judged again under this one, with no
+grandfathering. Policy v3 (this module) replaced v2 before any version reached
 ELIGIBLE_FOR_REVIEW; every verdict names its policy version. These are research
 thresholds fixed before any paper result was seen, apart from the drawdown, which is the
 strategy's own declared limit under the owner's platform ceiling.
+
+**Criteria** each have a status: met, not met, or unmeasured. The verdict is met only when
+every criterion is met, so a criterion that cannot be measured never qualifies a version.
+Execution shortfall cannot be measured in paper (no independent bid/ask or order-book
+reference exists) and is always unmeasured: no version meets this policy until it can be
+measured (ADR 0011 §9b). The paper simulator's costs against candle references are
+reported, and judged, as modelled costs, never as observed slippage.
+
+**Valuation.** A net result that depends on open positions counts only when those positions
+are valued from marks no older than ``max_valuation_age``; otherwise it is unmeasured.
 
 **The window** is fixed: from the version's first entry into paper trading to now. It is
 not reset by a hold's release or by an allocation change, so a loss is never forgotten.
@@ -30,7 +42,15 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.market_data import repository as repo
 from app.market_data.ingest import PROVIDER
 from app.market_data.types import Interval, floor_to_interval
-from app.monitoring.health import BASIS, FillRow, VersionHealth, trades
+from app.monitoring.health import (
+    BASIS,
+    MAX_VALUATION_AGE,
+    VALUATION_SOURCE,
+    FillRow,
+    VersionHealth,
+    trades,
+    valuation_status,
+)
 from app.monitoring.paper_nav import (
     AllocationSet,
     Candle5m,
@@ -50,20 +70,60 @@ from app.strategies.spec import StrategySpec
 
 @dataclass(frozen=True, slots=True)
 class PaperEvidencePolicy:
-    """Fixed per version: a change is a new version, and every verdict names its version."""
+    """Fixed per version: a change is a new version, and every verdict names its version.
 
-    version: str = "2"
+    v3 keeps every v2 threshold and adds two things. Each criterion now has a status:
+    met, not met or unmeasured, and only met counts. Open positions must also be valued
+    from marks no older than ``max_valuation_age``. Execution shortfall is unmeasured in
+    paper and so never met (ADR 0011 §9b)."""
+
+    version: str = "3"
     min_days: int = 56  # eight weeks: more than one month-end and a range of conditions
     min_closed_trades: int = 30
-    max_shortfall_multiple: Decimal = Decimal("1.5")  # of the modelled per-side cost
+    max_shortfall_multiple: Decimal = Decimal("1.5")  # of the backtest's per-side cost
     candle_lag: timedelta = timedelta(minutes=15)  # newest 5m candles may not be ingested
+    max_valuation_age: timedelta = MAX_VALUATION_AGE
 
 
 DEFAULT_PAPER_POLICY: Final = PaperEvidencePolicy()
 SCOPE: Final = "spot, long only"
-OUT_OF_SCOPE: Final = f"paper evidence v2 covers {SCOPE} strategies only"
+OUT_OF_SCOPE: Final = f"paper evidence v3 covers {SCOPE} strategies only"
+MARKET_DATA: Final = (
+    "Coinbase 5-minute candles: the paper venue fills against them and the account is marked "
+    "to them. They are not proof of executable prices or liquidity on any other venue"
+)
+DRAWDOWN_METHOD: Final = (
+    "allocated-capital NAV drawdown: unitised NAV of the version's own allocation (allocation "
+    "changes buy or redeem units at the NAV of the moment, so they never move it), valued at "
+    "5-minute closes for peaks and lows for troughs, largest fall from a running peak, as a "
+    "percentage of that peak"
+)
+MODELLED_COSTS: Final = (
+    "modelled: the paper simulator's fills compared with Coinbase 5-minute candle reference "
+    "prices. It measures the fill model's own cost assumptions, not observed execution"
+)
+SHORTFALL_UNMEASURED: Final = (
+    "execution shortfall cannot be observed in paper: fills are simulated from candles, and "
+    "no independent bid/ask or order-book price is recorded at decision or submission. It "
+    "needs real fills against prices captured when the order was sent"
+)
+NOT_LIVE_READY: Final = (
+    "met paper evidence allows owner review and approval only. It does not establish live "
+    "readiness: live trading needs M9 (venue, keys, live gate) and is impossible in this build"
+)
 
 Source = Literal["recorded", "reconstructed"]
+Status = Literal["met", "not_met", "unmeasured"]
+
+
+@dataclass(frozen=True, slots=True)
+class Criterion:
+    """One mandatory criterion. Only ``met`` counts towards the verdict: an unmeasured
+    criterion never qualifies a version, whatever the others say."""
+
+    name: str
+    status: Status
+    detail: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +134,18 @@ class Promotion:
     source: Source | None  # recorded at the move (migration 0034), or reconstructed
     modelled_per_side_bps: Decimal | None  # half spread + slippage; fees excluded
     problem: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ObservedShortfall:
+    """Execution measured against an independent reference: real fills against prices
+    captured when each order was sent (decision or submission time). Nothing in paper
+    trading can produce one; the loader never does. It exists so that the criterion is
+    defined now and can be measured once real fills exist (M9, ADR 0011 §9b)."""
+
+    fills: int
+    weighted_adverse_bps: Decimal
+    reference: str  # where the reference prices came from
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,24 +163,29 @@ class Inputs:
     shortfall: Shortfall | None
     promotion: Promotion
     scope_problem: str | None = None
+    observed: ObservedShortfall | None = None  # always None in paper
 
 
 @dataclass(frozen=True, slots=True)
 class PaperVerdict:
     met: bool
-    reasons: tuple[str, ...]  # why it is not met; empty when met
+    reasons: tuple[str, ...]  # the detail of every criterion not met; empty when met
     policy_version: str
     since: datetime | None
     days: int | None
     closed_trades: int | None
-    net: str | None  # quote currency, after fees, as a string to keep it exact
+    net: str | None  # quote currency, after fees; None unless valued from current marks
     held: bool
     halting_alert: bool
     declared_max_drawdown_pct: str | None
     platform_ceiling_pct: str | None
-    drawdown: dict[str, Any] | None  # ``paper_nav.NavDrawdown``, JSON-ready
-    shortfall: dict[str, Any] | None  # ``paper_nav.Shortfall`` with the limit applied
+    drawdown: dict[str, Any] | None  # ``paper_nav.NavDrawdown``, JSON-ready, with its method
+    modelled_costs: dict[str, Any] | None  # ``paper_nav.Shortfall``: modelled, not observed
     promotion: dict[str, Any]
+    criteria: tuple[dict[str, str], ...] = ()
+    valuation: dict[str, Any] | None = None
+    market_data: str = MARKET_DATA
+    live_readiness: str = NOT_LIVE_READY
     scope: str = SCOPE
     basis: str = BASIS
 
@@ -118,6 +195,8 @@ def _jsonable(value: Any) -> Any:
         return str(value)
     if isinstance(value, datetime):
         return value.isoformat()
+    if isinstance(value, timedelta):
+        return int(value.total_seconds())
     return value
 
 
@@ -125,96 +204,209 @@ def _plain(obj: Any) -> dict[str, Any]:
     return {k: _jsonable(v) for k, v in asdict(obj).items()}
 
 
+def _valuation(h: VersionHealth, now: datetime, policy: PaperEvidencePolicy) -> dict[str, Any]:
+    status = valuation_status(h.open_instruments, h.net, h.valued_at, now, policy.max_valuation_age)
+    return {
+        "status": status,
+        "valued_at": _jsonable(h.valued_at),
+        "age_seconds": None
+        if h.valued_at is None or not h.open_instruments
+        else int((now - h.valued_at).total_seconds()),
+        "max_age_seconds": _jsonable(policy.max_valuation_age),
+        "open_instruments": list(h.open_instruments),
+        "source": VALUATION_SOURCE,
+    }
+
+
 def assess(
     inputs: Inputs, *, now: datetime, policy: PaperEvidencePolicy = DEFAULT_PAPER_POLICY
 ) -> PaperVerdict:
-    """A pure judgement of one version's paper record. Every unmet condition is listed."""
-    reasons: list[str] = []
+    """A pure judgement of one version's paper record. Every criterion is listed with its
+    status, and the verdict is met only when every one of them is met."""
+    out: list[Criterion] = []
+
+    def add(name: str, status: Status, detail: str) -> None:
+        out.append(Criterion(name, status, detail))
+
     h, since = inputs.health, inputs.since
     days: int | None = None
     if h is None or since is None:
-        reasons.append("the version never entered paper trading")
+        add("window_days", "unmeasured", "the version never entered paper trading")
     else:
         days = (now - since) // timedelta(days=1)
-        if days < policy.min_days:
-            reasons.append(
-                f"{days} days of paper trading since {since:%Y-%m-%d}; {policy.min_days} are needed"
-            )
-    closed = inputs.closed_trades
-    if closed is not None and closed < policy.min_closed_trades:
-        reasons.append(
-            f"{closed} closed paper trades in the window; {policy.min_closed_trades} are needed"
+        add(
+            "window_days",
+            "met" if days >= policy.min_days else "not_met",
+            f"{days} days of paper trading since {since:%Y-%m-%d}; {policy.min_days} are needed",
         )
-    if h is not None:
-        if h.net is None:
-            reasons.append("the paper result could not be valued (an open position has no mark)")
-        elif h.net <= 0:
-            reasons.append("the paper result is not positive after fees")
+    closed = inputs.closed_trades
+    if closed is None:
+        add("closed_trades", "unmeasured", "no paper window to count trades in")
+    else:
+        add(
+            "closed_trades",
+            "met" if closed >= policy.min_closed_trades else "not_met",
+            f"{closed} closed paper trades in the window; {policy.min_closed_trades} are needed",
+        )
+
+    valuation: dict[str, Any] | None = None
+    net: Decimal | None = None
+    if h is None:
+        add("net_after_fees", "unmeasured", "the version is not monitored in paper trading")
+    else:
+        valuation = _valuation(h, now, policy)
+        status = valuation["status"]
+        if status == "unavailable":
+            add(
+                "net_after_fees",
+                "unmeasured",
+                "an open position has no mark, so the paper result cannot be valued",
+            )
+        elif status == "stale":
+            add(
+                "net_after_fees",
+                "unmeasured",
+                f"the marks valuing open positions are {valuation['age_seconds']}s old, older "
+                f"than the {valuation['max_age_seconds']}s allowed; an old valuation is not "
+                "used as current",
+            )
+        elif h.net is None:
+            add("net_after_fees", "unmeasured", "the paper result could not be valued")
+        else:
+            net = h.net
+            add(
+                "net_after_fees",
+                "met" if net > 0 else "not_met",
+                f"net paper result after fees is {net} (must be positive)",
+            )
 
     declared, ceiling, dd = inputs.declared_pct, inputs.ceiling_pct, inputs.drawdown
     if declared is None:
-        reasons.append(
+        add(
+            "declared_drawdown_limit",
+            "not_met",
             "the strategy declares no maximum drawdown; the owner sets one in a new version "
-            "(spec v2 risk_limits.max_drawdown_pct)"
+            "(spec v2 risk_limits.max_drawdown_pct)",
         )
+    else:
+        add("declared_drawdown_limit", "met", f"the strategy declares {declared}%")
     if ceiling is None:
-        reasons.append(inputs.ceiling_problem or "no platform drawdown ceiling is configured")
-    elif declared is not None and declared > ceiling:
-        reasons.append(
-            f"the declared maximum drawdown of {declared}% is above the platform ceiling of "
-            f"{ceiling}%; it is refused, not clamped"
+        add(
+            "platform_ceiling",
+            "unmeasured",
+            inputs.ceiling_problem or "no platform drawdown ceiling is configured",
         )
-    if dd is not None:
-        if dd.max_drawdown_pct is None:
-            reasons.append(f"the paper drawdown could not be measured: {dd.problem}")
-        elif declared is not None and dd.max_drawdown_pct > declared:
-            reasons.append(
-                f"the paper drawdown of {dd.max_drawdown_pct}% (NAV, marked to 5m lows) is "
-                f"above the declared maximum of {declared}%"
-            )
+    elif declared is not None and declared > ceiling:
+        add(
+            "platform_ceiling",
+            "not_met",
+            f"the declared maximum drawdown of {declared}% is above the platform ceiling of "
+            f"{ceiling}%; it is refused, not clamped",
+        )
+    else:
+        add("platform_ceiling", "met", f"the platform ceiling is {ceiling}%")
+    if dd is None or dd.max_drawdown_pct is None:
+        problem = "no paper window" if dd is None else dd.problem
+        add("drawdown", "unmeasured", f"the paper NAV drawdown could not be measured: {problem}")
+    elif declared is None:
+        add("drawdown", "not_met", f"{dd.max_drawdown_pct}% with no declared limit to meet")
+    else:
+        add(
+            "drawdown",
+            "met" if dd.max_drawdown_pct <= declared else "not_met",
+            f"allocated-capital NAV drawdown of {dd.max_drawdown_pct}% (marked to 5m lows); "
+            f"the declared maximum is {declared}%",
+        )
 
     promo = inputs.promotion
     limit: Decimal | None = None
     if promo.modelled_per_side_bps is None:
-        reasons.append(promo.problem or "the promotion backtest's cost model is unknown")
+        add(
+            "promotion_backtest",
+            "unmeasured",
+            promo.problem or "the promotion backtest's cost model is unknown",
+        )
     else:
         limit = promo.modelled_per_side_bps * policy.max_shortfall_multiple
+        add(
+            "promotion_backtest",
+            "met",
+            f"backtest run {promo.run_id} ({promo.source}), {promo.modelled_per_side_bps} bps "
+            "per side",
+        )
     sf = inputs.shortfall
-    if sf is not None:
-        if sf.weighted_adverse_bps is None:
-            reasons.append(f"execution shortfall could not be measured: {sf.problem}")
-        elif limit is not None and sf.weighted_adverse_bps > limit:
-            reasons.append(
-                f"execution shortfall averages {sf.weighted_adverse_bps} bps against reference "
-                f"prices; at most {limit} bps ({policy.max_shortfall_multiple}x the modelled "
-                f"{promo.modelled_per_side_bps} bps per side) is allowed"
-            )
-    if h is not None and h.held:
-        reasons.append("monitoring holds the version")
-    if inputs.halting_alert:
-        reasons.append("an open alert halts trading; resolve it first")
-    if inputs.scope_problem is not None:
-        reasons.append(inputs.scope_problem)
+    if sf is None or sf.weighted_adverse_bps is None:
+        problem = "no paper window" if sf is None else sf.problem
+        add(
+            "paper_cost_model",
+            "unmeasured",
+            f"modelled paper costs could not be measured: {problem}",
+        )
+    elif limit is None:
+        add("paper_cost_model", "unmeasured", "no promotion cost model to compare with")
+    else:
+        add(
+            "paper_cost_model",
+            "met" if sf.weighted_adverse_bps <= limit else "not_met",
+            f"modelled paper fills average {sf.weighted_adverse_bps} bps from candle reference "
+            f"prices; at most {limit} bps ({policy.max_shortfall_multiple}x the backtest's "
+            f"{promo.modelled_per_side_bps} bps per side). Modelled, not observed",
+        )
+    seen = inputs.observed
+    if seen is None or seen.fills == 0:
+        add("execution_shortfall", "unmeasured", SHORTFALL_UNMEASURED)
+    elif limit is None:
+        add("execution_shortfall", "unmeasured", "no promotion cost model to compare with")
+    else:
+        add(
+            "execution_shortfall",
+            "met" if seen.weighted_adverse_bps <= limit else "not_met",
+            f"observed: {seen.fills} fills average {seen.weighted_adverse_bps} bps adverse to "
+            f"{seen.reference}; at most {limit} bps is allowed",
+        )
 
+    add(
+        "monitoring_hold",
+        "not_met" if h is not None and h.held else "met",
+        "monitoring holds the version" if h is not None and h.held else "no monitoring hold",
+    )
+    add(
+        "halting_alert",
+        "not_met" if inputs.halting_alert else "met",
+        "an open alert halts trading; resolve it first"
+        if inputs.halting_alert
+        else "no open halting alert",
+    )
+    add(
+        "scope",
+        "met" if inputs.scope_problem is None else "not_met",
+        inputs.scope_problem or SCOPE,
+    )
+
+    reasons = tuple(c.detail for c in out if c.status != "met")
     return PaperVerdict(
-        met=not reasons,
-        reasons=tuple(reasons),
+        met=all(c.status == "met" for c in out),
+        reasons=reasons,
         policy_version=policy.version,
         since=since,
         days=days,
         closed_trades=closed,
-        net=None if h is None or h.net is None else str(h.net),
+        net=None if net is None else str(net),
         held=h is not None and h.held,
         halting_alert=inputs.halting_alert,
         declared_max_drawdown_pct=None if declared is None else str(declared),
         platform_ceiling_pct=None if ceiling is None else str(ceiling),
-        drawdown=None if dd is None else _plain(dd),
-        shortfall=None if sf is None else _plain(sf) | {"limit_bps": _jsonable(limit)},
+        drawdown=None if dd is None else _plain(dd) | {"method": DRAWDOWN_METHOD},
+        modelled_costs=None
+        if sf is None
+        else _plain(sf) | {"limit_bps": _jsonable(limit), "kind": MODELLED_COSTS},
         promotion={
             "run_id": promo.run_id,
             "source": promo.source,
             "modelled_per_side_bps": _jsonable(promo.modelled_per_side_bps),
         },
+        criteria=tuple({"name": c.name, "status": c.status, "detail": c.detail} for c in out),
+        valuation=valuation,
     )
 
 
@@ -358,7 +550,10 @@ async def paper_evidence_all(
     """Verdicts for several versions, in the caller's transaction."""
     if not version_ids:
         return {}
-    by_id = {h.version_id: h for h in await version_health(conn, now=now)}
+    by_id = {
+        h.version_id: h
+        for h in await version_health(conn, now=now, max_valuation_age=policy.max_valuation_age)
+    }
     halting = await alerts.first_halting(conn) is not None
     ceiling, ceiling_problem = await _ceiling(conn)
     ids = {"ids": version_ids}
@@ -433,5 +628,16 @@ def as_dict(verdict: PaperVerdict) -> dict[str, Any]:
     """JSON-ready: an error detail is not passed through FastAPI's encoder."""
     out = asdict(verdict)
     out["reasons"] = list(verdict.reasons)
+    out["criteria"] = [dict(c) for c in verdict.criteria]
     out["since"] = None if verdict.since is None else verdict.since.isoformat()
     return out
+
+
+def audit_summary(verdict: PaperVerdict) -> dict[str, Any]:
+    """What a lifecycle move records of the verdict it was judged on: the policy version,
+    the outcome and every criterion's status, so each decision names the policy it used."""
+    return {
+        "policy_version": verdict.policy_version,
+        "met": verdict.met,
+        "criteria": {c["name"]: c["status"] for c in verdict.criteria},
+    }

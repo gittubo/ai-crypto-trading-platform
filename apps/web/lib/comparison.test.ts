@@ -73,10 +73,18 @@ test("walk-forward and paper rows stay in their own tables", () => {
     fees: "1",
     drawdown: null,
     held: true,
+    valuation: "stale",
+    valued_at: "t",
   };
   const absent: PaperBlock = { basis: "simulated (paper)", missing: "not monitored" };
   const rows = paperRows(paper, absent);
   assert.deepEqual(rows[0], { label: "Closed trades (W/L)", a: "4 (3/1)", b: "n/a" });
-  assert.deepEqual(rows[3], { label: "Drawdown", a: "n/a", b: "n/a" });
-  assert.deepEqual(rows[4], { label: "Held", a: "yes", b: "n/a" });
+  assert.deepEqual(rows[1], {
+    label: "Net (quote currency)",
+    a: "12.5 (stale marks, not current)",
+    b: "n/a",
+  });
+  assert.deepEqual(rows[2], { label: "Valuation", a: "STALE (marks of t)", b: "n/a" });
+  assert.deepEqual(rows[4], { label: "P&L drawdown (quote currency)", a: "n/a", b: "n/a" });
+  assert.deepEqual(rows[5], { label: "Held", a: "yes", b: "n/a" });
 });

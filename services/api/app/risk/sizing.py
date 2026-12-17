@@ -33,6 +33,8 @@ Limit = Literal[
     "asset_exposure",  # what is left of max_asset_exposure_pct in the base asset
     "cash",  # no leverage: the buy and its entry cost must fit in cash
     "allocation",  # what is left of the strategy version's own capital (ADR 0009 §5a)
+    "version_risk_per_trade",  # max_risk_per_trade_pct of the version's capital base
+    "version_position_notional_pct",  # max_position_notional_pct of that base
 ]
 LIMITS: Final[tuple[Limit, ...]] = (
     "risk_per_trade",
@@ -42,6 +44,8 @@ LIMITS: Final[tuple[Limit, ...]] = (
     "asset_exposure",
     "cash",
     "allocation",
+    "version_risk_per_trade",
+    "version_position_notional_pct",
 )
 Refusal = Literal[
     "currency_mismatch",
@@ -128,10 +132,16 @@ def size_long(
     reserved: Reserved = NOTHING_RESERVED,
     *,
     allocation_room: Decimal | None,
+    version_base: Decimal | None,
 ) -> Sized | Unsized:
     """``allocation_room`` is the version's cash less its pending entries' cash
     (``allocations.VersionCapital``), or None when the version has no allocation: then
-    nothing is opened. It is required, so no caller can forget the cap."""
+    nothing is opened. It is required, so no caller can forget the cap.
+
+    ``version_base`` is the version's own capital base: the smaller of its allocation and
+    its equity at the account's marks (ADR 0009 §5b). The per-trade risk and notional
+    percentages apply to it as well as to the account, so a small allocation is never
+    sized as if it owned the whole account's equity. None means no allocation."""
     quote = request.instrument.split("-")[1]
     if not quote == account.quote_currency == policy.quote_currency:
         return Unsized(
@@ -145,7 +155,7 @@ def size_long(
     equity = account.equity
     if equity <= 0:
         return Unsized("no_equity", "the account has no equity", {})
-    if allocation_room is None:
+    if allocation_room is None or version_base is None:
         return Unsized("no_allocation", "the strategy version has no capital allocated", {})
 
     price = request.entry_price
@@ -165,6 +175,8 @@ def size_long(
             - reserved.exposure_in(base),
             "cash": account.cash - reserved.cash,
             "allocation": allocation_room,
+            "version_risk_per_trade": version_base * policy.max_risk_per_trade_pct / 100,
+            "version_position_notional_pct": version_base * policy.max_position_notional_pct / 100,
         }
         per_unit: dict[Limit, Decimal] = {
             "risk_per_trade": risk_unit,
@@ -174,6 +186,8 @@ def size_long(
             "asset_exposure": price,
             "cash": cash_unit,
             "allocation": cash_unit,
+            "version_risk_per_trade": risk_unit,
+            "version_position_notional_pct": price,
         }
         caps: dict[Limit, Decimal] = {
             limit: max(rooms[limit], _ZERO) / per_unit[limit] for limit in LIMITS

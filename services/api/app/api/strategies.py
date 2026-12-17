@@ -256,6 +256,7 @@ async def transition(
                 to_state=body.to_state,
                 reason=body.reason,
                 granted=frozenset(granted),
+                evidence=None if paper is None else evidence.audit_summary(paper),
             )
     except (registry.RegistryError, ValueError) as exc:
         raise _http(exc) from exc

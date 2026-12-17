@@ -9,6 +9,7 @@ anything else (migration 0012), so this module is not the only line of defence.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -418,11 +419,14 @@ async def transition(
     to_state: State,
     reason: str,
     granted: frozenset[Requirement] = frozenset(),
+    evidence: Mapping[str, Any] | None = None,
 ) -> TransitionOutcome:
     """Move a version if the policy allows it. A refusal is returned, not raised, so the
     caller commits the audit event that records it. ``granted`` holds what the caller has
     just proved for this move, and may only be paper evidence or owner re-authentication;
-    re-authentication counts only for an owner."""
+    re-authentication counts only for an owner. ``evidence`` is the paper evidence verdict
+    the caller judged, if any (its policy version and every criterion's status); it is
+    recorded in the audit event, granted or refused."""
     reason = _text(reason, "reason", MAX_REASON)
     if not granted <= GRANTABLE:
         raise ValueError("only paper evidence and owner re-authentication may be granted")
@@ -435,7 +439,7 @@ async def transition(
     if version.spec.is_executable:
         have |= granted
     decision = decide(from_state, to_state, principal.kind, have)
-    payload = {
+    payload: dict[str, Any] = {
         "strategy_id": strategy_id,
         "version_id": version.id,
         "number": number,
@@ -444,6 +448,8 @@ async def transition(
         "reason": reason,
         "granted": sorted(r.value for r in granted),
     }
+    if evidence is not None:
+        payload["paper_evidence"] = dict(evidence)
     if not decision.allowed:
         await audit(
             conn,

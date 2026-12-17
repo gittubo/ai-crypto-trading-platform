@@ -8,7 +8,8 @@ monitor that acts on a breach is ``app.monitoring.monitor``.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Final
 
@@ -16,7 +17,14 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.monitoring.drift import Baseline, baseline_from_run
-from app.monitoring.health import DecisionRow, FillRow, VersionHealth, summarise
+from app.monitoring.health import (
+    MAX_VALUATION_AGE,
+    DecisionRow,
+    FillRow,
+    VersionHealth,
+    summarise,
+    valuation_status,
+)
 from app.risk import holds
 from app.risk.account import account_state
 from app.risk.checks import PAPER_STATES
@@ -81,12 +89,13 @@ _DECISION_COUNTS = """
 """
 
 
-async def _marks(conn: AsyncConnection) -> dict[str, Decimal]:
+async def _marks(conn: AsyncConnection) -> tuple[dict[str, Decimal], datetime | None]:
+    """The newest account marks and the time they are as of."""
     try:
         state = await account_state(conn)
     except RiskUnavailableError:
-        return {}  # no readable account: open positions are left unmeasured
-    return {p.instrument: p.mark_price for p in state.positions}
+        return {}, None  # no readable account: open positions are left unmeasured
+    return {p.instrument: p.mark_price for p in state.positions}, state.as_of
 
 
 async def _marks_at(conn: AsyncConnection, at: datetime) -> dict[str, Decimal]:
@@ -117,8 +126,14 @@ def _baseline(row: Any) -> tuple[Baseline | None, str | None]:
     return baseline_from_run(row.run_id, row.finished_at, row.result, row.costs), None
 
 
-async def version_health(conn: AsyncConnection, *, now: datetime) -> list[VersionHealth]:
-    """The health of every monitored version at ``now``, ordered by version id."""
+async def version_health(
+    conn: AsyncConnection, *, now: datetime, max_valuation_age: timedelta = MAX_VALUATION_AGE
+) -> list[VersionHealth]:
+    """The health of every monitored version at ``now``, ordered by version id. Each says
+    how old the marks valuing its open positions are (``valuation``): a stale or missing
+    valuation is labelled, never shown as current. Holds are still judged on the newest
+    marks there are, so a stale price never lifts a hold; the risk gateway separately
+    refuses entries on a stale account (ADR 0009 §5)."""
     versions = list(await conn.execute(text(_VERSIONS), {"states": sorted(PAPER_STATES)}))
     if not versions:
         return []
@@ -143,7 +158,7 @@ async def version_health(conn: AsyncConnection, *, now: datetime) -> list[Versio
     counts = {
         r.version_id: int(r.n) for r in await conn.execute(text(_DECISION_COUNTS), {"ids": ids})
     }
-    marks = await _marks(conn)
+    marks, valued_at = await _marks(conn)
     held = {h.version_id for h in await holds.active_holds(conn)}
     released = {
         r.version_id: r.created_at for r in await conn.execute(text(_RELEASES), {"ids": ids})
@@ -155,7 +170,7 @@ async def version_health(conn: AsyncConnection, *, now: datetime) -> list[Versio
         entered[r.version_id] = r.entered
         baselines[r.version_id] = _baseline(r)
     never = (None, "it never entered paper trading")
-    return [
+    found = [
         summarise(
             version_id=v.id,
             strategy_id=v.strategy_id,
@@ -176,4 +191,14 @@ async def version_health(conn: AsyncConnection, *, now: datetime) -> list[Versio
             no_baseline=baselines.get(v.id, never)[1],
         )
         for v in versions
+    ]
+    return [
+        replace(
+            h,
+            valued_at=valued_at if h.open_instruments else None,
+            valuation=valuation_status(
+                h.open_instruments, h.net, valued_at, now, max_valuation_age
+            ),
+        )
+        for h in found
     ]

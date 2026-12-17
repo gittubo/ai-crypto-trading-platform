@@ -11,14 +11,21 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.api.risk import Engine, EnvironmentQ, Keys, _reauthenticate
 from app.auth.deps import OwnerPrincipal, utcnow
-from app.monitoring.health import BASIS, Breach, VersionHealth, breaches
+from app.monitoring.health import (
+    BASIS,
+    MAX_VALUATION_AGE,
+    PNL_DRAWDOWN_METHOD,
+    Breach,
+    VersionHealth,
+    breaches,
+)
 from app.monitoring.policy import MonitoringPolicy
 from app.monitoring.service import version_health
 from app.monitoring.store import (
@@ -125,6 +132,11 @@ class VersionHealthOut(BaseModel):
     consecutive_data_no_trades: int
     # Streaks, gap and drawdown are measured from the owner's newest release, if any.
     measured_since: datetime | None
+    # How the open positions behind ``unrealised`` and ``net`` were valued: from the
+    # account's marks as of ``valued_at``. Only "fresh" and "not_needed" make them current.
+    valued_at: datetime | None
+    valuation: Literal["not_needed", "fresh", "stale", "unavailable"]
+    valuation_source: str
     drift: DriftOut | None
     # None when no verified policy is active: nothing was evaluated.
     breaches: list[BreachOut] | None
@@ -132,6 +144,8 @@ class VersionHealthOut(BaseModel):
 
 class HealthOut(BaseModel):
     basis: str = BASIS
+    drawdown_method: str = PNL_DRAWDOWN_METHOD
+    max_valuation_age_seconds: int = int(MAX_VALUATION_AGE.total_seconds())
     as_of: datetime
     policy_version: int | None
     policy_unavailable_reason: str | None

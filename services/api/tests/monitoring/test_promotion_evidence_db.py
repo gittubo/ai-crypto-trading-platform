@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from sqlalchemy.exc import DBAPIError
 
+from app.execution.accounting import apply_fills, mark
 from app.monitoring import evidence
 from tests.auth.test_auth_api import _run
 from tests.conftest import requires_db
@@ -107,16 +108,47 @@ def test_the_loader_measures_nav_drawdown_and_shortfall_from_the_paper_record(
     fill_order(ready, order.client_order_id, clock)
 
     v = verdict(ready, FIRST_BAR + timedelta(minutes=10))
-    assert v.policy_version == "2" and v.since == ENTERED
+    assert v.policy_version == "3" and v.since == ENTERED
     assert v.promotion["run_id"] == run and v.promotion["source"] == "reconstructed"
     assert v.drawdown is not None and v.drawdown["problem"] is None, v.drawdown
     assert Decimal(v.drawdown["max_drawdown_pct"]) >= 0
-    assert v.shortfall is not None and v.shortfall["problem"] is None, v.shortfall
-    assert v.shortfall["fills"] == 1
-    assert v.shortfall["limit_bps"] == "15.00"
+    assert v.modelled_costs is not None and v.modelled_costs["problem"] is None, v.modelled_costs
+    assert v.modelled_costs["fills"] == 1
+    assert v.modelled_costs["limit_bps"] == "15.00"
     # The example spec declares no drawdown limit, so the version is not eligible, and says so.
     assert not v.met
     assert any("declares no maximum drawdown" in r for r in v.reasons)
+    criteria = {c["name"]: c["status"] for c in v.criteria}
+    assert criteria["execution_shortfall"] == "unmeasured"  # always, in paper
+    assert v.modelled_costs["kind"].startswith("modelled")
+
+
+def test_open_positions_need_current_marks(ready: REnv) -> None:
+    backtest(ready, finished=T0, test_trades=40)
+    enter_paper(ready)
+    order = execute(ready, approved(ready))
+    bars(ready, m5(FIRST_BAR), m5(FIRST_BAR + timedelta(minutes=5)))
+    marked = FIRST_BAR + timedelta(minutes=10)  # 10:25: the 10:20 bar has closed
+    fill_order(ready, order.client_order_id, Clock(marked))
+
+    def criteria(v: evidence.PaperVerdict) -> dict[str, str]:
+        return {c["name"]: c["status"] for c in v.criteria}
+
+    # Filled but not yet booked: the account holds no position, so no mark values it.
+    unbooked = verdict(ready, marked)
+    assert unbooked.valuation is not None and unbooked.valuation["status"] == "unavailable"
+    assert criteria(unbooked)["net_after_fees"] == "unmeasured" and unbooked.net is None
+
+    _run(lambda c: apply_fills(c), ready.url)
+    assert _run(lambda c: mark(c, now=marked), ready.url) is not None
+    fresh = verdict(ready, marked + timedelta(minutes=5))
+    assert fresh.valuation is not None and fresh.valuation["status"] == "fresh"
+    assert criteria(fresh)["net_after_fees"] != "unmeasured" and fresh.net is not None
+
+    # No newer candles: the marks age past the 20 minutes allowed and are not used.
+    stale = verdict(ready, marked + timedelta(minutes=21))
+    assert stale.valuation is not None and stale.valuation["status"] == "stale"
+    assert criteria(stale)["net_after_fees"] == "unmeasured" and stale.net is None
 
 
 def test_a_missing_candle_while_holding_fails_closed(ready: REnv) -> None:

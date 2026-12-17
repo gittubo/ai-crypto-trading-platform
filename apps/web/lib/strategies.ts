@@ -3,7 +3,13 @@
 // only describe what it said.
 
 import { compareDecimal } from "./risk.ts";
-import type { PaperEvidence } from "./types.ts";
+import type {
+  CriterionStatus,
+  PaperCriterion,
+  PaperEvidence,
+  PaperShortfall,
+  ValuationStatus,
+} from "./types.ts";
 
 export const MAX_DRAFT_CLAIMS = 30;
 
@@ -55,13 +61,85 @@ export type PaperEvidenceView = {
   basis: string;
 };
 
+// Statements every paper-evidence view carries (strategy, monitoring and paper pages).
+export const SIMULATED_NOTICE =
+  "Simulated (paper) results: no real order was placed and no real money moved.";
+export const MARKET_DATA_NOTICE =
+  "Paper fills and valuations use Coinbase 5-minute candles. Coinbase data is not proof of " +
+  "executable prices or liquidity on any other exchange.";
+export const NOT_LIVE_READY_NOTICE =
+  "Met paper evidence allows owner review and approval only. It does not establish live " +
+  "readiness, and live trading is impossible in this build.";
+
+const CRITERION_LABELS: Record<string, string> = {
+  window_days: "Paper window",
+  closed_trades: "Closed trades",
+  net_after_fees: "Net P&L after fees",
+  declared_drawdown_limit: "Declared maximum drawdown",
+  platform_ceiling: "Platform drawdown ceiling",
+  drawdown: "Allocated-capital NAV drawdown",
+  promotion_backtest: "Promotion backtest",
+  paper_cost_model: "Modelled costs (paper simulator against candles)",
+  execution_shortfall: "Observed execution shortfall",
+  monitoring_hold: "Monitoring hold",
+  halting_alert: "Halting alert",
+  scope: "Scope",
+};
+
+const STATUS_LABELS: Record<CriterionStatus, string> = {
+  met: "met",
+  not_met: "NOT MET",
+  unmeasured: "UNMEASURED (never counts as met)",
+};
+
+/** "drawdown" → "Allocated-capital NAV drawdown"; an unknown name is shown as it is. */
+export function criterionLabel(name: string): string {
+  return CRITERION_LABELS[name] ?? name;
+}
+
+/** One criterion with its status: met, not met, or unmeasured. */
+export function criterionLine(c: PaperCriterion): string {
+  return `${criterionLabel(c.name)}: ${STATUS_LABELS[c.status] ?? c.status}. ${c.detail}`;
+}
+
+/** Whether the marks behind open-position P&L are current. Only "fresh" is. */
+export function valuationLine(
+  status: ValuationStatus | undefined,
+  valuedAt: string | null | undefined,
+): string {
+  const at = valuedAt ? ` (marks of ${valuedAt})` : "";
+  switch (status) {
+    case "fresh":
+      return `Open positions valued from current marks${at}.`;
+    case "stale":
+      return `Valuation STALE${at}: older than the maximum valuation age. Unrealised P&L is not current and is not used.`;
+    case "unavailable":
+      return "Valuation UNAVAILABLE: an open position has no mark. Unrealised P&L is unknown.";
+    case "not_needed":
+      return "No open positions: nothing to value.";
+    default:
+      return "Valuation status not reported.";
+  }
+}
+
 /** One line on whether the paper record counts as evidence, and if not, why. */
 export function paperEvidenceLine(p: PaperEvidenceView): string {
   const head = `Paper evidence (policy ${p.policy_version}, ${p.basis}, not live)`;
   return p.met ? `${head}: met.` : `${head}: not met. ${p.reasons.join("; ")}`;
 }
 
-/** The measurements behind a policy v2 verdict, one line each. A v1 verdict has none. */
+function costLine(sf: PaperShortfall): string {
+  const head = "Modelled costs (paper simulator fills against Coinbase 5m candle references; not observed execution)";
+  if (sf.weighted_adverse_bps === null) return `${head}: not measurable (${sf.problem ?? "unknown"}).`;
+  return (
+    `${head}: ${sf.weighted_adverse_bps} bps weighted over ${sf.fills} fills ` +
+    `(limit ${sf.limit_bps ?? "unknown"} bps; worst ${sf.max_adverse_bps} bps; ` +
+    `${sf.over_model_pct}% of fills above the backtest cost model). Stop gaps: ` +
+    `${sf.stop_gap_fills} fills, ${sf.stop_gap_bps ?? "0"} bps, loss ${sf.stop_gap_loss ?? "0"}.`
+  );
+}
+
+/** The measurements behind a policy v2 or v3 verdict, one line each. A v1 verdict has none. */
 export function paperMeasureLines(p: PaperEvidence): string[] {
   if (p.drawdown === undefined) return [];
   const lines: string[] = [];
@@ -73,24 +151,23 @@ export function paperMeasureLines(p: PaperEvidence): string[] {
   );
   const dd = p.drawdown;
   if (dd !== null) {
+    const window = p.since ? `since ${p.since}` : "over the whole paper record";
     lines.push(
       dd.max_drawdown_pct === null
-        ? `Paper drawdown: not measurable (${dd.problem ?? "unknown"}).`
-        : `Paper drawdown: ${dd.max_drawdown_pct}% of NAV, marked to completed 5m lows ` +
-            `(${dd.candles_valued} candles).`,
+        ? `Allocated-capital NAV drawdown (${window}): not measurable (${dd.problem ?? "unknown"}).`
+        : `Allocated-capital NAV drawdown (${window}): ${dd.max_drawdown_pct}% of the running ` +
+            `NAV peak, marked to completed 5m lows (${dd.candles_valued} candles).`,
     );
+    if (dd.method) lines.push(`Drawdown method: ${dd.method}.`);
+    if (dd.max_exposure_pct !== undefined && dd.max_exposure_pct !== null) {
+      lines.push(
+        `Largest exposure: ${dd.max_exposure_pct}% of NAV held in positions at a close ` +
+          "(an exposure measure, not a drawdown).",
+      );
+    }
   }
-  const sf = p.shortfall ?? null;
-  if (sf !== null) {
-    lines.push(
-      sf.weighted_adverse_bps === null
-        ? `Execution shortfall: not measurable (${sf.problem ?? "unknown"}).`
-        : `Execution shortfall: ${sf.weighted_adverse_bps} bps weighted over ${sf.fills} ` +
-            `fills (limit ${sf.limit_bps ?? "unknown"} bps; worst ${sf.max_adverse_bps} bps; ` +
-            `${sf.over_model_pct}% of fills above the modelled cost). Stop gaps: ` +
-            `${sf.stop_gap_fills} fills, ${sf.stop_gap_bps ?? "0"} bps, loss ${sf.stop_gap_loss ?? "0"}.`,
-    );
-  }
+  const costs = p.modelled_costs ?? p.shortfall ?? null;
+  if (costs !== null) lines.push(costLine(costs));
   const promo = p.promotion ?? null;
   if (promo !== null) {
     lines.push(
@@ -100,6 +177,7 @@ export function paperMeasureLines(p: PaperEvidence): string[] {
             `${promo.modelled_per_side_bps ?? "unknown"} bps per side.`,
     );
   }
+  if (p.valuation) lines.push(valuationLine(p.valuation.status, p.valuation.valued_at));
   if (p.scope) lines.push(`Scope: ${p.scope}.`);
   return lines;
 }

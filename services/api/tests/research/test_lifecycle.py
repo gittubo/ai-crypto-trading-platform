@@ -155,3 +155,15 @@ def test_spec_diff_reports_leaf_changes() -> None:
     assert registry.spec_diff([1], [1, 2]) == [
         {"path": "$", "op": "changed", "old": [1], "new": [1, 2]}
     ]
+
+
+@pytest.mark.parametrize("source", [State.APPROVED_FOR_LIVE, State.PAUSED])
+def test_every_move_into_live_judges_paper_evidence_again(source: State) -> None:
+    # ADR 0011 §9b: an approval given under an earlier policy never carries forward.
+    rule = rule_for(source, State.LIVE)
+    assert rule is not None
+    assert {
+        Requirement.PAPER_EVIDENCE,
+        Requirement.OWNER_REAUTHENTICATION,
+        Requirement.LIVE_TRADING_SUPPORTED,
+    } <= rule.requires

@@ -408,6 +408,72 @@ can take this way with `reauthenticate`, which is set only when re-authenticatio
 unmet requirement, so it is not offered while the paper evidence is unmet, and the web page asks for the password and a fresh
 code for it, sends them once and clears them.
 
+## 9b. Paper evidence policy v3 (M8 corrective)
+
+The M5–M8 acceptance review found that v2 called a candle-based estimate "execution
+shortfall", could value open positions from marks of any age, and let an approval granted
+under one policy carry into the next step. Policy v3 replaces v2. Its thresholds are v2's;
+none is loosened.
+
+**Every criterion has a status: met, not met or unmeasured.** The verdict is met only when
+every mandatory criterion is met. An unmeasured criterion never counts as met, whatever the
+others say. The criteria, in order: `window_days` (56), `closed_trades` (30),
+`net_after_fees` (positive), `declared_drawdown_limit` (declared, at or under the ceiling),
+`platform_ceiling` (configured), `drawdown`, `promotion_backtest` (pinned),
+`paper_cost_model`, `execution_shortfall`, `monitoring_hold`, `halting_alert`, `scope`
+(spot, long only). Each is returned with its detail and shown on the strategy page.
+
+**Modelled costs are not observed execution.** v2's shortfall compared the simulator's
+fills with Coinbase 5m candle reference prices. Those fills are themselves modelled, so the
+figure measures the fill model's own cost assumptions. v3 keeps it, unchanged in threshold
+(weighted adverse cost at most 1.5× the promotion backtest's modelled per-side cost), as
+`paper_cost_model`, labelled *modelled* everywhere (`modelled_costs` in the verdict).
+
+**Execution shortfall is unmeasured in paper.** Observed shortfall needs real fills against a
+bid/ask or order-book price captured when the order was sent, and paper records neither.
+`execution_shortfall` is therefore `unmeasured` for every paper record, and **no version can
+meet paper evidence v3 today**: review and approval for live are refused until an observed
+shortfall source exists. This follows D7's "realised slippage ≤ 1.5× modelled" literally,
+rather than redefining it. Whether D7 should instead be met at a testnet or live canary
+before LIVE is an owner decision (ADR 0003 D7, note), not made here. The verdict accepts an
+observed measurement (`ObservedShortfall`) and judges it with the same limit; nothing
+supplies one yet.
+
+**Valuations must be current.** Net P&L includes open positions at the account's marks.
+`max_valuation_age` (policy field, default 20 minutes, four 5m candles) bounds how old
+those marks may be. A version with open positions is `fresh`, `stale` (marks older than
+the limit) or `unavailable` (a held instrument has no mark); a flat version is `not_needed`.
+Unless fresh or not needed, `net_after_fees` is unmeasured and `net` is withheld: an old
+snapshot is never used as current. The same status is returned by `/monitoring/health`
+(`valued_at`, `valuation`, `valuation_source`) and by version comparison, and the web
+pages label a stale figure "not current". Monitoring holds still evaluate on the newest
+marks, labelled; the risk gateway separately refuses entries on a stale account.
+
+**Drawdown is named.** The evidence drawdown is the *allocated-capital NAV drawdown*: the
+unitised NAV of the version's own allocation, valued at 5m closes for peaks and lows for
+troughs, as a percentage of the running peak, since the version entered paper trading.
+Its method is returned with it. The largest share of NAV held in positions
+(`max_exposure_pct`) is reported separately as an exposure measure, not a drawdown.
+Monitoring's drawdown is a different measure, *P&L drawdown* in the quote currency from the
+newest release, and is labelled so (`drawdown_method`). Allocation changes buy or redeem
+units at the NAV of the moment, so they never improve history or reset the peak (tests:
+idle allocation, small allocation fully exposed, increase after a loss, withdrawal with a
+position open, several positions, repeated changes).
+
+**No grandfathering.** The verdict is computed afresh, under the current policy, on entry
+into review, at approval, and on every move into `LIVE` (`APPROVED_FOR_LIVE → LIVE` and
+`PAUSED → LIVE` now require paper evidence as well). An approval granted under v2 does not
+carry forward. Each lifecycle audit event, refused or made, records
+`paper_evidence: {policy_version, met, criteria: {name: status}}`, so every decision names
+the policy and the statuses it was judged on. Evidence stays tied to the exact version and
+its pinned promotion backtest. Moving into `LIVE` is still refused by `LIVE_TRADING_SUPPORTED`;
+M9 must keep this re-check.
+
+**Labels.** Every view of the evidence states that results are simulated, that fills and
+valuations come from Coinbase 5-minute candles, which are not proof of executable prices or
+liquidity on any other exchange, and that met paper evidence allows review and approval
+only and does not establish live readiness.
+
 ## 10. Slices
 
 | Slice | Delivers |

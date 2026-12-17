@@ -3,13 +3,19 @@ import { test } from "node:test";
 
 import {
   allocationLine,
+  criterionLabel,
+  criterionLine,
   describeStep,
+  MARKET_DATA_NOTICE,
   MAX_DRAFT_CLAIMS,
+  NOT_LIVE_READY_NOTICE,
   paperEvidenceLine,
   paperMeasureLines,
   parseAllocation,
   parseClaimIds,
+  SIMULATED_NOTICE,
   stateLabel,
+  valuationLine,
 } from "./strategies.ts";
 import type { PaperEvidence } from "./types.ts";
 
@@ -120,12 +126,16 @@ const V2: PaperEvidence = {
   scope: "spot, long only",
 };
 
-test("a policy v2 verdict shows its limits, drawdown, shortfall and promotion run", () => {
+const COSTS_HEAD =
+  "Modelled costs (paper simulator fills against Coinbase 5m candle references; not observed execution)";
+
+test("a policy v2 verdict shows its limits, drawdown, modelled costs and promotion run", () => {
   assert.deepEqual(paperMeasureLines(V2), [
     "Declared maximum drawdown: 20%; platform ceiling: 30%.",
-    "Paper drawdown: 12.5% of NAV, marked to completed 5m lows (4000 candles).",
-    "Execution shortfall: 9 bps weighted over 70 fills (limit 15.0 bps; worst 40 bps; " +
-      "10% of fills above the modelled cost). Stop gaps: 2 fills, 30 bps, loss 12.5.",
+    "Allocated-capital NAV drawdown (since 2026-01-01T00:00:00+00:00): 12.5% of the running " +
+      "NAV peak, marked to completed 5m lows (4000 candles).",
+    `${COSTS_HEAD}: 9 bps weighted over 70 fills (limit 15.0 bps; worst 40 bps; ` +
+      "10% of fills above the backtest cost model). Stop gaps: 2 fills, 30 bps, loss 12.5.",
     "Promotion backtest: run 3 (recorded), modelled 10 bps per side.",
     "Scope: spot, long only.",
   ]);
@@ -141,7 +151,10 @@ test("a missing limit or an unmeasurable record is said plainly, and v1 has no l
     promotion: { run_id: null, source: null, modelled_per_side_bps: null },
   });
   assert.equal(lines[0], "Declared maximum drawdown: none; platform ceiling: not configured.");
-  assert.equal(lines[1], "Paper drawdown: not measurable (no 5m candle).");
+  assert.equal(
+    lines[1],
+    "Allocated-capital NAV drawdown (since 2026-01-01T00:00:00+00:00): not measurable (no 5m candle).",
+  );
   assert.equal(lines[2], "Promotion backtest: none found.");
   const v1: PaperEvidence = {
     met: true,
@@ -156,6 +169,66 @@ test("a missing limit or an unmeasurable record is said plainly, and v1 has no l
     basis: "simulated (paper)",
   };
   assert.deepEqual(paperMeasureLines(v1), []);
+});
+
+const V3: PaperEvidence = {
+  ...V2,
+  policy_version: "3",
+  shortfall: undefined,
+  modelled_costs: { ...V2.shortfall!, kind: "modelled" },
+  drawdown: { ...V2.drawdown!, max_exposure_pct: "80", method: "allocated-capital NAV drawdown" },
+  criteria: [
+    { name: "window_days", status: "met", detail: "60 days" },
+    { name: "drawdown", status: "not_met", detail: "12.5% above 10%" },
+    { name: "execution_shortfall", status: "unmeasured", detail: "cannot be observed in paper" },
+  ],
+  valuation: {
+    status: "stale",
+    valued_at: "2026-03-01T00:00:00+00:00",
+    age_seconds: 1500,
+    max_age_seconds: 1200,
+    open_instruments: ["BTC-USD"],
+    source: "Coinbase 5m",
+  },
+  market_data: "Coinbase 5-minute candles",
+  live_readiness: "not live ready",
+};
+
+test("a policy v3 verdict names its drawdown method, exposure, costs as modelled, and valuation", () => {
+  const lines = paperMeasureLines(V3);
+  assert.ok(lines.includes("Drawdown method: allocated-capital NAV drawdown."));
+  assert.ok(
+    lines.includes(
+      "Largest exposure: 80% of NAV held in positions at a close (an exposure measure, not a drawdown).",
+    ),
+  );
+  assert.ok(lines.some((l) => l.startsWith(`${COSTS_HEAD}: 9 bps`)));
+  assert.ok(lines.some((l) => l.startsWith("Valuation STALE (marks of 2026-03-01T00:00:00+00:00)")));
+  for (const line of lines) assert.ok(!line.startsWith("Execution shortfall"), line);
+});
+
+test("every criterion shows its status, and unmeasured never reads as met", () => {
+  assert.deepEqual(V3.criteria!.map(criterionLine), [
+    "Paper window: met. 60 days",
+    "Allocated-capital NAV drawdown: NOT MET. 12.5% above 10%",
+    "Observed execution shortfall: UNMEASURED (never counts as met). cannot be observed in paper",
+  ]);
+  assert.equal(criterionLabel("something_new"), "something_new");
+});
+
+test("a valuation is current only when fresh", () => {
+  assert.equal(valuationLine("fresh", "t"), "Open positions valued from current marks (marks of t).");
+  assert.match(valuationLine("stale", "t"), /STALE .* not current and is not used/);
+  assert.match(valuationLine("unavailable", null), /UNAVAILABLE: an open position has no mark/);
+  assert.equal(valuationLine("not_needed", null), "No open positions: nothing to value.");
+  assert.equal(valuationLine(undefined, null), "Valuation status not reported.");
+});
+
+test("the shared notices say simulated, Coinbase-only, and not live ready", () => {
+  assert.match(SIMULATED_NOTICE, /Simulated \(paper\)/);
+  assert.match(MARKET_DATA_NOTICE, /Coinbase 5-minute candles/);
+  assert.match(MARKET_DATA_NOTICE, /not proof of executable prices or liquidity on any other exchange/);
+  assert.match(NOT_LIVE_READY_NOTICE, /does not establish live readiness/);
 });
 
 test("an allocation is zero or more, with at most 8 decimals", () => {

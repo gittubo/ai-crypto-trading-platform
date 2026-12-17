@@ -68,6 +68,8 @@ def paper_block(health: VersionHealth | None, state: str) -> dict[str, Any]:
         "net": _s(health.net),
         "fees": _s(health.fees),
         "drawdown": _s(health.drawdown),
+        "valuation": health.valuation,
+        "valued_at": health.valued_at,
         "consecutive_losses": health.consecutive_losses,
         "drift": None
         if d is None

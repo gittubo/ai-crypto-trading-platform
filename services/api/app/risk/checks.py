@@ -261,6 +261,32 @@ def _allocation_room(
     return None if cash is None else cash - reserved
 
 
+def _version_base(
+    v: _Verdict, capital: allocations.VersionCapital, account: AccountState
+) -> Decimal | None:
+    """The version's capital base for its percentage caps (ADR 0009 §5b): the smaller of
+    its allocation and its equity, its cash plus what it holds at the account's marks.
+    Raising the allocation never lifts the base above what the version is worth, and a
+    holding without a mark cannot be valued, so nothing is sized (fail closed)."""
+    cash = capital.cash
+    if capital.allocation is None or cash is None:
+        return None
+    marks = {p.instrument: p.mark_price for p in account.positions}
+    equity = cash
+    for instrument, quantity in capital.holdings:
+        if quantity < 0 or instrument not in marks:
+            v.fail(
+                "allocation",
+                f"version_valuation: the version holds {quantity:f} {instrument}, "
+                "which the account cannot value",
+            )
+            return None
+        equity += quantity * marks[instrument]
+    base = min(capital.allocation.amount, equity)
+    v.inputs["allocation"] |= {"equity": _dec(equity), "base": _dec(base)}
+    return base
+
+
 def _size(
     v: _Verdict,
     policy: RiskPolicy,
@@ -269,6 +295,7 @@ def _size(
     intent: TradeIntent,
     reserved: Reserved,
     allocation_room: Decimal | None,
+    version_base: Decimal | None,
 ) -> Sized | None:
     if intent.exit_policy is None:  # the contract requires one for open_long
         v.fail("decision_integrity", "an entry without a stop cannot be sized")
@@ -279,7 +306,15 @@ def _size(
         stop_distance_pct=intent.exit_policy.stop_loss.distance_pct,
         round_trip_bps=intent.expected_costs.round_trip_bps,
     )
-    result = size_long(policy, account, rules, request, reserved, allocation_room=allocation_room)
+    result = size_long(
+        policy,
+        account,
+        rules,
+        request,
+        reserved,
+        allocation_room=allocation_room,
+        version_base=version_base,
+    )
     v.inputs["sizing"] = {
         "entry_price": _dec(request.entry_price),
         "stop_distance_pct": _dec(request.stop_distance_pct),
@@ -422,19 +457,22 @@ async def evaluate(
                 )
             _breakers(v, policy, account, await daily_baseline(conn, now))
             room: Decimal | None = None
+            base: Decimal | None = None
             capital: allocations.VersionCapital | None = None
             try:
                 capital = await allocations.capital(conn, row.version_id, account.quote_currency)
                 room = _allocation_room(v, capital, pending)
+                base = _version_base(v, capital, account)
             except RiskUnavailableError as exc:
                 v.fail("allocation", f"{exc.reason}: {exc.detail}")
             if (
                 capital is not None
+                and (capital.allocation is None or base is not None)
                 and intent is not None
                 and rules is not None
                 and rules.trading_enabled
             ):
-                sized = _size(v, policy, account, rules, intent, _reserved(pending), room)
+                sized = _size(v, policy, account, rules, intent, _reserved(pending), room, base)
                 if sized is not None:
                     quantity, notional = sized.quantity, sized.notional
                     risk_amount, cash_required = sized.risk_amount, sized.cash_required

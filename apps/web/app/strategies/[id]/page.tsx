@@ -8,9 +8,13 @@ import { isActive } from "@/lib/backtests";
 import { ApiError, api, getSession } from "@/lib/client";
 import { parseTotp } from "@/lib/risk";
 import {
+  criterionLine,
   describeStep,
+  MARKET_DATA_NOTICE,
+  NOT_LIVE_READY_NOTICE,
   paperEvidenceLine,
   paperMeasureLines,
+  SIMULATED_NOTICE,
   stateLabel,
 } from "@/lib/strategies";
 import {
@@ -205,6 +209,19 @@ function VersionCard({ version: v, onMove }: { version: ReportVersion; onMove: S
       {v.paper_evidence && (
         <>
           <p>{paperEvidenceLine(v.paper_evidence)}</p>
+          <p>
+            {SIMULATED_NOTICE} {MARKET_DATA_NOTICE} {NOT_LIVE_READY_NOTICE}
+          </p>
+          {v.paper_evidence.criteria && v.paper_evidence.criteria.length > 0 && (
+            <>
+              <p>Mandatory criteria (policy {v.paper_evidence.policy_version}):</p>
+              <ul>
+                {v.paper_evidence.criteria.map((c) => (
+                  <li key={c.name}>{criterionLine(c)}</li>
+                ))}
+              </ul>
+            </>
+          )}
           {paperMeasureLines(v.paper_evidence).length > 0 && (
             <ul>
               {paperMeasureLines(v.paper_evidence).map((line) => (

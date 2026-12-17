@@ -24,12 +24,15 @@ import {
   type MonitoringForm,
   monitoringForm,
   monitoringUnavailable,
+  netCell,
+  valuationCell,
   OUTCOMES,
   parseVersionId,
   taskLine,
   THRESHOLD_FIELDS,
 } from "@/lib/monitoring";
 import { figure, requirePaper, SIMULATED } from "@/lib/paper";
+import { MARKET_DATA_NOTICE } from "@/lib/strategies";
 import { parseTotp } from "@/lib/risk";
 import type {
   ActiveMonitoringPolicy,
@@ -391,8 +394,15 @@ export default function MonitoringPage() {
             {health.policy_version !== null
               ? `Conditions of monitoring policy version ${health.policy_version}.`
               : monitoringUnavailable(health.policy_unavailable_reason)}{" "}
-            Drawdown, streaks and gaps count from your newest release of a version, where there
-            is one. A blank figure could not be measured (a position without a price) and is
+            {MARKET_DATA_NOTICE} Open positions are valued from those marks; a valuation
+            older than{" "}
+            {health.max_valuation_age_seconds !== undefined
+              ? `${Math.round(health.max_valuation_age_seconds / 60)} minutes`
+              : "the configured maximum age"}{" "}
+            is labelled stale and its Net is not current. {health.drawdown_method}{" "}
+            This is not the allocated-capital NAV drawdown that paper evidence judges (shown on
+            each strategy page). Drawdown, streaks and gaps count from your newest release of a
+            version, where there is one. A blank figure could not be measured (a position without a price) and is
             never a breach. Drift sets paper results since the version entered paper trading
             (or your newest release) against the walk-forward test windows of the backtest it
             was promoted on. Below the policy&apos;s minimum sample there is no drift verdict,
@@ -408,8 +418,9 @@ export default function MonitoringPage() {
                 <th>State</th>
                 <th>Held</th>
                 <th>Trades (W/L)</th>
-                <th>Net</th>
-                <th>Drawdown</th>
+                <th>Net (quote currency)</th>
+                <th>Valuation</th>
+                <th>P&amp;L drawdown (quote currency)</th>
                 <th>Losing streak</th>
                 <th>No-data streak</th>
                 <th>Bars without a decision</th>
@@ -432,7 +443,8 @@ export default function MonitoringPage() {
                   <td>
                     {h.closed_trades} ({h.wins}/{h.losses})
                   </td>
-                  <td>{figure(h.net)}</td>
+                  <td>{netCell(h.net, h.valuation)}</td>
+                  <td>{valuationCell(h.valuation, h.valued_at)}</td>
                   <td>{figure(h.drawdown)}</td>
                   <td>{h.consecutive_losses}</td>
                   <td>{h.consecutive_data_no_trades}</td>

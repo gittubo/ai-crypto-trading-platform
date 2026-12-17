@@ -3,6 +3,7 @@
 // its basis; these helpers never put a backtest figure and a paper figure in one table.
 
 import { magnitude, num, pct } from "./backtests.ts";
+import { netCell, valuationCell } from "./monitoring.ts";
 
 export type Headline = {
   from: string | null;
@@ -42,6 +43,8 @@ export type PaperBlock = {
   drawdown?: string | null;
   held?: boolean;
   measured_since?: string | null;
+  valuation?: string;
+  valued_at?: string | null;
 };
 
 export type ComparisonSide = {
@@ -129,9 +132,10 @@ export function walkForwardRows(a: BacktestBlock, b: BacktestBlock): Row[] {
 export function paperRows(a: PaperBlock, b: PaperBlock): Row[] {
   const rows: [string, (p: PaperBlock) => string][] = [
     ["Closed trades (W/L)", (p) => `${p.closed_trades} (${p.wins}/${p.losses})`],
-    ["Net", (p) => p.net ?? "n/a"],
+    ["Net (quote currency)", (p) => netCell(p.net ?? null, p.valuation)],
+    ["Valuation", (p) => valuationCell(p.valuation, p.valued_at)],
     ["Fees", (p) => p.fees ?? "n/a"],
-    ["Drawdown", (p) => p.drawdown ?? "n/a"],
+    ["P&L drawdown (quote currency)", (p) => p.drawdown ?? "n/a"],
     ["Held", (p) => (p.held ? "yes" : "no")],
   ];
   const cell = (p: PaperBlock, f: (p: PaperBlock) => string) => (p.missing ? "n/a" : f(p));

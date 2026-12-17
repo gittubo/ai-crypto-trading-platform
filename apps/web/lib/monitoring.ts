@@ -271,3 +271,27 @@ export function closeRequest(
   if (text.length > 2000) return "The reason is limited to 2000 characters.";
   return { path: `/research/tasks/${id}/close`, body: { outcome: outcome as TaskOutcome, reason: text } };
 }
+
+/** A health row's valuation, short. Only "current" (or no open positions) makes Net current. */
+export function valuationCell(status: string | undefined, valuedAt: string | null | undefined): string {
+  switch (status) {
+    case "fresh":
+      return "current";
+    case "stale":
+      return `STALE${valuedAt ? ` (marks of ${valuedAt})` : ""}`;
+    case "unavailable":
+      return "UNAVAILABLE (no mark)";
+    case "not_needed":
+      return "no open positions";
+    default:
+      return "not reported";
+  }
+}
+
+/** The Net figure with its valuation: a figure from stale marks is labelled not current, and
+ *  a missing valuation shows no figure. */
+export function netCell(net: string | null, status: string | undefined): string {
+  if (net === null || status === "unavailable") return "n/a";
+  if (status === "stale") return `${net} (stale marks, not current)`;
+  return net;
+}

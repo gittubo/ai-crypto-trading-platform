@@ -13,7 +13,9 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from app.market_data.types import InstrumentRules
+from app.risk import checks
 from app.risk.account import AccountState, Position
+from app.risk.allocations import Allocation, VersionCapital
 from app.risk.policy import RiskPolicy
 from app.risk.sizing import (
     LIMITS,
@@ -32,8 +34,10 @@ NOW = datetime(2026, 12, 11, 12, tzinfo=UTC)
 UNLIMITED = D("1e12")  # an allocation too large to bind, for tests of the other limits
 
 
-def size(*args: Any, room: Decimal | None = UNLIMITED) -> Sized | Unsized:
-    return size_long(*args, allocation_room=room)
+def size(
+    *args: Any, room: Decimal | None = UNLIMITED, base: Decimal | None = UNLIMITED
+) -> Sized | Unsized:
+    return size_long(*args, allocation_room=room, version_base=base)
 
 
 def policy(**over: Any) -> RiskPolicy:
@@ -124,6 +128,28 @@ def test_the_allocation_caps_the_buy_and_its_entry_cost() -> None:
     assert isinstance(result, Sized), result
     assert (result.binding, result.quantity) == ("allocation", D("10.00"))
     assert result.cash_required <= D("1001")
+
+
+def test_a_small_allocation_is_not_sized_on_the_whole_accounts_equity() -> None:
+    # 10 000 of equity, but the version's base is 1 000: risk 0.5% of 1 000 = 5, at
+    # 2.2 a unit, 2.27 units, where the account alone would allow 22.72.
+    whole = size(policy(), account(), rules(), request())
+    small = size(policy(), account(), rules(), request(), base=D(1000))
+    assert isinstance(whole, Sized) and isinstance(small, Sized)
+    assert (small.binding, small.quantity) == ("version_risk_per_trade", D("2.27"))
+    assert small.risk_amount <= D(5) < whole.risk_amount
+
+
+def test_a_tight_stop_is_capped_by_the_versions_notional_share() -> None:
+    # A 0.1% stop: risk allows a lot; 25% of a 1 000 base is 250 of notional, 2.5 units.
+    result = size(policy(), account(), rules(), request(stop="0.1", costs="0"), base=D(1000))
+    assert isinstance(result, Sized), result
+    assert (result.binding, result.quantity) == ("version_position_notional_pct", D("2.50"))
+
+
+def test_a_version_worth_nothing_sizes_nothing() -> None:
+    result = size(policy(), account(), rules(), request(), base=D(0))
+    assert isinstance(result, Unsized) and result.reason == "no_capacity"
 
 
 @pytest.mark.parametrize("room", [D(0), D("-250")])
@@ -289,6 +315,7 @@ def fr(value: Decimal) -> Fraction:
     stop=dec("0.1", "50", 2),
     costs=dec("0", "200", 1),
     room=st.none() | dec("-1000", "10000000", 2),
+    vbase=dec("-1000", "10000000", 2),
 )
 def test_sizing_never_breaks_a_limit_and_rounds_down(
     p: RiskPolicy,
@@ -301,10 +328,18 @@ def test_sizing_never_breaks_a_limit_and_rounds_down(
     stop: Decimal,
     costs: Decimal,
     room: Decimal | None,
+    vbase: Decimal,
 ) -> None:
     acct = account(cash, held)
     venue = rules(increment, None if min_notional is None else str(min_notional))
-    result = size_long(p, acct, venue, SizingInput(inst, price, stop, costs), allocation_room=room)
+    result = size_long(
+        p,
+        acct,
+        venue,
+        SizingInput(inst, price, stop, costs),
+        allocation_room=room,
+        version_base=None if room is None else vbase,
+    )
     if room is None and acct.equity > 0:  # no allocation: nothing is ever opened
         assert isinstance(result, Unsized) and result.reason == "no_allocation"
     if isinstance(result, Unsized):
@@ -337,6 +372,11 @@ def test_sizing_never_breaks_a_limit_and_rounds_down(
         "asset_exposure": (q * price_f, eq * fr(p.max_asset_exposure_pct) / 100 - held_in_base),
         "cash": (q * cash_unit, fr(acct.cash)),
         "allocation": (q * cash_unit, fr(room)),
+        "version_risk_per_trade": (q * risk, fr(vbase) * fr(p.max_risk_per_trade_pct) / 100),
+        "version_position_notional_pct": (
+            q * price_f,
+            fr(vbase) * fr(p.max_position_notional_pct) / 100,
+        ),
     }
     assert set(limits) == set(LIMITS)
     for name, (used, allowed) in limits.items():
@@ -347,3 +387,43 @@ def test_sizing_never_breaks_a_limit_and_rounds_down(
     assert fr(result.notional) == q * price_f
     if min_notional is not None:
         assert fr(result.notional) >= fr(min_notional)
+
+
+# -- the version's capital base (ADR 0009 §5b) -------------------------------------------------
+
+
+def capital(amount: str, bought: str = "0", fees: str = "0", **held: str) -> VersionCapital:
+    allocation = Allocation(1, 7, D(amount), "USDT", "t", "owner", NOW)
+    holdings = tuple((f"{k}-USDT", D(v)) for k, v in held.items())
+    return VersionCapital(7, allocation, D(bought), D(0), D(fees), holdings)
+
+
+def base_of(cap: VersionCapital, acct: AccountState) -> tuple[Decimal | None, list[str]]:
+    v = checks._Verdict(NOW)
+    v.inputs["allocation"] = {}
+    return checks._version_base(v, cap, acct), [f["detail"] for f in v.failures]
+
+
+def test_an_idle_allocation_is_its_own_base() -> None:
+    assert base_of(capital("1000"), account()) == (D(1000), [])
+
+
+def test_a_loss_lowers_the_base_below_the_allocation() -> None:
+    # 5 000 bought 50 BTC (and 5 of fees); now marked at 80: worth 4 000.
+    acct = account(positions=[position("BTC-USDT", "50", "80", "70")])
+    found, failures = base_of(capital("10000", bought="5000", fees="5", BTC="50"), acct)
+    assert (found, failures) == (D("8995"), [])
+
+
+def test_a_large_allocation_never_lifts_the_base_above_what_the_version_is_worth() -> None:
+    # Raised to 100 000 after the same loss: the base is what the version holds, not
+    # the number the owner typed, until the new capital is actually there to lose.
+    acct = account(positions=[position("BTC-USDT", "50", "80", "70")])
+    found, _ = base_of(capital("10000", bought="5000", fees="5", BTC="50"), acct)
+    raised, _ = base_of(capital("100000", bought="5000", fees="5", BTC="50"), acct)
+    assert found == D("8995") and raised == D("98995")  # new capital, not a hidden loss
+
+
+def test_a_holding_without_a_mark_sizes_nothing() -> None:
+    found, failures = base_of(capital("1000", bought="500", ETH="5"), account())
+    assert found is None and "cannot value" in failures[0]

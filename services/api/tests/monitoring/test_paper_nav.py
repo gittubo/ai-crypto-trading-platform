@@ -214,3 +214,104 @@ def test_favourable_fills_count_as_zero_and_missing_references_fail_closed() -> 
     missing = shortfall([sfill("market", "buy", "101", None)], D(5))
     assert missing.weighted_adverse_bps is None and "no reference price" in (missing.problem or "")
     assert shortfall([], D(5)).problem is not None
+
+
+# -- allocation and drawdown integrity (paper evidence v3) -------------------------------------
+
+
+def eth(i: int, low: str, close: str) -> Candle5m:
+    return bar(i, low, close, "ETH-USD")
+
+
+def test_a_large_idle_allocation_shows_as_low_exposure_not_as_safety() -> None:
+    # 100 000 allocated, one unit bought at 500 that falls 20% at the low. The NAV
+    # drawdown on allocated capital is 0.1%; the exposure says why.
+    r = nav_drawdown(
+        allocations=[AllocationSet(T0, D(100_000))],
+        fills=[buy(T0 + M, "1", "500")],
+        candles=[bar(0, "400", "500")],
+        start=T0,
+        end=T0 + B,
+    )
+    assert r.max_drawdown_pct == D("0.1") and r.max_exposure_pct == D("0.5")
+
+
+def test_a_small_allocation_fully_exposed_shows_the_whole_fall() -> None:
+    r = nav_drawdown(
+        allocations=[AllocationSet(T0, D(500))],
+        fills=[buy(T0 + M, "1", "500")],
+        candles=[bar(0, "400", "500")],
+        start=T0,
+        end=T0 + B,
+    )
+    assert r.max_drawdown_pct == D("20") and r.max_exposure_pct == D("100")
+
+
+def test_an_increase_after_a_loss_keeps_the_peak_and_the_drawdown() -> None:
+    # Down 20% on the first candle, then the allocation is raised tenfold: units are
+    # bought at the lower NAV, so the NAV, its peak and the drawdown stay where they were.
+    base = [AllocationSet(T0, D(500))]
+    raised = [*base, AllocationSet(T0 + B + M, D(5000))]
+    fills = [buy(T0 + M, "1", "500")]
+    candles = [bar(0, "400", "400"), bar(1, "400", "400")]
+    before = nav_drawdown(allocations=base, fills=fills, candles=candles, start=T0, end=T0 + B)
+    after = nav_drawdown(allocations=raised, fills=fills, candles=candles, start=T0, end=T0 + 2 * B)
+    assert before.max_drawdown_pct == after.max_drawdown_pct == D("20")
+    assert before.peak_nav == after.peak_nav == D("1")
+    assert after.nav_now == D("0.8")  # not lifted towards 1 by the new money
+
+
+def test_a_withdrawal_with_a_position_open_keeps_the_nav() -> None:
+    # Half the allocation is withdrawn while a unit is held: units are redeemed at the
+    # NAV of the moment, so the NAV is unchanged and the later fall is measured in full.
+    fills = [buy(T0 + M, "1", "500")]
+    candles = [bar(0, "500", "500"), bar(1, "450", "450")]
+    r = nav_drawdown(
+        allocations=[AllocationSet(T0, D(1000)), AllocationSet(T0 + B + M, D(500))],
+        fills=fills,
+        candles=candles,
+        start=T0,
+        end=T0 + 2 * B,
+    )
+    assert r.problem is None and r.peak_nav == D("1")
+    # After the withdrawal: 0 cash and one unit; 450 on 500 units' worth is a 10% fall.
+    assert r.max_drawdown_pct == D("10") and r.nav_now == D("0.9")
+    assert r.max_exposure_pct == D("100")
+
+
+def test_several_positions_at_once_are_valued_together() -> None:
+    # 1 000: 400 in BTC and 400 in ETH. Both lows in the same candle count together.
+    r = nav_drawdown(
+        allocations=[AllocationSet(T0, D(1000))],
+        fills=[
+            buy(T0 + M, "1", "400"),
+            NavFill(T0 + 2 * M, "ETH-USD", "buy", D(2), D(200), D(0)),
+        ],
+        candles=[bar(0, "300", "400"), eth(0, "150", "200")],
+        start=T0,
+        end=T0 + B,
+    )
+    # Trough: 200 cash + 300 + 2 x 150 = 800, a 20% fall from 1.0.
+    assert r.max_drawdown_pct == D("20") and r.max_exposure_pct == D("80")
+
+
+def test_allocation_changes_never_reset_the_nav_or_its_peak() -> None:
+    # A gain to a peak of 1.1, a fall, then repeated allocation changes: the peak and the
+    # drawdown are the same as with no change at all.
+    fills = [buy(T0 + M, "1", "500")]
+    candles = [bar(0, "500", "600"), bar(1, "450", "450"), bar(2, "450", "450")]
+    plain = nav_drawdown(allocations=ALLOC, fills=fills, candles=candles, start=T0, end=T0 + 3 * B)
+    churned = nav_drawdown(
+        allocations=[
+            *ALLOC,
+            AllocationSet(T0 + 2 * B + M, D(3000)),
+            AllocationSet(T0 + 2 * B + 2 * M, D(700)),
+        ],
+        fills=fills,
+        candles=candles,
+        start=T0,
+        end=T0 + 3 * B,
+    )
+    assert plain.peak_nav == churned.peak_nav == D("1.1")
+    assert plain.max_drawdown_pct == churned.max_drawdown_pct
+    assert plain.nav_now == churned.nav_now

@@ -206,6 +206,25 @@ borrowing, margin or short position. Futures and shorts would need their own val
 exposure, leverage, margin and liquidation-risk calculations. None of that is built, and
 futures stay research-only (CLAUDE.md §2.8).
 
+## 5b. Sizing on the version's own capital (M8 corrective)
+
+The acceptance review found that position sizing could exceed what a strategy's allocation
+supports: risk per trade and position notional were sized on the whole paper account's
+equity, and the allocation capped only cash. Sizing now also applies two version limits
+(`binding_limit` values, no migration needed):
+
+    version base = min(allocation, version cash + Σ open holdings × account marks)
+
+- `version_risk_per_trade`: the entry's risk at its stop is at most
+  `max_risk_per_trade_pct` of the version base;
+- `version_position_notional_pct`: its notional is at most `max_position_notional_pct` of
+  the version base.
+
+The account-wide limits still apply on top. A loss lowers the base; a larger allocation
+never lifts it above what the version is actually worth. A holding without a mark, or a
+negative holding, fails the check (`allocation`, "version_valuation") rather than guess.
+Open-risk and asset-exposure caps are still account-wide, not per version.
+
 ## 6. Pre-trade checks and circuit breakers (implemented in slice D)
 
 **A check is a verdict on one stored paper intent** (`POST /risk/checks`, owner only, or

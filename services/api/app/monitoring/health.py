@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Final, Literal
 
@@ -44,6 +44,39 @@ from app.monitoring.drift import Baseline, Drift, PaperTrade, crossing, drift_br
 from app.monitoring.policy import Condition, MonitoringPolicy
 
 BASIS: Final = "simulated (paper)"
+VALUATION_SOURCE: Final = "Coinbase 5-minute candle closes, through the paper account's marks"
+MAX_VALUATION_AGE: Final = timedelta(minutes=20)  # 15 min of ingestion lag plus one bar
+"""How old the marks valuing an open position may be before its unrealised P&L is shown
+as stale rather than current. Paper evidence policy v3 versions its own copy."""
+
+PNL_DRAWDOWN_METHOD: Final = (
+    "P&L drawdown: net paper P&L after fees below its running peak, in the quote currency, "
+    "measured since the owner's newest release of a hold or else since the first fill. "
+    "Not a percentage of allocated capital; see paper evidence for that"
+)
+
+Valuation = Literal["not_needed", "fresh", "stale", "unavailable"]
+
+
+def valuation_status(
+    open_instruments: Sequence[str],
+    net: Decimal | None,
+    valued_at: datetime | None,
+    now: datetime,
+    max_age: timedelta,
+) -> Valuation:
+    """Whether open positions are valued from current marks. ``not_needed`` when nothing is
+    held; ``unavailable`` when a held instrument has no mark; ``stale`` when the marks are
+    older than ``max_age`` at ``now``. Only ``fresh`` and ``not_needed`` make a net current."""
+    if not open_instruments:
+        return "not_needed"
+    if net is None or valued_at is None:
+        return "unavailable"
+    if now - valued_at > max_age:
+        return "stale"
+    return "fresh"
+
+
 DATA_REASONS: Final = frozenset({"stale_data", "invalid_data", "insufficient_history"})
 ZERO: Final = Decimal(0)
 
@@ -110,6 +143,9 @@ class VersionHealth:
     as_of: datetime
     drift: Drift | None = None
     basis: str = BASIS
+    valued_at: datetime | None = None  # the account marks' as_of; None without marks
+    valuation: Valuation = "not_needed"
+    valuation_source: str = VALUATION_SOURCE
 
 
 @dataclass(frozen=True)

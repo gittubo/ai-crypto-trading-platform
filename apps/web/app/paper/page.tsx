@@ -23,6 +23,7 @@ import {
   sortAlerts,
 } from "@/lib/paper";
 import { parseTotp } from "@/lib/risk";
+import { MARKET_DATA_NOTICE, NOT_LIVE_READY_NOTICE } from "@/lib/strategies";
 import type {
   AccountView,
   AlertsView,
@@ -195,7 +196,8 @@ export default function PaperPage() {
       <p>
         Every order, fill and figure on this page is simulated by the paper venue. No real order
         is placed and no real money moves. Paper results are not live results: fees, spread and
-        slippage are modelled pessimistically, and live trading may still do worse.
+        slippage are modelled pessimistically, and live trading may still do worse.{" "}
+        {MARKET_DATA_NOTICE} {NOT_LIVE_READY_NOTICE}
       </p>
       {message && <p role="alert">{message}</p>}
       {view === null && !message && <p>Loading…</p>}

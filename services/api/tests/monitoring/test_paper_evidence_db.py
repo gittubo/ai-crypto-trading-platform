@@ -1,6 +1,11 @@
 """Paper evidence and owner re-authentication in the lifecycle (ADR 0011 §9, §9a), against
 PostgreSQL: the two requirements the API proves for one move and grants to the registry.
-Paper evidence policy v2 is judged both on entering review and again at approval."""
+Paper evidence (policy v3) is judged on entering review, again at approval, and again on
+every move into LIVE, always under the current policy: nothing judged earlier carries
+forward. Every move records the verdict's policy version and criterion statuses.
+
+The met path is tested with a verdict built from an ``ObservedShortfall``: nothing in paper
+trading produces one, so a real paper record never meets v3 (ADR 0011 §9b)."""
 
 from __future__ import annotations
 
@@ -15,7 +20,7 @@ from app.research.lifecycle import Requirement, State
 from tests.auth.test_auth_api import PASSWORD, _run
 from tests.conftest import requires_db
 from tests.monitoring.test_drift_db import ENTERED, enter_paper
-from tests.monitoring.test_evidence import NOW, inputs
+from tests.monitoring.test_evidence import NOW, OBSERVED, inputs
 from tests.research.conftest import REnv
 from tests.risk.test_checks import owner_of, unguarded
 from tests.risk.test_holds import version_id
@@ -78,11 +83,15 @@ def test_review_needs_paper_evidence_and_the_refusal_says_why(ready: REnv) -> No
     assert [u["requirement"] for u in detail["unmet"]] == ["paper_evidence"]
     assert detail["paper_evidence"]["met"] is False and detail["paper_evidence"]["reasons"]
     assert state_of(ready) == "paper_trading"
-    assert last_audit(ready, "strategy.transition_refused")["unmet"] == ["paper_evidence"]
+    refusal = last_audit(ready, "strategy.transition_refused")
+    assert refusal["unmet"] == ["paper_evidence"]
+    judged = refusal["paper_evidence"]
+    assert judged["policy_version"] == evidence.DEFAULT_PAPER_POLICY.version == "3"
+    assert judged["met"] is False and judged["criteria"]["execution_shortfall"] == "unmeasured"
 
 
 def met_verdict() -> evidence.PaperVerdict:
-    verdict = evidence.assess(inputs(), now=NOW)
+    verdict = evidence.assess(inputs(observed=OBSERVED), now=NOW)
     assert verdict.met
     return verdict
 
@@ -105,11 +114,14 @@ def test_met_paper_evidence_lets_the_version_be_reviewed(
     moved = move(ready.as_owner(), "paper_trading", "eligible_for_review")
     assert moved.status_code == 200, moved.text
     assert moved.json()["state"] == "eligible_for_review"
-    assert last_audit(ready, "strategy.transitioned")["granted"] == ["paper_evidence"]
+    moved_audit = last_audit(ready, "strategy.transitioned")
+    assert moved_audit["granted"] == ["paper_evidence"]
+    assert moved_audit["paper_evidence"]["policy_version"] == "3"
+    assert moved_audit["paper_evidence"]["met"] is True
 
 
 def test_approval_rechecks_paper_evidence_on_the_record_as_it_stands(ready: REnv) -> None:
-    # Eligible for review, but the paper record no longer meets policy v2: re-authenticated
+    # Eligible for review, but the paper record does not meet policy v3: re-authenticated
     # (granted at the registry, as a second fresh code can fall outside the TOTP window),
     # approval is still refused for paper evidence alone.
     enter_paper(ready)
@@ -123,7 +135,7 @@ def test_approval_rechecks_paper_evidence_on_the_record_as_it_stands(ready: REnv
         "paper_evidence",
     ]
     assert detail["paper_evidence"]["met"] is False
-    assert detail["paper_evidence"]["policy_version"] == "2"
+    assert detail["paper_evidence"]["policy_version"] == "3"
 
     outcome = _run(
         lambda c: registry.transition(
@@ -169,7 +181,12 @@ def test_approval_needs_the_owner_re_authenticated_and_live_stays_shut(
 
     live = move(owner, "approved_for_live", "live")
     assert live.status_code == 409, live.text
-    assert "live_trading_supported" in [u["requirement"] for u in live.json()["detail"]["unmet"]]
+    # Paper evidence is judged again (met here) and recorded; live stays shut regardless.
+    assert {u["requirement"] for u in live.json()["detail"]["unmet"]} == {
+        "owner_reauthentication",
+        "live_trading_supported",
+    }
+    assert last_audit(ready, "strategy.transition_refused")["paper_evidence"]["met"] is True
     # Even re-authenticated, live stays shut. Granted at the registry, because a second
     # fresh code so soon can fall outside the server's TOTP window.
     outcome = _run(
@@ -186,7 +203,29 @@ def test_approval_needs_the_owner_re_authenticated_and_live_stays_shut(
         ready.url,
     )
     assert not outcome.decision.allowed
-    assert outcome.decision.unmet == (Requirement.LIVE_TRADING_SUPPORTED,)
+    assert set(outcome.decision.unmet) == {
+        Requirement.PAPER_EVIDENCE,
+        Requirement.LIVE_TRADING_SUPPORTED,
+    }
+    assert state_of(ready) == "approved_for_live"
+
+
+def test_an_existing_approval_is_judged_again_under_the_current_policy(ready: REnv) -> None:
+    # As if approved under an earlier policy: the move to LIVE judges the paper record
+    # afresh under v3, which it does not meet, and nothing earlier is carried forward.
+    enter_paper(ready)
+    force_state(ready, "approved_for_live")
+    owner = ready.as_owner()
+    live = move(owner, "approved_for_live", "live", **fresh(owner))
+    assert live.status_code == 409, live.text
+    detail = live.json()["detail"]
+    assert {u["requirement"] for u in detail["unmet"]} == {
+        "paper_evidence",
+        "live_trading_supported",
+    }
+    assert detail["paper_evidence"]["policy_version"] == "3"
+    judged = last_audit(ready, "strategy.transition_refused")["paper_evidence"]
+    assert judged["met"] is False and judged["criteria"]["execution_shortfall"] == "unmeasured"
     assert state_of(ready) == "approved_for_live"
 
 

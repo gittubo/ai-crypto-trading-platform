@@ -59,6 +59,7 @@ class VersionCapital:
     bought: Decimal  # purchase cost, quantity times price
     sold: Decimal  # sale proceeds, quantity times price
     fees: Decimal
+    holdings: tuple[tuple[str, Decimal], ...] = ()  # (instrument, quantity) still held
 
     @property
     def cash(self) -> Decimal | None:
@@ -140,7 +141,21 @@ async def capital(conn: AsyncConnection, version_id: int, quote_currency: str) -
             f"version {version_id} is allocated in {allocation.quote_currency}, "
             f"the account is in {quote_currency}",
         )
-    return VersionCapital(version_id, allocation, row.bought, row.sold, row.fees)
+    try:
+        held = await conn.execute(
+            text(
+                "SELECT o.instrument, sum(CASE WHEN o.side = 'buy' THEN f.quantity "
+                "ELSE -f.quantity END) AS quantity "
+                "FROM fills f JOIN orders o ON o.id = f.order_id WHERE o.version_id = :v "
+                "GROUP BY o.instrument HAVING sum(CASE WHEN o.side = 'buy' THEN f.quantity "
+                "ELSE -f.quantity END) <> 0 ORDER BY o.instrument"
+            ),
+            {"v": version_id},
+        )
+        holdings = tuple((r.instrument, r.quantity) for r in held)
+    except (DBAPIError, OSError) as exc:
+        raise RiskUnavailableError("database_unavailable", type(exc).__name__) from exc
+    return VersionCapital(version_id, allocation, row.bought, row.sold, row.fees, holdings)
 
 
 async def set_allocation(

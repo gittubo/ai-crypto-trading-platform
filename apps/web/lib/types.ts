@@ -102,9 +102,34 @@ export type PaperEvidence = {
   declared_max_drawdown_pct?: string | null;
   platform_ceiling_pct?: string | null;
   drawdown?: PaperDrawdown | null;
+  /** Policy v2 only: the v2 name of what v3 calls modelled costs. */
   shortfall?: PaperShortfall | null;
+  /** Policy v3: the simulator's fills against candle references. Modelled, not observed. */
+  modelled_costs?: PaperModelledCosts | null;
   promotion?: PaperPromotion | null;
   scope?: string;
+  /** Policy v3 (ADR 0011 §9b): every mandatory criterion with its status. */
+  criteria?: PaperCriterion[];
+  valuation?: PaperValuation | null;
+  market_data?: string;
+  live_readiness?: string;
+};
+
+/** Only "met" counts: an unmeasured criterion never qualifies a version. */
+export type CriterionStatus = "met" | "not_met" | "unmeasured";
+
+export type PaperCriterion = { name: string; status: CriterionStatus; detail: string };
+
+export type ValuationStatus = "fresh" | "stale" | "unavailable" | "not_needed";
+
+/** How the open positions behind the P&L were valued, and how old those marks were. */
+export type PaperValuation = {
+  status: ValuationStatus;
+  valued_at: string | null;
+  age_seconds: number | null;
+  max_age_seconds: number;
+  open_instruments: string[];
+  source: string;
 };
 
 /** Peak-to-trough of the version's unitised NAV, marked to completed 5m candles. */
@@ -117,6 +142,10 @@ export type PaperDrawdown = {
   trough_at: string | null;
   nav_now: string | null;
   candles_valued: number;
+  /** Largest share of NAV held in positions at a close; exposure, not a drawdown. */
+  max_exposure_pct?: string | null;
+  /** Policy v3: how the drawdown is measured. */
+  method?: string;
 };
 
 /** Paper fills against their reference prices, in basis points; favourable fills count 0. */
@@ -132,6 +161,8 @@ export type PaperShortfall = {
   problem: string | null;
   limit_bps: string | null;
 };
+
+export type PaperModelledCosts = PaperShortfall & { kind: string };
 
 /** The backtest the version was promoted to paper trading on, and how it is known. */
 export type PaperPromotion = {
@@ -688,6 +719,10 @@ export type VersionHealth = {
   measured_since: string | null;
   drift: Drift | null;
   breaches: Breach[] | null;
+  /** When the marks behind ``unrealised`` and ``net`` were taken, and whether that is current. */
+  valued_at?: string | null;
+  valuation?: ValuationStatus;
+  valuation_source?: string;
 };
 
 export type DriftBaseline = {
@@ -721,6 +756,8 @@ export type HealthView = {
   policy_version: number | null;
   policy_unavailable_reason: string | null;
   versions: VersionHealth[];
+  drawdown_method?: string;
+  max_valuation_age_seconds?: number;
 };
 
 // Research tasks opened by monitoring findings (ADR 0011 §7). Advisory only.

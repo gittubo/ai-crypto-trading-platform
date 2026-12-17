@@ -100,7 +100,14 @@ def _req(*items: Requirement) -> frozenset[Requirement]:
     return frozenset({Requirement.EXECUTABLE, *items})
 
 
-_GO_LIVE = _req(Requirement.OWNER_REAUTHENTICATION, Requirement.LIVE_TRADING_SUPPORTED)
+# Every move into LIVE judges paper evidence again, under the policy current then (ADR
+# 0011 §9b): an earlier approval never carries forward. LIVE_TRADING_SUPPORTED keeps these
+# moves shut in this build; going live itself is M9.
+_GO_LIVE = _req(
+    Requirement.OWNER_REAUTHENTICATION,
+    Requirement.PAPER_EVIDENCE,
+    Requirement.LIVE_TRADING_SUPPORTED,
+)
 
 _PROMOTIONS: Final = (
     Rule(State.DRAFT, State.RESEARCH, OWNER_OR_AGENT),

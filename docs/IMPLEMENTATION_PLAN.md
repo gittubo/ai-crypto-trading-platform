@@ -314,6 +314,14 @@ Slices ([ADR 0011](ADR/0011-monitoring-and-research-loop.md)):
   The policy asks for 56 days, 30 closed trades, positive net, drawdown within the
   declared limit, shortfall at most 1.5× modelled, and no hold or halting alert. It is
   re-judged at approval as well as on entry into review (ADR 0011 §9a). Spot, long only.
+- **Corrective (after the M5–M8 acceptance review) ✅** Paper evidence policy v3 (ADR 0011
+  §9b): each criterion met, not met or unmeasured, and only met counts; candle-based
+  costs labelled modelled; execution shortfall unmeasured in paper (so no version passes
+  until observed fills exist or the owner redefines D7); a maximum valuation age with
+  stale and missing marks failing closed; the drawdown method named and exposure reported
+  apart; evidence re-judged on every move into LIVE, with the policy version audited.
+  Sizing also caps risk and notional on the version's own capital (ADR 0009 §5b). The
+  web pages state simulated, Coinbase 5m candles, and not live ready.
 
 ### M9: Live spot pilot (separate readiness review)
 Only after D1, D6 and D9 are decided and M0–M8 are signed off. Flipping

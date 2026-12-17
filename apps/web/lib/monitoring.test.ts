@@ -13,6 +13,8 @@ import {
   type MonitoringForm,
   monitoringForm,
   monitoringUnavailable,
+  netCell,
+  valuationCell,
   parseVersionId,
   taskLine,
   THRESHOLD_FIELDS,
@@ -248,4 +250,20 @@ test("every recommended action has a label", () => {
   for (const action of ["pause", "keep_held", "release", "retire", "decide"] as const) {
     assert.ok(ACTION_LABELS[action].length > 0);
   }
+});
+
+test("a valuation cell says current only for fresh marks", () => {
+  assert.equal(valuationCell("fresh", "t"), "current");
+  assert.equal(valuationCell("stale", "t"), "STALE (marks of t)");
+  assert.equal(valuationCell("unavailable", null), "UNAVAILABLE (no mark)");
+  assert.equal(valuationCell("not_needed", null), "no open positions");
+  assert.equal(valuationCell(undefined, null), "not reported");
+});
+
+test("a net figure from stale marks is never shown as current", () => {
+  assert.equal(netCell("12.5", "fresh"), "12.5");
+  assert.equal(netCell("12.5", "not_needed"), "12.5");
+  assert.equal(netCell("12.5", "stale"), "12.5 (stale marks, not current)");
+  assert.equal(netCell("12.5", "unavailable"), "n/a");
+  assert.equal(netCell(null, "fresh"), "n/a");
 });

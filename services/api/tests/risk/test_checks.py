@@ -248,6 +248,7 @@ def test_a_valid_intent_is_approved_with_a_quantity_risk_computed(desk: REnv) ->
             round_trip_bps=intent.expected_costs.round_trip_bps,
         ),
         allocation_room=Decimal(10000),  # the whole allocation, nothing spent or pending
+        version_base=Decimal(10000),  # the allocation, and the version's equity
     )
     assert isinstance(expected, Sized)
     assert result.quantity == expected.quantity and result.binding_limit == expected.binding
@@ -421,10 +422,12 @@ def test_a_pending_approval_reserves_its_cash(desk: REnv) -> None:
     allocate(desk, 1, "900")
     allocate(desk, 3, "100")
     btc = check(desk, decide(desk, 1).id)
-    assert btc.outcome == "approved" and btc.binding_limit == "risk_per_trade", btc.inputs
+    # 1.5% of the version's own 900, not of the account's 1 000 (ADR 0009 §5b).
+    assert btc.outcome == "approved" and btc.binding_limit == "version_risk_per_trade", btc.inputs
     assert btc.cash_required is not None and btc.cash_required > Decimal(500)
     eth = check(desk, decide(desk, 3).id)
-    assert eth.outcome == "approved" and eth.binding_limit == "allocation", eth.inputs
+    # The ETH version's own 1.5% of 100 binds before its allocation's cash does.
+    assert eth.outcome == "approved" and eth.binding_limit == "version_risk_per_trade", eth.inputs
     assert eth.cash_required is not None and eth.cash_required <= Decimal(100)
     assert btc.cash_required + eth.cash_required <= Decimal(1000)
     assert Decimal(eth.inputs["sizing"]["reserved_cash"]) == btc.cash_required
@@ -717,3 +720,19 @@ def test_verdicts_are_append_only(ready: REnv, statement: str) -> None:
     with pytest.raises(DBAPIError, match="append-only"):
         ready.sql(statement)
     assert count(ready) == 1
+
+
+# -- the version's capital base (ADR 0009 §5b) -------------------------------------------------
+
+
+def test_a_small_allocation_sizes_on_its_own_capital_not_the_accounts(desk: REnv) -> None:
+    # 10 000 in the account, 1 000 allocated: risk 0.5% of 1 000, not of 10 000.
+    publish(desk)
+    fund(desk)
+    allocate(desk, 1, "1000")
+    result = check(desk, decide(desk).id)
+    assert result.outcome == "approved", result.failures
+    assert result.risk_amount is not None and result.risk_amount <= Decimal(5)
+    assert result.binding_limit in ("version_risk_per_trade", "version_position_notional_pct")
+    assert result.inputs["allocation"]["base"] == "1000"
+    assert result.inputs["allocation"]["equity"] == "1000"

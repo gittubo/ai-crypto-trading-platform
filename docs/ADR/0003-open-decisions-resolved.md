@@ -166,6 +166,15 @@ on the version's allocation NAV, and slippage against reference prices. The rest
 validation policy v1, unchanged; its 35% research drawdown threshold is a backtest gate and
 is never used as a strategy's declared limit.
 
+*Note (paper evidence v3, ADR 0011 §9b):* "realised slippage" cannot be observed in paper,
+because paper fills are simulated from candles. v3 therefore marks it **unmeasured**, and an
+unmeasured criterion never qualifies, so no version can currently reach review. The former
+candle comparison remains a mandatory check, labelled modelled costs. **Owner decision
+pending:** keep this (option A: no live approval until observed fills exist), or redefine
+the paper-forward row so realised slippage is measured at a testnet or capped live canary
+before full live allocation (option B). Option B changes a safety requirement and is not
+implemented.
+
 ## D8: Knowledge file storage and retention
 
 **Decision:**

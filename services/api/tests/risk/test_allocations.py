@@ -74,7 +74,15 @@ def test_an_exit_needs_no_allocation(desk: REnv) -> None:
 
 
 def test_the_allocation_caps_the_entry(desk: REnv) -> None:
-    publish(desk)
+    # Loose percentages, so that the allocation's cash, not 0.5% of the version's own
+    # capital (ADR 0009 §5b), is what binds.
+    publish(
+        desk,
+        max_risk_per_trade_pct="5",
+        max_open_risk_pct="20",
+        max_position_notional_pct="100",
+        max_asset_exposure_pct="100",
+    )
     fund(desk)
     allocate(desk, 1, "500")
     result = check(desk, decide(desk).id)
@@ -185,11 +193,16 @@ def test_a_fill_in_another_currency_fails_closed(ready: REnv) -> None:
 
 def test_lowering_an_allocation_below_what_was_spent_blocks_entries_only(ready: REnv) -> None:
     _fill(ready, version_of(ready, 1), "buy", "50", "100", "3", via=2)  # 5 003 spent
+    # The account holds and marks what was bought, so the version can be valued.
+    hold(ready, position("BTC-USD", "50"), cash="4997")
     allocate(ready, 1, "4000")  # now overdrawn by 1 003; nothing is sold to make it up
     assert _capital(ready).cash == Decimal(-1003)
     result = check(ready, decide(ready).id)
-    assert result.outcome == "rejected" and failed(result) == {"sizing"}
-    assert "allocation leaves no room" in result.failures[0]["detail"]
+    # The open position also makes the entry a duplicate; the allocation blocks it alone.
+    assert result.outcome == "rejected" and failed(result) == {"duplicate", "sizing"}
+    (sizing,) = (f for f in result.failures if f["check"] == "sizing")
+    assert sizing["detail"].startswith("no_capacity")
+    assert Decimal(result.inputs["sizing"]["caps"]["allocation"]) == 0
     assert ready.sql("SELECT count(*) FROM orders WHERE side = 'sell'").scalar() == 0
 
 

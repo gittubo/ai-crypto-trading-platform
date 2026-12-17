@@ -380,3 +380,19 @@ def test_after_a_release_decisions_count_from_bars_that_closed_since() -> None:
     assert health(decisions=[intent(0)]).decision_gap_bars == 4
     assert health(decisions=[intent(0)], since=RELEASED).decision_gap_bars == 2
     assert health(since=RELEASED).decision_gap_bars == 2
+
+
+def test_valuation_status_labels_stale_and_missing_marks() -> None:
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal as Dec
+
+    from app.monitoring.health import MAX_VALUATION_AGE, valuation_status
+
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    held = ("BTC-USD",)
+    age = MAX_VALUATION_AGE
+    assert valuation_status((), None, None, now, age) == "not_needed"
+    assert valuation_status(held, Dec(1), now - age, now, age) == "fresh"
+    assert valuation_status(held, Dec(1), now - age - timedelta(seconds=1), now, age) == "stale"
+    assert valuation_status(held, None, now, now, age) == "unavailable"  # a mark is missing
+    assert valuation_status(held, Dec(1), None, now, age) == "unavailable"  # no account
