@@ -16,7 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.auth.deps import OwnerPrincipal, get_engine
 from app.execution.accounting import BASIS, pnl_by_version
-from app.execution.executor import StoredOrder, list_fills, list_orders
+from app.execution.executor import StoredOrder, list_fills, list_orders, protection_report
+from app.execution.paper import VENUE
 
 router = APIRouter(prefix="/execution", tags=["execution"])
 Engine = Annotated[AsyncEngine, Depends(get_engine)]
@@ -69,6 +70,21 @@ class FillOut(BaseModel):
 class FillsOut(BaseModel):
     basis: str = BASIS
     fills: list[FillOut]
+
+
+class ProtectionOut(BaseModel):
+    instrument: str
+    held: Decimal
+    covered: Decimal
+    pending: Decimal
+    status: str
+    confirmed_at: datetime | None
+    doubt: str | None
+
+
+class ProtectionsOut(BaseModel):
+    basis: str = BASIS
+    positions: list[ProtectionOut]
 
 
 class PnlRowOut(BaseModel):
@@ -127,6 +143,16 @@ async def fills(_: OwnerPrincipal, engine: Engine, limit: Limit = DEFAULT_LIMIT)
     async with engine.connect() as conn:
         found = await list_fills(conn, limit)
     return FillsOut(fills=[FillOut(**f.__dict__) for f in found])
+
+
+@router.get("/protection", response_model=ProtectionsOut)
+async def protection(_: OwnerPrincipal, engine: Engine) -> Any:
+    """Each held instrument's protection (ADR 0010 §10a). ``protected`` only when stops the
+    venue has acknowledged cover all of it and no open alert casts doubt on our records;
+    otherwise ``pending``, ``unprotected`` or ``unverified``, never a guess."""
+    async with engine.connect() as conn:
+        found = await protection_report(conn, VENUE)
+    return ProtectionsOut(positions=[ProtectionOut(**p.__dict__) for p in found])
 
 
 @router.get("/pnl", response_model=PnlOut)

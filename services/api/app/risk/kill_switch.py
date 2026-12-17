@@ -2,8 +2,8 @@
 
 One global switch, stored as an append-only list of engage and release events; the newest
 event is the state. While it is engaged, no new order may be placed, in any environment.
-``ensure_trading_allowed`` is the check every risk evaluation (slice D) and the executor
-(M7) run first. It fails closed: if the state cannot be read, trading is halted.
+``ensure_trading_allowed`` is the check the executor (M7) runs first; the risk gateway reads
+the switch itself. It fails closed: if the state cannot be read, trading is halted.
 
 Engaging is deliberately easy: the owner, or an operator on the server through the CLI,
 needs no second factor to stop trading. Releasing is not: only the owner may release, and
@@ -84,21 +84,56 @@ async def history(conn: AsyncConnection, limit: int = HISTORY_LIMIT) -> list[Kil
     return [_event(r) for r in rows]
 
 
-async def ensure_trading_allowed(engine: AsyncEngine) -> None:
-    """Raise ``TradingHaltedError`` unless the switch is known to be released and no
-    halting alert is waiting for the owner (ADR 0010 §10)."""
+Action = Literal["entry", "protect", "reduce"]
+
+# The halting alert kinds that still let deterministic protective actions through (ADR 0010
+# §10a): a stale-price halt must not stop the platform protecting what it holds, and a
+# failed stop on one instrument must not stop it protecting another. Every other halt,
+# and the kill switch, stops protective actions too.
+PROTECTIVE_EXEMPT: Final = frozenset({"stale_valuation", "protection_failed"})
+
+
+@dataclass(frozen=True)
+class TradingGate:
+    halt: str | None  # why new exposure is blocked; None while trading is allowed
+    protective_only: bool  # halted only by kinds that let protective actions through
+
+    def allows(self, action: Action) -> bool:
+        return self.halt is None or (action != "entry" and self.protective_only)
+
+
+async def trading_gate(engine: AsyncEngine) -> TradingGate:
+    """The kill switch and every open halting alert. Fails closed: state that cannot be
+    read halts everything, protective actions included."""
     try:
         async with engine.connect() as conn:
             state = await current_state(conn)
-            halting = await alerts.first_halting(conn)
+            halting = await alerts.open_halting(conn)
     except (DBAPIError, OSError) as exc:
-        raise TradingHaltedError(f"trading state unknown ({type(exc).__name__})") from exc
+        return TradingGate(f"trading state unknown ({type(exc).__name__})", False)
     if state.last is not None and state.engaged:
-        raise TradingHaltedError(f"kill switch engaged by {state.last.by}: {state.last.reason}")
-    if halting is not None:
-        raise TradingHaltedError(
-            f"alert {halting.id} ({halting.kind}) awaits the owner: {halting.subject}"
+        return TradingGate(f"kill switch engaged by {state.last.by}: {state.last.reason}", False)
+    if halting:
+        first = halting[0]
+        return TradingGate(
+            f"alert {first.id} ({first.kind}) awaits the owner: {first.subject}",
+            all(a.kind in PROTECTIVE_EXEMPT for a in halting),
         )
+    return TradingGate(None, False)
+
+
+async def ensure_trading_allowed(engine: AsyncEngine, action: Action = "entry") -> TradingGate:
+    """Raise ``TradingHaltedError`` unless ``action`` may go ahead (ADR 0010 §10, §10a).
+
+    ``entry`` (the default) passes only while the switch is known to be released and no
+    halting alert is open. ``protect`` and ``reduce`` also pass while every open halting
+    alert is of a ``PROTECTIVE_EXEMPT`` kind; the returned gate then has ``halt`` set, and
+    the caller applies the narrower rules of §10a. The executor derives ``action`` from
+    the order it is about to record or send, never from a caller's say-so."""
+    gate = await trading_gate(engine)
+    if not gate.allows(action):
+        raise TradingHaltedError(gate.halt)
+    return gate
 
 
 def _reason(reason: str) -> str:

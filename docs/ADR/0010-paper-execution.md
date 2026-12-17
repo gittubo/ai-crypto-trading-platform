@@ -272,8 +272,11 @@ asked again. It records, then sends:
   the target distance from the average entry, rounded up to the tick.
 
 Both are `good till cancelled` and name their entry (`parent_order_id`). Their client order
-ids are derived from the entry's, and an entry has at most one of each, so asking again
-returns the same orders and sends what is still unsent. Like every order, they are not
+ids are derived from the entry's, so asking again returns the same orders and sends what is
+still unsent. An entry has at most one take profit. Since §10a it can have more than one
+stop: a stop that was rejected, withdrawn unsent or partly filled is followed by another for
+the quantity no working stop covers, its id derived from the entry and the number of stops
+before it. Like every order, they are not
 recorded while the kill switch is engaged. `protect` refuses then, and works once the
 switch is released. The kill switch's `leave_open` policy leaves working protection in
 place.
@@ -302,9 +305,12 @@ of the position.
 
 **Not yet handled.** A position's `max_holding_bars` and its spec's `exit_when` rule are
 exits a strategy decides, through a `close_long` intent. They are not venue orders, so
-nothing here places them. Positions left unprotected (for example a stop the venue
-rejects, or protection the kill switch withdrew between recording and sending) are a reconciliation
-finding for slice D.
+nothing here places them.
+
+**Superseded in part by §10a.** Protection is now measured against the confirmed position,
+not placed once per entry. A stop the venue rejects, or one a halt withdrew between
+recording and sending, is followed by a new stop for what it no longer covers. A partly
+filled entry is protected for what has filled.
 
 ## 10. Alerts (slice D1)
 
@@ -327,11 +333,15 @@ Alerts are durable records first (A12, D11). Migration 0026 adds an `alerts` tab
 
   ADR 0011 §5 adds two warnings raised by the strategy monitor, neither halting:
   `strategy_held` and `monitoring_unconfigured`.
+  ADR 0011 §5a adds `stale_valuation` (critical, halting). §10a adds `protection_failed`
+  (critical, halting) and `stop_gapped` (warning).
 
-- **Halting.** `ensure_trading_allowed`, the gate every risk check and the executor run,
-  reads the oldest open halting alert beside the kill switch. While one is open, no new
-  order is approved, recorded or sent. If the gate cannot read either, it halts. Open
-  positions and their protective orders are left alone, as with the kill switch.
+- **Halting.** `ensure_trading_allowed`, the gate the executor runs, reads every open
+  halting alert beside the kill switch. While one is open, no new exposure is recorded or
+  sent. If the gate cannot read either, it halts. Open positions and their working
+  protective orders are left alone, as with the kill switch. When the only open halting
+  alerts are `stale_valuation` or `protection_failed`, deterministic protective actions
+  still go through (§10a).
 - **One open alert per problem.** Each alert carries a `dedupe_key`, unique among open
   alerts. Raising the same problem again counts another occurrence and moves
   `last_seen_at` forward. It never moves it back, and it writes no new audit event.
@@ -350,6 +360,146 @@ Alerts are durable records first (A12, D11). Migration 0026 adds an `alerts` tab
 
 Telegram delivery (D3) sends what this table holds. A lost notification never loses an
 alert.
+
+## 10a. Protective actions during a stale-price halt
+
+The owner decided that a stale-price halt (`stale_valuation`, ADR 0011 §5a) must not stop
+the platform protecting a position it already holds, and that this must not become a way
+round the risk engine. This section records what the execution layer had to change to
+allow that, the policy, and how each failure is handled. Live trading stays disabled
+(`LIVE_TRADING_SUPPORTED = False`); everything here runs on the paper venue only.
+
+### Architecture check
+
+Before the change, four things in the execution layer stood in the way. Each is now
+changed or kept on purpose:
+
+1. **One gate for everything.** `ensure_trading_allowed` was all or nothing. The executor
+   called it before recording an entry, an exit or protection, and before every send. So
+   any halting alert, `stale_valuation` included, also stopped stops. Unchanged callers
+   still get the old behaviour (the default action is `entry`). The executor now passes an
+   *action class* that it derives from the stored order itself (purpose and side), never
+   from a caller's argument, a model's output or an intent's claim:
+   - `entry`: a buy, and a take profit;
+   - `protect`: a stop sell;
+   - `reduce`: an exit (`close_long`) sell.
+2. **Protection was placed once per entry.** A stop withdrawn by a halt between recording
+   and sending, or rejected by the venue, was never placed again. The position stayed
+   unprotected, with only a warning. Protection is now measured against the confirmed
+   position: what is held and not already offered for sale gets a stop.
+3. **Exits cancel protection first.** On spot, a working stop reserves the asset it would
+   sell. The trigger of migration 0025 counts it against holdings, and so does an
+   exchange's balance lock. So the normal exit path cancels the take profit and the stop,
+   then sells. During a halt the exit path never cancels a working stop (below).
+4. **No stop-move operation exists.** On spot, a second full-size stop beside a working
+   one would offer more than is held, and both the trigger and the exchange refuse it. So
+   "place the new stop, confirm it, then cancel the old one" is not possible for overlapping
+   quantities. Replacement here means covering what the old stop no longer covers: one that
+   was rejected, cancelled, expired, withdrawn unsent, or partly filled. The protection path
+   never cancels a working stop at all. That is stricter than "only after the replacement is
+   confirmed", and it needs no new stop price: every stop takes the price of the approved
+   instruction (below).
+
+Kept unchanged, on purpose:
+- The risk gateway still refuses an account valued at stale marks (`stale_account`, ADR
+  0009 §6), for exits too. So while prices are stale no *new* exit can be approved. Only an
+  exit approved before the prices went stale, and not yet expired, can run during the halt.
+  The stop is the position's protection during a stale-price halt. Letting the gateway
+  approve exits on a stale account would weaken ADR 0009's fail-closed rule, and that is
+  the owner's decision, not this change's.
+- The kill switch, and every other halting alert, still stops protective actions too. They
+  mean the platform's own state or the operator's instruction is in doubt, and placing a
+  stop then could duplicate one or contradict the operator.
+
+### The policy
+
+`trading_gate` reads the kill switch and every open halting alert. `ensure_trading_allowed(
+engine, action)` lets an action through like this:
+
+| Halt in force | `entry` | `protect` (stop) | `reduce` (exit) |
+|---|---|---|---|
+| none | yes | yes | yes |
+| only `stale_valuation` and/or `protection_failed` alerts | **no** | yes | yes, as limited below |
+| kill switch engaged, any other halting alert, or state unreadable | no | no | no |
+
+`protection_failed` (new, critical, halting) is in the exempt set, so that a failed stop on
+one instrument does not stop the platform protecting another. While it is open no new
+exposure can be taken.
+
+**Blocked during the halt:**
+- every entry, and anything that adds exposure (a buy is always `entry`);
+- take profits. A take profit not yet sent is withdrawn, as before. The position keeps its
+  stop;
+- an exit whose intent records a model's contribution (`ai_contribution`). It is refused at
+  recording and withdrawn at sending. The v1 decision engine never sets that field;
+- anything not made by the executor. There is no API that places an order, and nothing a
+  model writes reaches the action class.
+
+**Permitted during the halt, and only these:**
+- **A protective stop for a confirmed position**, including the confirmed part of a
+  partly filled entry (`Executor.protect`).
+- **A replacement**, in the sense of point 4: a stop for what is held and not covered by a
+  working order.
+- **A controlled exit** (`Executor.execute` of an approved `close_long`), which:
+  - sells at most what is held and *not* already offered by a working order. It never
+    cancels the stop: if the stop covers the position, the exit waits and is retried until
+    its approval expires;
+  - needs the venue's holdings to agree with ours before anything is recorded;
+  - is audited with `under_halt: true`.
+
+### Protective stop requirements
+
+| Requirement | How it is met |
+|---|---|
+| Stop price from the approved instruction | The position's stop (§8): the approved intent's `stop_distance_pct` below the confirmed average fill, rounded down to the tick. No market price is read, stale or fresh. |
+| Never exceed the confirmed quantity | Quantity = fills bought less sold, less every working sell's remaining quantity. The account must agree with the fills, or nothing is placed. The trigger of migration 0025 refuses any excess whoever writes the row. |
+| No duplicate stops | Before recording, every open sell order at the venue for the instrument must be one we recorded and still treat as working, and the venue's offered quantity and holdings must equal ours. Recording runs under the trigger's advisory lock and recomputes coverage inside it. The client order id is derived from the entry and how many stops it already has, so two workers derive the same id and only one row is written. Our own orders still in flight (`pending_submit`, `unknown`) count as offered, so a pass never places a second stop beside one whose send has not been answered; they are left out of the comparison with the venue, which may not show them yet. |
+| Exchange acknowledgement verified | A stop counts as placed only when the venue answers the send with an open order **and** a separate lookup returns it open: `execution.protection_confirmed`. |
+| Every action audited | `execution.protection_recorded` (with `reason` `initial` or `replacement` and `stop_price_source`), `execution.protection_confirmed`, `execution.protection_failed`, and `execution.order_recorded` (`under_halt`) for exits. |
+| Immediate critical alert on failure | A refusal, a rejection, an unknown outcome, or a lookup that does not show the stop open raises `protection_failed` (critical, halting) in the same pass. |
+| Never cancel a working stop before its replacement is active | The protection path never cancels. During a halt the exit path never cancels either. |
+| Idempotent | Asking again recomputes coverage. A covered position gets nothing. An order recorded but unsent is sent, never recorded twice. |
+
+### Emergency handling
+
+The platform never reports a position as protected unless the venue's last answer shows
+working stops covering all of it (`GET /execution/protection`):
+- `protected`: working, venue-acknowledged stops cover the full confirmed quantity;
+- `pending`: a covering stop is recorded or sent but not yet acknowledged;
+- `unprotected`: some confirmed quantity has no stop;
+- `unverified`: an open `protection_failed` alert for the instrument, or any open alert
+  that means our records may be wrong (order or holdings mismatch, unknown venue order,
+  failed reconciliation).
+
+| Case | What the platform does |
+|---|---|
+| **A position has no protective stop** | The cycle's protection step places one for the uncovered quantity on its next pass, during a stale-price halt too. If it cannot, `protection_failed`. The reconciler's `unprotected_position` warning stays as an independent detector. |
+| **The exchange is disconnected** | A venue read that fails before recording places nothing and raises `protection_failed`; the status is `unverified`. A send whose outcome is unknown is never repeated blindly: the order is `unknown` until a lookup answers (§4), and `protection_failed` is raised. |
+| **The exchange rejects the stop** | The order ends `rejected`, `protection_failed` is raised, and the status stays `unprotected`. No automatic retry while that alert is open: a rejection repeated every minute would only flood the venue. The owner's acknowledgement is the authorisation to try again; the next pass then places a new stop. |
+| **Whether a stop is active cannot be reconciled** | If the venue's open orders or holdings disagree with ours, nothing is placed, `protection_failed` is raised, and the status is `unverified`. A reconciliation alert (mismatch, unknown order) halts protective actions as well: a stop placed on state we cannot trust could be a duplicate. The owner decides ([reconciliation runbook](../runbooks/reconciliation.md)). |
+| **A partial fill occurs** | Only confirmed quantity is protected: fills recorded from the venue and applied to the account. A partly filled entry gets a stop for what has filled; later fills get another stop for the rest. An earlier stop keeps its price and is never moved. A stop that partly fills leaves the rest working; the take profit is cancelled by the venue. An exit sells at most what is not offered. |
+| **The market gaps through the stop** | The stop is a stop-market sell. It fills at the next price available: the paper venue fills it at the bar's open when the bar opens below the stop. The recorded fill is the venue's price, never the stop price. A stop fill below its stop price raises `stop_gapped` (warning), once per order. Realised PnL shows the loss beyond the planned risk. The platform does not re-enter or "repair" the loss. |
+
+### Consequences and limits
+
+- A stale-price halt no longer leaves new or partly protected positions without stops.
+  Every other halt behaves as before.
+- During the halt a position's exit can only sell what its stop does not cover. Usually
+  that is nothing, so the stop is the exit. This is deliberate: cancelling the stop to sell
+  at a price nobody can currently see would leave the position unprotected if the sell
+  failed.
+- Take profits are not placed during a halt. A position protected during one has no take
+  profit until a later entry: the platform does not add one afterwards.
+- A stop for a partial fill and a later top-up can carry different prices. Each is the
+  approved distance from the confirmed average at the time it was placed.
+- The paper venue matches stops against closed bars. With a stalled feed nothing fills,
+  stops included. On a live venue a stop would trigger on the exchange's own prices, which
+  is the point of placing it.
+- Migration 0037 adds `protection_failed` (critical, halting) and `stop_gapped` (warning),
+  and replaces 0025's unique key on (`parent_order_id`, `purpose`) with one take profit per
+  entry, so replacement stops can be recorded. What bounds stops is unchanged: 0025's sell
+  guard. The downgrade restores the old key when no entry has more than one stop; otherwise
+  it deletes nothing, restores the take-profit rule under the old name, and logs a warning.
 
 ## 11. Reconciliation (slice D2)
 

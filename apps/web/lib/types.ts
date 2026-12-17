@@ -562,7 +562,9 @@ export type AlertKind =
   | "unprotected_position"
   | "strategy_held"
   | "monitoring_unconfigured"
-  | "stale_valuation";
+  | "stale_valuation"
+  | "protection_failed"
+  | "stop_gapped";
 
 export type Alert = {
   id: number;

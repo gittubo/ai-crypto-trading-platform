@@ -264,13 +264,14 @@ def test_a_switch_engaged_after_recording_withdraws_the_unsent_order(
     real = kill_switch.ensure_trading_allowed
     calls = 0
 
-    async def engage_after_first(engine: Any) -> None:
+    async def engage_after_first(engine: Any, action: Any = "entry") -> Any:
         nonlocal calls
         calls += 1
-        await real(engine)
+        gate = await real(engine, action)
         if calls == 1:
             async with engine.begin() as conn:
                 await kill_switch.engage(conn, owner_of(ready), reason="x", via="api")
+        return gate
 
     monkeypatch.setattr("app.execution.executor.ensure_trading_allowed", engage_after_first)
     order = execute(ready, check_id)

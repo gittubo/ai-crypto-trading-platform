@@ -185,8 +185,11 @@ stalled feed for any held instrument makes the whole account's valuation stale.
   on the condition `stale_valuation` and raises a `stale_valuation` alert, critical and
   halting, in the same transaction. This happens with or without a monitoring policy, and
   the alert is raised even if the version is already held. A halting alert stops every new
-  order (ADR 0010 §10) until the owner acknowledges it; while the prices stay stale the
-  next pass raises it again. No finding or research task is recorded: the cause is the
+  entry (ADR 0010 §10) until the owner acknowledges it; while the prices stay stale the
+  next pass raises it again. Deterministic protective actions still go through while
+  `stale_valuation` is the only kind of halting alert open: a stop for confirmed holdings
+  that no working stop covers, and an exit for what no working order offers. Neither reads
+  a price (ADR 0010 §10a). No finding or research task is recorded: the cause is the
   data, not the strategy.
 - **Recovery needs fresh data and the owner.** Prices that resume release nothing: the
   monitor never releases. The owner's release (re-authenticated) is refused with 409 while

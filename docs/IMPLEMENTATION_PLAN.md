@@ -332,6 +332,13 @@ Slices ([ADR 0011](ADR/0011-monitoring-and-research-loop.md)):
   without a current price for over 60 minutes hold their version and raise a halting
   `stale_valuation` alert (migration 0036), with or without a monitoring policy; resumed
   prices release nothing, and the owner's release is refused until prices are current.
+- **Protective actions during a stale-price halt ✅** (ADR 0010 §10a): while the only open
+  halting alerts are `stale_valuation` or `protection_failed`, entries stay blocked but
+  deterministic protective actions go through: a stop for confirmed holdings at the approved
+  stop price, never above the uncovered quantity, checked against the venue first and
+  confirmed by lookup; and an exit for what no working order offers, never cancelling a
+  stop. Failures raise `protection_failed`; gapped stops `stop_gapped` (migration 0037).
+  `GET /execution/protection` reports protected / pending / unprotected / unverified.
 
 ### M9: Live spot pilot (separate readiness review)
 Only after D1, D6 and D9 are decided and M0–M8 are signed off. Flipping

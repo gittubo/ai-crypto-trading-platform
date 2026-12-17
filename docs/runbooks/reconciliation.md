@@ -27,9 +27,19 @@ new one.
 | `holdings_mismatch` | yes | Our fills and the venue's holdings differ after a re-sync |
 | `reconciliation_failed` | yes | A pass could not finish; only the exception type is recorded |
 | `unprotected_position` | no (warning) | A position held past a 10-minute grace has no working stop |
+| `protection_failed` | yes, except protective actions | A protective stop could not be placed or confirmed active |
+| `stop_gapped` | no (warning) | A stop filled below its stop price |
 
 A halting alert stops every new order through the same gate as the kill switch until the
-owner acknowledges it. Positions and working orders are left as they are.
+owner acknowledges it. Positions and working orders are left as they are. While the only
+open halting alerts are `stale_valuation` or `protection_failed`, deterministic protective
+actions still go through: a stop for confirmed holdings no working stop covers, and an exit
+for what no working order offers (ADR 0010 §10a). Every other halting alert, and the kill
+switch, stops those too.
+
+`GET /execution/protection` (owner) says per instrument whether the confirmed holding is
+`protected`, `pending`, `unprotected` or `unverified`. It says `protected` only when
+working stops the venue has acknowledged cover all of it.
 
 ### `order_mismatch`
 
@@ -81,6 +91,36 @@ A warning: nothing halts. A stop may have been cancelled, rejected, or not yet p
 1. Check `GET /execution/orders` for the instrument's stop order and its status.
 2. If the stop was rejected (for example by the venue's price rules), decide whether to
    close the position yourself. The platform does not close it for you.
+
+### `protection_failed`
+
+Critical. A stop the platform tried to place was refused or rejected, its outcome is
+unknown, a lookup did not show it open, or the venue's open orders or holdings disagreed
+with ours before it was placed. The alert's subject names the instrument; its detail says
+which. `GET /execution/protection` shows the instrument as `unverified` (or `unprotected`
+after a rejection) while the alert is open.
+
+1. Treat the position as unprotected until the venue shows otherwise. **Live (M9):** check
+   the venue's open orders for the instrument now.
+2. A rejection is not retried automatically. Read why the venue refused (the order's
+   `reject_reason`). If the cause is gone, acknowledge: the next pass places a new stop for
+   the uncovered quantity, at the approved stop price. If it is not, decide whether to close
+   the position yourself.
+3. A disagreement with the venue is a reconciliation problem: follow the matching section
+   above. The platform places nothing on state it cannot trust.
+4. An unknown outcome is looked up, never resent blindly. If the venue was unreachable,
+   check its status (**Live (M9):** and the key) and acknowledge once a lookup has answered.
+5. Acknowledging records that you have looked. If the next attempt fails, it is raised
+   again.
+
+### `stop_gapped`
+
+A warning: nothing halts. The market opened beyond the stop, and the stop filled at the next
+available price, below its stop price. The loss is larger than the approved risk.
+
+1. Read the fill in `GET /execution/fills`. Realised PnL already shows the loss.
+2. Nothing to repair: the platform does not re-enter or compensate. Consider whether the
+   instrument's gap risk belongs in the strategy's review.
 
 ## Acknowledging
 

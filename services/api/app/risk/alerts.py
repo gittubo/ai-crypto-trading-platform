@@ -35,6 +35,8 @@ Kind = Literal[
     "strategy_held",
     "monitoring_unconfigured",
     "stale_valuation",
+    "protection_failed",
+    "stop_gapped",
 ]
 Severity = Literal["critical", "warning"]
 
@@ -45,7 +47,7 @@ class KindSpec:
     halts: bool
 
 
-# Mirrors ck_alerts_kind in migrations 0026, 0030 and 0036.
+# Mirrors ck_alerts_kind in migrations 0026, 0030, 0036 and 0037.
 KINDS: Final[dict[str, KindSpec]] = {
     "order_mismatch": KindSpec("critical", True),
     "unknown_venue_order": KindSpec("critical", True),
@@ -59,6 +61,11 @@ KINDS: Final[dict[str, KindSpec]] = {
     # Open positions have had no current price for longer than the monitor allows (ADR 0011
     # §5a): nothing new is placed until the owner has looked, and again while it lasts.
     "stale_valuation": KindSpec("critical", True),
+    # A protective stop could not be placed or confirmed (ADR 0010 §10a). It halts new
+    # exposure, but protective actions still go through (``PROTECTIVE_EXEMPT``).
+    "protection_failed": KindSpec("critical", True),
+    # A stop filled below its stop price: the market gapped through it (ADR 0010 §10a).
+    "stop_gapped": KindSpec("warning", False),
 }
 MAX_SUBJECT: Final = 200
 MAX_DETAIL: Final = 2000
@@ -133,8 +140,16 @@ async def list_alerts(
     return [_alert(r) for r in rows]
 
 
+async def open_halting(conn: AsyncConnection) -> list[Alert]:
+    """Every open halting alert, oldest first. ``trading_gate`` reads this."""
+    rows = await conn.execute(
+        text(_SELECT + " WHERE a.halts AND a.acknowledged_at IS NULL ORDER BY a.id")
+    )
+    return [_alert(r) for r in rows]
+
+
 async def first_halting(conn: AsyncConnection) -> Alert | None:
-    """The oldest open halting alert, or None. ``ensure_trading_allowed`` reads this."""
+    """The oldest open halting alert, or None."""
     row = (
         await conn.execute(
             text(_SELECT + " WHERE a.halts AND a.acknowledged_at IS NULL ORDER BY a.id LIMIT 1")

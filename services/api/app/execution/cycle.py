@@ -6,19 +6,21 @@ In order:
 1. the paper venue matches open orders against closed bars;
 2. reconciliation syncs working orders and raises alerts for anything that disagrees;
 3. recorded fills are applied to the paper account;
-4. filled entries get their stop and take profit, and protection still unsent is sent;
+4. what is held and not offered by a working sell gets a stop (the first one with its take
+   profit), and protection still unsent is sent; during a stale-price halt stops still go
+   out (ADR 0010 §10a);
 5. the strategy monitor holds versions that reached a condition of the owner's monitoring
    policy (ADR 0011 §5);
 6. approved, unexpired risk checks with no order yet are executed;
 7. open positions are marked at the newest closed bar;
 8. open alerts are delivered, when a notifier is configured.
 
-Steps 4 and 6 place orders. A halt (kill switch, or an alert awaiting the owner) skips them
-for this pass, and it is not an error. If the monitor fails, step 6 is skipped (no entry
-goes ahead without a completed monitor pass) but marking still runs, and the error is
-raised at the end. Any other failure stops the pass where it is: later steps do not run,
-alerts are still delivered, and the error is raised for the job record. Each step is
-idempotent, so the next pass takes up where this one stopped.
+Steps 4 and 6 place orders. A halt (kill switch, or an alert awaiting the owner) skips what
+it does not allow for this pass, and it is not an error. If the monitor fails, step 6 is
+skipped (no entry goes ahead without a completed monitor pass) but marking still runs,
+and the error is raised at the end. Any other failure stops the pass where it is: later
+steps do not run, alerts are still delivered, and the error is raised for the job record.
+Each step is idempotent, so the next pass takes up where this one stopped.
 """
 
 from __future__ import annotations
@@ -45,14 +47,18 @@ KIND: Final = "execution.cycle"
 APPLY_BATCH: Final = 100
 log = get_logger(__name__)
 
-# The newest filled entry per instrument, while it still lacks protection or has some
-# unsent. Only the newest: an older entry's position was closed before this one opened.
+# The newest entry per instrument that has filled, even in part, while what is held is not
+# all offered by working sells, or while it has protection still unsent (ADR 0010 §10a).
+# Only the newest: an older entry's position was closed before this one opened.
 _TO_PROTECT: Final = (
-    "SELECT e.client_order_id FROM (SELECT DISTINCT ON (instrument) id, client_order_id "
-    "FROM orders WHERE venue = :venue AND purpose = 'decision' AND side = 'buy' "
-    "AND filled_quantity > 0 AND state IN ('filled', 'cancelled', 'rejected', 'expired') "
-    "ORDER BY instrument, id DESC) e "
-    "WHERE NOT EXISTS (SELECT 1 FROM orders c WHERE c.parent_order_id = e.id) "
+    "SELECT e.client_order_id FROM (SELECT DISTINCT ON (instrument) id, client_order_id, "
+    "instrument FROM orders WHERE venue = :venue AND purpose = 'decision' AND side = 'buy' "
+    "AND filled_quantity > 0 ORDER BY instrument, id DESC) e "
+    "WHERE (SELECT coalesce(sum(CASE WHEN o.side = 'buy' THEN f.quantity ELSE -f.quantity END), "
+    "0) FROM fills f JOIN orders o ON o.id = f.order_id WHERE o.instrument = e.instrument) "
+    "> (SELECT coalesce(sum(s.quantity - s.filled_quantity), 0) FROM orders s "
+    "WHERE s.instrument = e.instrument AND s.side = 'sell' "
+    "AND s.state NOT IN ('filled', 'cancelled', 'rejected', 'expired')) "
     "OR EXISTS (SELECT 1 FROM orders c WHERE c.parent_order_id = e.id "
     "AND c.state = 'pending_submit' AND c.submit_attempts = 0) ORDER BY e.id"
 )
@@ -180,6 +186,7 @@ class ExecutionCycle:
         async with self._engine.connect() as conn:
             rows = await conn.execute(text(_TO_EXECUTE), {"now": self.executor.now()})
             checks = [r.id for r in rows]
+        halted: str | None = None
         for check_id in checks:
             try:
                 await self.executor.execute(check_id)
@@ -187,6 +194,11 @@ class ExecutionCycle:
             except (NotExecutableError, ConcurrentOrderUpdateError) as exc:
                 report.skipped.append(f"risk check {check_id}: {exc}")
                 log.warning("approval_skipped", risk_check_id=check_id, reason=str(exc))
+            except TradingHaltedError as exc:
+                # An entry the halt stops must not stop an exit the halt allows (§10a).
+                halted = halted or str(exc)
+        if halted is not None:
+            raise TradingHaltedError(halted)
 
     async def _mark(self) -> bool:
         async with self._engine.begin() as conn:

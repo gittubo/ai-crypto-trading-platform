@@ -52,6 +52,8 @@ export const ALERT_KIND_LABELS: Record<AlertKind, string> = {
   strategy_held: "The monitor held a strategy version",
   monitoring_unconfigured: "No monitoring policy is in force",
   stale_valuation: "Open positions have had no current price for too long",
+  protection_failed: "A protective stop could not be placed or confirmed active",
+  stop_gapped: "A stop filled below its stop price",
 };
 
 /** One line per alert: severity, subject, and how often it has been seen. */

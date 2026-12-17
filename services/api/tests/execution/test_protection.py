@@ -23,7 +23,7 @@ from app.execution.fill_model import ceil_to
 from app.execution.paper import PaperVenue
 from app.execution.types import OrderRequest, OrderState
 from app.market_data.types import Candle, Interval
-from app.risk import account, kill_switch
+from app.risk import account, alerts, kill_switch
 from app.risk.kill_switch import TradingHaltedError
 from app.strategies.spec import StrategySpec
 from tests.auth.test_auth_api import _run
@@ -124,20 +124,49 @@ def test_an_entry_is_protected_once_its_fills_are_in_the_account(ready: REnv) ->
     assert ready.sql("SELECT count(*) FROM orders").scalar() == 3
 
 
+def test_a_stop_send_lost_once_is_looked_up_and_sent_again_at_once(ready: REnv) -> None:
+    entry = filled(ready)
+    apply(ready)
+    flaky: list[Flaky] = []
+
+    def wrap(venue: PaperVenue) -> Flaky:
+        flaky.append(Flaky(venue, lost=1))
+        return flaky[0]
+
+    stop, take = run(
+        ready, lambda ex, _: ex.protect(entry.client_order_id), Clock(PLACED), wrap=wrap
+    )
+    # Looked up, found missing, sent again: active in the same call (ADR 0010 §10a).
+    assert stop.state is take.state is OrderState.OPEN
+    assert flaky[0].sent == [stop.client_order_id, stop.client_order_id, take.client_order_id]
+    assert "execution.protection_confirmed" in ready.audit_actions()
+    assert ready.sql("SELECT count(*) FROM alerts WHERE kind = 'protection_failed'").scalar() == 0
+
+
 def test_the_take_profit_waits_for_its_stop_to_be_open(ready: REnv) -> None:
     entry = filled(ready)
     apply(ready)
-    # The stop's send times out before the venue sees it: its take profit is not sent.
+    # The stop's send times out twice before the venue sees it: its take profit is not
+    # sent, and the stop's failure is raised at once.
     stop, take = run(
         ready,
         lambda ex, _: ex.protect(entry.client_order_id),
         Clock(PLACED),
-        wrap=lambda v: Flaky(v, lost=1),
+        wrap=lambda v: Flaky(v, lost=2),
     )
     assert stop.state is OrderState.UNKNOWN
     assert take.state is OrderState.PENDING_SUBMIT and take.local.submit_attempts == 0
     assert ready.sql("SELECT count(*) FROM paper_venue_orders WHERE side = 'sell'").scalar() == 0
+    failed = ready.sql(
+        "SELECT id, severity, halts FROM alerts WHERE kind = 'protection_failed'"
+    ).one()
+    assert (failed.severity, failed.halts) == ("critical", True)
     run(ready, lambda ex, _: ex.sync(stop.client_order_id), Clock(PLACED))  # found missing: resent
+    # A take profit is not protective: it waits until the owner has seen the failure.
+    _run(
+        lambda c: alerts.acknowledge(c, owner_of(ready), failed.id, note="seen", now=PLACED),
+        ready.url,
+    )
     stop, take = protect(ready, entry.client_order_id)
     assert stop.state is take.state is OrderState.OPEN
 
