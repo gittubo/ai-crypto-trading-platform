@@ -15,7 +15,7 @@ Legend: ✅ met and tested · 🟡 partly met · ❌ not built · 👤 owner dec
 | D1b trading venue | 👤 open | Owner's jurisdiction is Nigeria. Venue and product eligibility, API terms and testnet availability must be confirmed for the chosen venue; nothing is assumed |
 | D6 risk limits and capital | 👤 open | The risk gateway refuses to start without an owner-published policy (ADR 0009 §1) |
 | D9 live approval mode | ✅ decided | `live_assisted` only: every order human-approved (ADR 0003) |
-| M0–M8 signed off | 👤 open | M5, M6 and M8 sign-offs are outstanding. The M6 corrective items (reservation lifecycle, concurrency tests; ADR 0009 §8) and the M8 corrective items (evidence v3, valuation age, version sizing; ADR 0011 §9b, ADR 0009 §5b) are done, as are per-version open-risk and exposure limits (pre-M9 fix 1, ADR 0009 §5c) |
+| M0–M8 signed off | 👤 open | M5, M6 and M8 sign-offs are outstanding. The M6 corrective items (reservation lifecycle, concurrency tests; ADR 0009 §8) and the M8 corrective items (evidence v3, valuation age, version sizing; ADR 0011 §9b, ADR 0009 §5b) are done, as are per-version open-risk and exposure limits (pre-M9 fix 1, ADR 0009 §5c) and fail-closed monitoring on stale prices (pre-M9 fix 2, ADR 0011 §5a) |
 
 ## 2. Blueprint Milestone 9 requirements
 
@@ -25,7 +25,7 @@ Legend: ✅ met and tested · 🟡 partly met · ❌ not built · 👤 owner dec
 | Trading-only key, withdrawal disabled, IP restricted | ❌ | No exchange key settings or SDK exist (ADR 0002 §5). M9 must add: keys only in the execution worker (A3, built in M7), a startup check that refuses a key with withdrawal permission where the venue reports it, and IP restriction set at the venue |
 | Human approval for each initial live strategy | ✅ | Approval is owner-only and re-authenticated; review, approval and every move into LIVE need paper evidence, judged afresh under the current policy, with the policy version and every criterion's status audited (ADR 0011 §9 to §9b). Going live is still refused by `LIVE_TRADING_SUPPORTED`; M9 must keep the re-check |
 | Very small, explicitly capped capital | 👤 | Caps come from the D6 policy. Paper versions already size within an owner-set allocation (ADR 0009 §5a, paper only). M9 must add a live-account allocation cap that sizing cannot exceed |
-| Independent monitoring | 🟡 | Monitor, holds, drift and alerts work for paper versions (ADR 0011). Live states are not yet monitored (ADR 0011 §2, "pause it (M9)") |
+| Independent monitoring | 🟡 | Monitor, holds, drift and alerts work for paper versions (ADR 0011), and stale prices fail closed (§5a). Live states are not yet monitored (ADR 0011 §2, "pause it (M9)") |
 | Tested kill switch | 🟡 | Append-only, DB-backed, fails closed, checked before every order, with CLI and SQL routes ([runbook](runbooks/kill-switch.md)). The exchange-side backstop (revoke key) cannot be tested until a venue exists |
 | Incident runbook | 🟡 | [Written](runbooks/incident-response.md) for the paper platform; its **Live (M9)** steps need the venue |
 | Reconciliation runbook | 🟡 | [Written](runbooks/reconciliation.md) for each finding kind; venue console paths, trade-history export and a testnet drill need the venue |

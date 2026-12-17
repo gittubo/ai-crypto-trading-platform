@@ -49,6 +49,15 @@ MAX_VALUATION_AGE: Final = timedelta(minutes=20)  # 15 min of ingestion lag plus
 """How old the marks valuing an open position may be before its unrealised P&L is shown
 as stale rather than current. Paper evidence policy v3 versions its own copy."""
 
+PERSISTENT_STALENESS: Final = timedelta(minutes=60)
+"""How long open positions may go without a current valuation before the monitor holds
+their version and raises a halting alert (ADR 0011 §5a). Counted from the time of the marks
+in use; longer than ``MAX_VALUATION_AGE`` so that a short ingestion delay only labels the
+figures stale."""
+PRICE_CONDITIONS: Final[tuple[Condition, ...]] = ("version_drawdown",)
+"""The monitoring conditions measured from current prices. Every other condition is
+measured from closed trades and decisions, which need none."""
+
 PNL_DRAWDOWN_METHOD: Final = (
     "P&L drawdown: net paper P&L after fees below its running peak, in the quote currency, "
     "measured since the owner's newest release of a hold or else since the first fill. "
@@ -358,18 +367,65 @@ def summarise(
     )
 
 
+def _priced(health: VersionHealth) -> bool:
+    """Whether ``health``'s price-dependent figures rest on a current valuation."""
+    return health.valuation in ("fresh", "not_needed")
+
+
+def unmeasured(health: VersionHealth) -> list[Condition]:
+    """The conditions that cannot be judged now because open positions have no current
+    valuation. Unmeasured is never "no breach": the monitor reports them, the risk gateway
+    refuses entries on the stale account, and ``staleness_breach`` holds if it lasts."""
+    if not health.open_instruments or _priced(health):
+        return []
+    return list(PRICE_CONDITIONS)
+
+
+def staleness_breach(
+    health: VersionHealth, now: datetime, limit: timedelta = PERSISTENT_STALENESS
+) -> Breach | None:
+    """A breach when ``health`` has open positions whose valuation has not been current for
+    longer than ``limit``. With no time to count from (no readable account), at once."""
+    if not health.open_instruments or _priced(health):
+        return None
+    held = ", ".join(health.open_instruments)
+    if health.valued_at is None:
+        return Breach(
+            "stale_valuation",
+            "unavailable",
+            f"{int(limit.total_seconds())}s",
+            f"open positions in {held} cannot be valued at all",
+        )
+    age = now - health.valued_at
+    if age <= limit:
+        return None
+    return Breach(
+        "stale_valuation",
+        f"{int(age.total_seconds())}s",
+        f"{int(limit.total_seconds())}s",
+        f"open positions in {held} have had no current price since "
+        f"{health.valued_at.isoformat()} ({health.valuation})",
+    )
+
+
 def breaches(policy: MonitoringPolicy, health: VersionHealth) -> list[Breach]:
-    """Every condition of ``policy`` that ``health`` has reached. A drawdown that cannot be
-    measured (an open position without a mark) is not a breach: the risk gateway already
-    refuses entries while the account's marks are stale."""
+    """Every condition of ``policy`` that ``health`` has reached. A drawdown measured on
+    stale marks is still a breach, said to be stale: holding is the safe direction. A
+    drawdown that is not a breach on stale marks is unmeasured (``unmeasured``), not met."""
     found: list[Breach] = []
     if health.drawdown is not None and health.drawdown >= policy.hold_at_version_drawdown:
+        stale = (
+            ""
+            if _priced(health)
+            else f", measured on {health.valuation} marks of {health.valued_at}"
+        )
         found.append(
             Breach(
                 "version_drawdown",
                 str(health.drawdown),
                 str(policy.hold_at_version_drawdown),
-                f"net paper PnL is {health.drawdown} {policy.quote_currency} below its peak",
+                f"net paper PnL is {health.drawdown} {policy.quote_currency} below its peak"
+                + stale,
             )
         )
     if health.consecutive_losses >= policy.hold_at_consecutive_losses:

@@ -24,6 +24,8 @@ from app.auth import service as auth_service
 from app.auth.deps import OwnerPrincipal, get_auth_keys, get_engine, utcnow
 from app.auth.service import AuthError, AuthKeys, Principal
 from app.core.logging import get_logger
+from app.monitoring.health import unmeasured
+from app.monitoring.service import version_health
 from app.risk import account, alerts, checks, holds, kill_switch
 from app.risk.policy import Currency, Notional, RiskPolicy
 from app.risk.service import (
@@ -326,7 +328,19 @@ async def release_hold(
     engine: Engine,
     keys: Keys,
 ) -> Any:
-    """Let a held version open positions again. Owner only, re-authenticated."""
+    """Let a held version open positions again. Owner only, re-authenticated, and refused
+    while the version's open positions have no current valuation (ADR 0011 §5a): recovery
+    needs fresh prices, and the monitor and risk gateway then judge the version afresh."""
+    async with engine.connect() as conn:  # first, so a refusal spends no one-time code
+        measured = await version_health(conn, now=utcnow())
+    stale = next((h for h in measured if h.version_id == body.version_id), None)
+    if stale is not None and unmeasured(stale):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"strategy version {body.version_id} holds {', '.join(stale.open_instruments)} "
+            f"valued on {stale.valuation} prices (as of {stale.valued_at}): release it "
+            "once its positions have current prices",
+        )
     await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     try:
         async with engine.begin() as conn:

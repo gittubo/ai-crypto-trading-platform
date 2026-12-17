@@ -21,10 +21,13 @@ from app.auth.deps import OwnerPrincipal, utcnow
 from app.monitoring.health import (
     BASIS,
     MAX_VALUATION_AGE,
+    PERSISTENT_STALENESS,
     PNL_DRAWDOWN_METHOD,
     Breach,
     VersionHealth,
     breaches,
+    staleness_breach,
+    unmeasured,
 )
 from app.monitoring.policy import MonitoringPolicy
 from app.monitoring.service import version_health
@@ -138,14 +141,19 @@ class VersionHealthOut(BaseModel):
     valuation: Literal["not_needed", "fresh", "stale", "unavailable"]
     valuation_source: str
     drift: DriftOut | None
-    # None when no verified policy is active: nothing was evaluated.
+    # None when no verified policy is active: nothing was evaluated. A stale valuation
+    # that has lasted is listed (``stale_valuation``) whatever the policy.
     breaches: list[BreachOut] | None
+    # Conditions that need current prices and could not be judged on these: not met, not
+    # passed (ADR 0011 §5a).
+    unmeasured: list[str]
 
 
 class HealthOut(BaseModel):
     basis: str = BASIS
     drawdown_method: str = PNL_DRAWDOWN_METHOD
     max_valuation_age_seconds: int = int(MAX_VALUATION_AGE.total_seconds())
+    persistent_staleness_seconds: int = int(PERSISTENT_STALENESS.total_seconds())
     as_of: datetime
     policy_version: int | None
     policy_unavailable_reason: str | None
@@ -170,6 +178,13 @@ def _breach(b: Breach) -> BreachOut:
     return BreachOut(**b.__dict__)
 
 
+def _found(policy: MonitoringPolicy | None, h: VersionHealth, now: datetime) -> list[Breach] | None:
+    stale = staleness_breach(h, now)
+    if policy is None:
+        return None if stale is None else [stale]
+    return ([] if stale is None else [stale]) + breaches(policy, h)
+
+
 def _health(h: VersionHealth, found: list[Breach] | None) -> VersionHealthOut:
     fields = {k: v for k, v in h.__dict__.items() if k not in ("as_of", "basis", "drift")}
     drift = None
@@ -180,6 +195,7 @@ def _health(h: VersionHealth, found: list[Breach] | None) -> VersionHealthOut:
     return VersionHealthOut(
         **fields | {"open_instruments": list(h.open_instruments), "drift": drift},
         breaches=None if found is None else [_breach(b) for b in found],
+        unmeasured=list(unmeasured(h)),
     )
 
 
@@ -254,5 +270,5 @@ async def health(_: OwnerPrincipal, engine: Engine) -> Any:
         as_of=now,
         policy_version=policy.version if policy is not None else None,
         policy_unavailable_reason=reason,
-        versions=[_health(h, None if rules is None else breaches(rules, h)) for h in found],
+        versions=[_health(h, _found(rules, h, now)) for h in found],
     )

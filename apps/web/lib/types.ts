@@ -561,7 +561,8 @@ export type AlertKind =
   | "reconciliation_failed"
   | "unprotected_position"
   | "strategy_held"
-  | "monitoring_unconfigured";
+  | "monitoring_unconfigured"
+  | "stale_valuation";
 
 export type Alert = {
   id: number;
@@ -723,6 +724,8 @@ export type VersionHealth = {
   valued_at?: string | null;
   valuation?: ValuationStatus;
   valuation_source?: string;
+  /** Conditions that need current prices and could not be judged: never met, never passed. */
+  unmeasured?: string[];
 };
 
 export type DriftBaseline = {
@@ -758,6 +761,7 @@ export type HealthView = {
   versions: VersionHealth[];
   drawdown_method?: string;
   max_valuation_age_seconds?: number;
+  persistent_staleness_seconds?: number;
 };
 
 // Research tasks opened by monitoring findings (ADR 0011 §7). Advisory only.

@@ -125,7 +125,18 @@ test("breaches distinguish none from not evaluated", () => {
     }),
     "No decisions 7 ≥ 6",
   );
-  assert.match(monitoringUnavailable("no_policy"), /holds nothing/);
+  assert.equal(
+    breachText({ breaches: [], unmeasured: ["version_drawdown"] }),
+    "unmeasured (no current price): Drawdown",
+  );
+  assert.equal(
+    breachText({
+      breaches: [{ condition: "stale_valuation", measured: "3700s", threshold: "3600s", detail: "x" }],
+      unmeasured: ["version_drawdown"],
+    }),
+    "Stale prices 3700s ≥ 3600s; unmeasured (no current price): Drawdown",
+  );
+  assert.match(monitoringUnavailable("no_policy"), /holds only on stale prices/);
   assert.equal(monitoringUnavailable("odd"), "Unavailable: odd.");
 });
 

@@ -327,6 +327,11 @@ Slices ([ADR 0011](ADR/0011-monitoring-and-research-loop.md)):
   counting its holdings at marks, its pending approvals and its outstanding orders, on top
   of the same caps for the whole account. Migration 0035 refuses at the database an
   approved entry beyond what the version's allocation allows, or for a version with none.
+- **Pre-M9 fix 2 ✅** Stale prices fail closed (ADR 0011 §5a): price-dependent monitoring
+  conditions are unmeasured on a stale valuation, never "no breach"; open positions left
+  without a current price for over 60 minutes hold their version and raise a halting
+  `stale_valuation` alert (migration 0036), with or without a monitoring policy; resumed
+  prices release nothing, and the owner's release is refused until prices are current.
 
 ### M9: Live spot pilot (separate readiness review)
 Only after D1, D6 and D9 are decided and M0–M8 are signed off. Flipping

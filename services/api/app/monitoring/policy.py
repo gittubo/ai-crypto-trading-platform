@@ -34,6 +34,8 @@ Condition = Literal[
     "drift_expectancy",
     "drift_frequency",
     "drift_cost",
+    # Not an owner threshold: the monitor holds on it whatever the policy (ADR 0011 §5a).
+    "stale_valuation",
 ]
 CONDITIONS: Final[tuple[Condition, ...]] = (
     "version_drawdown",

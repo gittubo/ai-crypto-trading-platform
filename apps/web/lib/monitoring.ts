@@ -185,6 +185,7 @@ export const CONDITION_LABELS: Record<string, string> = {
   drift_expectancy: "Drift: expectancy",
   drift_frequency: "Drift: frequency",
   drift_cost: "Drift: cost",
+  stale_valuation: "Stale prices",
 };
 
 export function conditionLabel(condition: string | null): string {
@@ -193,8 +194,8 @@ export function conditionLabel(condition: string | null): string {
 }
 
 export const MONITORING_UNAVAILABLE: Record<string, string> = {
-  no_policy: "No monitoring policy has been published. The monitor holds nothing.",
-  invalid_policy: "The active monitoring policy failed verification. The monitor holds nothing.",
+  no_policy: "No monitoring policy has been published. The monitor holds only on stale prices.",
+  invalid_policy: "The active monitoring policy failed verification. The monitor holds only on stale prices.",
   database_unavailable: "The database could not be reached.",
 };
 
@@ -210,11 +211,16 @@ export function holdLine(e: HoldEvent): string {
   return `${what} strategy ${e.strategy_id} v${e.version_number} by ${who}: ${e.reason}`;
 }
 
-/** The breaches column: none evaluated (no policy), none reached, or the conditions. */
-export function breachText(h: Pick<VersionHealth, "breaches">): string {
-  if (h.breaches === null) return "not evaluated";
-  if (h.breaches.length === 0) return "none";
-  return h.breaches.map((b) => `${conditionLabel(b.condition)} ${b.measured} ≥ ${b.threshold}`).join("; ");
+/** The breaches column: none evaluated (no policy), none reached, or the conditions, and
+ *  then any condition stale prices left unmeasured (never "none"). */
+export function breachText(h: Pick<VersionHealth, "breaches" | "unmeasured">): string {
+  const gaps = (h.unmeasured ?? []).map(conditionLabel);
+  const unmeasured = gaps.length ? `unmeasured (no current price): ${gaps.join(", ")}` : "";
+  let found: string;
+  if (h.breaches === null) found = "not evaluated";
+  else if (h.breaches.length === 0) found = unmeasured ? "" : "none";
+  else found = h.breaches.map((b) => `${conditionLabel(b.condition)} ${b.measured} ≥ ${b.threshold}`).join("; ");
+  return [found, unmeasured].filter(Boolean).join("; ");
 }
 
 /** One line setting paper results against the walk-forward expectation, sample first. */

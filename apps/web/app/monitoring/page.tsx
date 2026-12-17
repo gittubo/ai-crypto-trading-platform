@@ -402,8 +402,15 @@ export default function MonitoringPage() {
             is labelled stale and its Net is not current. {health.drawdown_method}{" "}
             This is not the allocated-capital NAV drawdown that paper evidence judges (shown on
             each strategy page). Drawdown, streaks and gaps count from your newest release of a
-            version, where there is one. A blank figure could not be measured (a position without a price) and is
-            never a breach. Drift sets paper results since the version entered paper trading
+            version, where there is one. A blank figure could not be measured (a position without a price). A
+            condition that needs current prices is listed as unmeasured while they are stale:
+            never a pass and never &ldquo;none&rdquo;. If open positions go without a current
+            price for longer than{" "}
+            {health.persistent_staleness_seconds !== undefined
+              ? `${Math.round(health.persistent_staleness_seconds / 60)} minutes`
+              : "the configured limit"}
+            , the monitor holds their version and raises a halting alert. Prices that resume
+            release nothing: you release the version, and only once its prices are current. Drift sets paper results since the version entered paper trading
             (or your newest release) against the walk-forward test windows of the backtest it
             was promoted on. Below the policy&apos;s minimum sample there is no drift verdict,
             and a difference is an association, not a shown cause.

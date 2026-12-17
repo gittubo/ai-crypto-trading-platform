@@ -100,9 +100,9 @@ or with orders (a version moved back to research may still hold a position), fro
 fills, its newest 1000 paper decisions and the account's marks:
 - trades are round trips per instrument, net of fees on both sides;
 - net PnL is realised (average cost) less fees plus unrealised at the marks. An open
-  position without a mark leaves net PnL and drawdown unmeasured (null), never guessed,
-  and an unmeasured drawdown is not a breach: the risk gateway already refuses entries
-  while the account's marks are stale;
+  position without a mark leaves net PnL and drawdown unmeasured (null), never guessed.
+  An unmeasured drawdown is reported as unmeasured, not met and not passed, and lasting
+  staleness holds the version (§5a);
 - the peak is taken over the net after each fill and the net now, starting from zero.
   After each fill, open positions are valued at the newest price known then (the last
   fill in that instrument), so price swings between fills are not seen.
@@ -157,6 +157,50 @@ stops the version's entries in the same pass. It acts as the system principal.
 Alert kinds: migration 0030 adds `strategy_held` and `monitoring_unconfigured` (warning,
 not halting). Its downgrade restores the old list as `NOT VALID`, keeping alerts already
 raised.
+
+## 5a. Stale prices fail closed (pre-M9 fix 2)
+
+Open paper positions are valued at the account's marks: the close of each instrument's
+newest closed Coinbase 5-minute candle. The account's `as_of` is its oldest mark, and a
+position whose candles stop is not re-marked (a missing price is never filled in), so a
+stalled feed for any held instrument makes the whole account's valuation stale.
+
+- **Labelled, never current.** A version with open positions is `fresh` while its marks
+  are at most `MAX_VALUATION_AGE` (20 minutes) old, else `stale`, or `unavailable` when a
+  held instrument has no mark. The last figures stay visible, labelled with their status
+  and `valued_at`; they are not deleted or shown as current.
+- **Unmeasured, never "no breach".** The only monitoring condition measured from prices is
+  the drawdown (`PRICE_CONDITIONS`). While the valuation is not fresh it is reported as
+  unmeasured: in the monitor's report, in `/monitoring/health` (`unmeasured`), and on the
+  web page. Losing streak, data no-trades, decision gap and drift are measured from closed
+  trades and decisions, need no current price, and keep being judged. A drawdown that
+  already breaches on stale marks still holds, with "measured on stale marks" in its
+  detail: holding is the safe direction.
+- **Entries are refused.** The risk gateway refuses every entry while the account holding
+  positions is older than the policy's `max_state_age_seconds` (`account`,
+  `stale_account`, ADR 0009 §6), whatever the entry's instrument. Exits are still checked.
+- **Persistent staleness holds and halts.** When a version's open positions have had no
+  current valuation for longer than `PERSISTENT_STALENESS` (60 minutes, counted from
+  `valued_at`; at once if the account cannot be read at all), the monitor holds the version
+  on the condition `stale_valuation` and raises a `stale_valuation` alert, critical and
+  halting, in the same transaction. This happens with or without a monitoring policy, and
+  the alert is raised even if the version is already held. A halting alert stops every new
+  order (ADR 0010 §10) until the owner acknowledges it; while the prices stay stale the
+  next pass raises it again. No finding or research task is recorded: the cause is the
+  data, not the strategy.
+- **Recovery needs fresh data and the owner.** Prices that resume release nothing: the
+  monitor never releases. The owner's release (re-authenticated) is refused with 409 while
+  the version's positions are not freshly valued, checked before the one-time code is
+  used. After a release the monitor measures afresh from it (§4), and every new entry goes
+  through the risk gateway on the current account.
+
+Alert kind: migration 0036 adds `stale_valuation` (critical, halting). Its downgrade
+restores the old list as `NOT VALID`.
+
+Limits of this design: a stalled feed for one instrument also holds versions whose own
+instruments are still priced, because the account is valued at its oldest mark. That is
+deliberate (fail closed), and the halting alert stops all new orders anyway. The 60-minute
+limit is a code constant, not an owner policy field; changing it is a reviewed code change.
 
 **Web.** `/monitoring` (owner) shows the holds, with a by-hand hold and a re-authenticated
 release; every version's health, labelled simulated (paper), with its breaches; and the
@@ -446,8 +490,8 @@ the limit) or `unavailable` (a held instrument has no mark); a flat version is `
 Unless fresh or not needed, `net_after_fees` is unmeasured and `net` is withheld: an old
 snapshot is never used as current. The same status is returned by `/monitoring/health`
 (`valued_at`, `valuation`, `valuation_source`) and by version comparison, and the web
-pages label a stale figure "not current". Monitoring holds still evaluate on the newest
-marks, labelled; the risk gateway separately refuses entries on a stale account.
+pages label a stale figure "not current". Monitoring treats a stale valuation as in §5a:
+price-dependent conditions unmeasured, persistent staleness held and halted.
 
 **Drawdown is named.** The evidence drawdown is the *allocated-capital NAV drawdown*: the
 unitised NAV of the version's own allocation, valued at 5m closes for peaks and lows for
