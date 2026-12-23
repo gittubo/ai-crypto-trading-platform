@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.execution.capabilities import paper_capabilities
 from app.execution.paper import Now, _utcnow
+from app.execution.venue_faults import AnswerPoint, VenueFaults
 from app.execution.venue_reads import (
     LEGACY_ACCOUNT,
     AssetBalance,
@@ -132,7 +133,8 @@ def _balances(rows: Iterable[Any]) -> Balances:
 
 
 class PaperReads:
-    """``VenueReads`` over the paper venue. ``now`` is the clock venue and platform share."""
+    """``VenueReads`` over the paper venue. ``now`` is the clock venue and platform share;
+    ``faults`` is for tests only."""
 
     def __init__(
         self,
@@ -140,25 +142,32 @@ class PaperReads:
         *,
         clock_skew_max: timedelta | None,
         now: Now = _utcnow,
+        faults: VenueFaults | None = None,
     ) -> None:
         self.capabilities = paper_capabilities(clock_skew_max)
         self._source = source
         self._now = now
+        self._faults = faults
 
     def on(self, conn: AsyncConnection) -> PaperReads:
         """The same reads on ``conn``, in whatever transaction it is in."""
-        return PaperReads(conn, clock_skew_max=self.capabilities.clock_skew_max, now=self._now)
+        return PaperReads(
+            conn,
+            clock_skew_max=self.capabilities.clock_skew_max,
+            now=self._now,
+            faults=self._faults,
+        )
 
     async def balances(self, account: VenueAccount) -> Reading[Balances]:
         _known(account)
         at = self._now()
-        return self._reading(_balances(await self._rows(_BALANCES)), at)
+        return self._reading(self._seen("balances", _balances(await self._rows(_BALANCES))), at)
 
     async def open_orders(self, account: VenueAccount) -> Reading[tuple[OrderReport, ...]]:
         _known(account)
         at = self._now()
         rows = await self._rows(_ORDERS + " WHERE o.status = 'open' ORDER BY o.id")
-        return self._reading(tuple(_order(r) for r in rows), at)
+        return self._reading(self._seen("open_orders", tuple(_order(r) for r in rows)), at)
 
     async def lookup(
         self, account: VenueAccount, client_order_id: str
@@ -166,7 +175,7 @@ class PaperReads:
         _known(account)
         at = self._now()
         rows = await self._rows(_ORDERS + " WHERE o.client_order_id = :c", c=client_order_id)
-        return self._reading(_order(rows[0]) if rows else None, at)
+        return self._reading(self._seen("lookup", _order(rows[0]) if rows else None), at)
 
     async def order_history(
         self, account: VenueAccount, since: datetime
@@ -188,7 +197,10 @@ class PaperReads:
             fills: dict[str, list[FillReport]] = {o.client_order_id: [] for o in orders}
             for row in await conn.execute(text(_FILLS), {"ids": list(fills)}):
                 fills[row.client_order_id].append(_fill(row))
-        value = tuple(ClosedOrder(_order(o), tuple(fills[o.client_order_id])) for o in orders)
+        value = tuple(
+            ClosedOrder(_order(o), self._seen("fills", tuple(fills[o.client_order_id])))
+            for o in orders
+        )
         return self._reading(value, at)
 
     async def fills(
@@ -197,7 +209,7 @@ class PaperReads:
         _known(account)
         at = self._now()
         rows = await self._rows(_FILLS, ids=[client_order_id])
-        return self._reading(tuple(_fill(r) for r in rows), at)
+        return self._reading(self._seen("fills", tuple(_fill(r) for r in rows)), at)
 
     async def transfers(
         self, account: VenueAccount, since: datetime
@@ -211,7 +223,10 @@ class PaperReads:
 
     async def venue_status(self) -> Reading[VenueCondition]:
         """The simulated venue is never down; if its database is, every read raises."""
-        return self._reading(VenueCondition.NORMAL, self._now())
+        return self._reading(self._seen("venue_status", VenueCondition.NORMAL), self._now())
+
+    def _seen[T](self, point: AnswerPoint, value: T) -> T:
+        return value if self._faults is None else self._faults.alter(point, value)
 
     def _reading[T](self, value: T, venue_time: datetime) -> Reading[T]:
         return Reading(value, venue_time=venue_time, received_at=self._now())

@@ -7,11 +7,15 @@ fail if one sits outside those packages: model code cannot dodge the rule by mov
 
 from __future__ import annotations
 
+import ast
 import tomllib
 from functools import cache
 from pathlib import Path
 
 import grimp
+import pytest
+
+from app.core.config import Settings
 
 PYPROJECT = Path(__file__).resolve().parents[1] / "pyproject.toml"
 MODEL_CLIENTS = ("anthropic", "openai", "app.knowledge.llm")
@@ -120,3 +124,48 @@ def test_no_route_both_holds_a_model_client_and_imports_risk() -> None:
         if module.startswith("app.api."):
             imported = graph.find_modules_directly_imported_by(module)
             assert not any(_inside(m, [RISK]) for m in imported), module
+
+
+def _fault_wiring(source: str) -> list[str]:
+    """Every place that gives a venue something to inject. Handing on what was given
+    (``faults=self._faults``, and ``__init__`` storing its argument) is not one."""
+    found: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.keyword) and node.arg == "faults":
+            if ast.unparse(node.value) != "self._faults":
+                found.append(ast.unparse(node.value))
+        elif isinstance(node, ast.Assign | ast.AnnAssign):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            stored = any(isinstance(t, ast.Attribute) and "fault" in t.attr for t in targets)
+            if stored and node.value is not None and ast.unparse(node.value) != "faults":
+                found.append(ast.unparse(node.value))
+        elif isinstance(node, ast.ClassDef) and node.name != "VenueFaults":
+            methods = {n.name for n in node.body if isinstance(n, ast.FunctionDef)}
+            if {"at", "alter"} <= methods:
+                found.append(node.name)
+    return found
+
+
+def test_no_production_module_injects_a_venue_failure() -> None:
+    """Injection is a hook the tests fill (T72). Nothing under ``app`` may fill it, import
+    the code that does, or offer a setting for it."""
+    app = PYPROJECT.parent / "app"
+    wired = {str(p.relative_to(app)): _fault_wiring(p.read_text()) for p in app.rglob("*.py")}
+    assert {path: found for path, found in wired.items() if found} == {}
+    users = _graph().find_modules_that_directly_import("app.execution.venue_faults")
+    assert users == {"app.execution.paper", "app.execution.paper_reads"}
+    assert not any(m == "tests" or m.startswith("tests.") for m in _graph().modules)
+    assert not [name for name in Settings.model_fields if "fault" in name or "inject" in name]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "PaperVenue(engine, faults=make())",
+        "PaperVenue(engine, faults=settings.faults)",
+        "venue._faults = Chaos()",
+        "class Chaos:\n def at(self, p): ...\n def alter(self, p, v): ...",
+    ],
+)
+def test_the_injection_check_is_not_vacuous(source: str) -> None:
+    assert _fault_wiring(source)

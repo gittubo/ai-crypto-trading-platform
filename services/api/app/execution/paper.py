@@ -37,6 +37,7 @@ from app.execution.fill_model import (
     simulate,
 )
 from app.execution.types import OrderRequest, VenueFill, VenueOrder
+from app.execution.venue_faults import OrderPoint, VenueFaults
 from app.market_data import repository as repo
 from app.market_data.ingest import PROVIDER
 from app.market_data.types import Candle, Interval, floor_to_interval
@@ -135,7 +136,7 @@ _SELECT = "SELECT * FROM paper_venue_orders WHERE client_order_id = :c"
 
 
 class PaperVenue:
-    """The simulated exchange. ``now`` is the venue's clock."""
+    """The simulated exchange. ``now`` is the venue's clock; ``faults`` is for tests only."""
 
     def __init__(
         self,
@@ -145,12 +146,18 @@ class PaperVenue:
         interval: Interval = MATCH_INTERVAL,
         participation: Decimal = MAX_PARTICIPATION,
         now: Now = _utcnow,
+        faults: VenueFaults | None = None,
     ) -> None:
         self.engine = engine
         self.provider = provider
         self.interval = interval
         self.participation = participation
         self.now = now
+        self._faults = faults
+
+    def _reach(self, point: OrderPoint) -> None:
+        if self._faults is not None:
+            self._faults.at(point)
 
     @property
     def name(self) -> str:
@@ -161,6 +168,12 @@ class PaperVenue:
         return False
 
     async def place(self, request: OrderRequest) -> VenueOrder:
+        self._reach("place_before")
+        placed = await self._place(request)
+        self._reach("place_after")
+        return placed
+
+    async def _place(self, request: OrderRequest) -> VenueOrder:
         now = self.now()
         cid = request.client_order_id
         async with self.engine.begin() as conn:
@@ -224,9 +237,16 @@ class PaperVenue:
     async def lookup(self, client_order_id: str) -> VenueOrder | None:
         async with self.engine.connect() as conn:
             row = (await conn.execute(text(_SELECT), {"c": client_order_id})).one_or_none()
-        return None if row is None else _venue(row)
+        found = None if row is None else _venue(row)
+        return found if self._faults is None else self._faults.alter("lookup", found)
 
     async def cancel(self, client_order_id: str) -> VenueOrder:
+        self._reach("cancel_before")
+        cancelled = await self._cancel(client_order_id)
+        self._reach("cancel_after")
+        return cancelled
+
+    async def _cancel(self, client_order_id: str) -> VenueOrder:
         now = self.now()
         async with self.engine.begin() as conn:
             row = (

@@ -339,6 +339,11 @@ Slices ([ADR 0011](ADR/0011-monitoring-and-research-loop.md)):
   confirmed by lookup; and an exit for what no working order offers, never cancelling a
   stop. Failures raise `protection_failed`; gapped stops `stop_gapped` (migration 0037).
   `GET /execution/protection` reports protected / pending / unprotected / unverified.
+- **Protective-halt redesign, PH-1 ✅** ([plan](PROTECTIVE_HALT_IMPLEMENTATION_MILESTONE_PLAN.md),
+  [design](PROTECTIVE_HALT_DESIGN_REVIEW.md)): account-scoped reads of the paper venue
+  (`app/execution/venue_reads.py`), a versioned capability declaration (`venue_capabilities`,
+  migration 0038) and a failure-injection hook that only tests fill. Trading behaviour is
+  unchanged: the executor and reconciler do not use the new reads yet.
 
 ### M9: Live spot pilot (separate readiness review)
 Only after D1, D6 and D9 are decided and M0–M8 are signed off. Flipping
