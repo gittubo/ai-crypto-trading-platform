@@ -216,11 +216,7 @@ class PaperVenue:
         """Place a stop and its take profit in one step: both, or neither. Only
         ``atomic_oco`` has this."""
         self._reach("place_before")
-        if (
-            stop.order_type != "stop"
-            or take_profit.order_type != "limit"
-            or take_profit.one_cancels_other != stop.client_order_id
-        ):
+        if take_profit.one_cancels_other != stop.client_order_id:
             raise OrderRefusedError(
                 "a pair is a stop and the take profit that names it",
                 code=PaperRefusal.PAIR_NOT_POSSIBLE,

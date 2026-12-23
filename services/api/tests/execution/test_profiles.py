@@ -430,6 +430,7 @@ def test_a_pair_is_a_stop_and_the_take_profit_that_names_it(atomic: Atomic) -> N
         (stop, target_for(older, 13)),
         (target, stop),
         (stop, stop_for(stop.quantity, 14)),
+        (target, target_for(target, 14)),
     ):
         code = refused(env, lambda v, a=first, b=second: v.place_pair(a, b), FILLED_AT)  # type: ignore[misc]
         assert code == "pair_not_possible"
@@ -660,8 +661,8 @@ def test_an_order_the_venue_has_under_another_profile_is_not_recorded(two: REnv)
     record(two, stop_for(stop.quantity, 5))  # the control
 
 
-def test_an_order_belongs_to_its_entrys_version(atomic: Atomic) -> None:
-    env, stop, _ = atomic
+def test_an_order_belongs_to_its_entrys_version(two: REnv) -> None:
+    env, stop = two, stop_for(enter(two))
     entry = env.sql("SELECT version_id FROM orders WHERE purpose = 'decision'").scalar_one()
     another = env.sql(
         "SELECT v.id FROM strategy_versions v JOIN strategy_versions e ON e.id = :e "
