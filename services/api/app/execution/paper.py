@@ -21,6 +21,7 @@ import json
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from enum import StrEnum
 from typing import Any, Final
 
 from sqlalchemy import text
@@ -43,6 +44,16 @@ from app.market_data.types import Candle, Interval, floor_to_interval
 VENUE: Final = "paper"
 MATCH_INTERVAL: Final = Interval.M5
 Now = Callable[[], datetime]
+
+
+class PaperRefusal(StrEnum):
+    """Why this venue refuses a request."""
+
+    CLIENT_ORDER_ID_REUSED = "client_order_id_reused"
+    UNKNOWN_INSTRUMENT = "unknown_instrument"
+    EXPIRES_BEFORE_TRADING = "expires_before_trading"
+    NO_SUCH_ORDER = "no_such_order"
+    PAIR_NOT_POSSIBLE = "pair_not_possible"
 
 
 def _utcnow() -> datetime:
@@ -156,16 +167,24 @@ class PaperVenue:
             existing = (await conn.execute(text(_SELECT), {"c": cid})).one_or_none()
             if existing is not None:
                 if not _same_order(existing, request):
-                    raise OrderRefusedError("the client order id is already used by another order")
+                    raise OrderRefusedError(
+                        "the client order id is already used by another order",
+                        code=PaperRefusal.CLIENT_ORDER_ID_REUSED,
+                    )
                 return _venue(existing)
             iid = await repo.get_instrument_id(
                 conn, provider=self.provider, symbol=request.instrument
             )
             if iid is None:
-                raise OrderRefusedError(f"unknown instrument {request.instrument}")
+                raise OrderRefusedError(
+                    f"unknown instrument {request.instrument}", code=PaperRefusal.UNKNOWN_INSTRUMENT
+                )
             not_before = max(request.not_before, ceil_to_interval(now, self.interval))
             if request.expires_at is not None and not_before >= request.expires_at:
-                raise OrderRefusedError("the order expires before it could trade")
+                raise OrderRefusedError(
+                    "the order expires before it could trade",
+                    code=PaperRefusal.EXPIRES_BEFORE_TRADING,
+                )
             if request.one_cancels_other is not None:
                 await self._check_pair(conn, request)
             costs = await self._costs(conn, cid)
@@ -196,7 +215,10 @@ class PaperVenue:
             )
             row = (await conn.execute(text(_SELECT), {"c": cid})).one()
         if not _same_order(row, request):  # a concurrent place with the same id won
-            raise OrderRefusedError("the client order id is already used by another order")
+            raise OrderRefusedError(
+                "the client order id is already used by another order",
+                code=PaperRefusal.CLIENT_ORDER_ID_REUSED,
+            )
         return _venue(row)
 
     async def lookup(self, client_order_id: str) -> VenueOrder | None:
@@ -211,7 +233,7 @@ class PaperVenue:
                 await conn.execute(text(_SELECT + " FOR UPDATE"), {"c": client_order_id})
             ).one_or_none()
             if row is None:
-                raise OrderRefusedError("no such order")
+                raise OrderRefusedError("no such order", code=PaperRefusal.NO_SUCH_ORDER)
             if row.status == "open":
                 row = (
                     await conn.execute(
@@ -331,7 +353,10 @@ class PaperVenue:
             or (stop.instrument, stop.side, stop.quantity)
             != (request.instrument, request.side, request.quantity)
         ):
-            raise OrderRefusedError("a take profit pairs only with an untouched open stop")
+            raise OrderRefusedError(
+                "a take profit pairs only with an untouched open stop",
+                code=PaperRefusal.PAIR_NOT_POSSIBLE,
+            )
 
     def _start(self, row: Any) -> datetime:
         """The open time of the first bar not yet applied to ``row``."""

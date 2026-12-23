@@ -20,7 +20,12 @@ class OrderOutcomeUnknownError(Exception):
 
 
 class OrderRefusedError(Exception):
-    """The venue refused the request outright; no order exists."""
+    """The venue refused the request outright; no order exists. ``code`` is the venue's own
+    reason, where it gave one; the venue's capabilities map it to a category."""
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class ExecutionAdapter(Protocol):
