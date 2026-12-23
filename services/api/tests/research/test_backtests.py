@@ -26,7 +26,7 @@ from app.research.ledger import ForbiddenError, Outcome, TrialResult
 from app.research.report import BACKTESTS_ONLY
 from tests.auth.test_auth_api import _run
 from tests.quant.test_backtest import CROSS_SPEC, lcg_bars
-from tests.research.conftest import REnv
+from tests.research.conftest import REnv, bind_to_legacy
 from tests.research.test_drafting import db
 
 T0 = datetime(2024, 1, 1, tzinfo=UTC)
@@ -226,10 +226,16 @@ def test_a_run_charges_its_trials_first_then_earns_evidence(owner: REnv) -> None
     for source, target in (
         ("backtesting", "out_of_sample"),
         ("out_of_sample", "walk_forward"),
-        ("walk_forward", "paper_trading"),
     ):
         moved = owner.move(1, source, target)
         assert moved.status_code == 200, moved.text
+    # The new account may not trade yet, whatever the evidence (T116).
+    closed = owner.move(1, "walk_forward", "paper_trading")
+    assert closed.status_code == 409
+    assert closed.json()["detail"]["refusal"] == "entries_closed"
+    bind_to_legacy(owner)
+    moved = owner.move(1, "walk_forward", "paper_trading")
+    assert moved.status_code == 200, moved.text
     # The move into paper trading pins the run it was promoted on (ADR 0011 §9a).
     pinned = owner.sql(
         "SELECT p.backtest_run_id, t.from_state, t.to_state FROM promotion_evidence p "

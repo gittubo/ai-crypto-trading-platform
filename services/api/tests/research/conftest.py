@@ -76,6 +76,19 @@ def renv(migrated_db_url: str, make_settings: Callable[..., Settings]) -> Iterat
         e.sync.dispose()
 
 
+def bind_to_legacy(env: REnv) -> None:
+    """Test shortcut around the binding guard: every version belongs to the legacy account, as
+    the ones made before migration 0039 do. A new one belongs to the new account, which may
+    not trade yet, so it never enters a paper-trading state (T116)."""
+    env.sql("ALTER TABLE strategy_versions DISABLE TRIGGER USER")
+    try:
+        env.sql(
+            "UPDATE strategy_versions SET account_id = 'legacy', venue_profile = 'legacy_paper'"
+        )
+    finally:
+        env.sql("ALTER TABLE strategy_versions ENABLE TRIGGER USER")
+
+
 def insert_claim(env: REnv, review_status: str = "accepted", title: str = "My notes") -> int:
     """A claim on a one-chunk source, inserted directly: the knowledge pipeline has its
     own tests, and research code only reads these rows."""

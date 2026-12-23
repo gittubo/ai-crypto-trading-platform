@@ -12,7 +12,7 @@ from sqlalchemy.exc import DBAPIError
 from app.auth.service import Scope
 from tests.auth.test_auth_api import OWNER
 from tests.conftest import requires_db
-from tests.research.conftest import REnv
+from tests.research.conftest import REnv, bind_to_legacy
 from tests.strategies.test_spec import example
 
 pytestmark = requires_db
@@ -152,6 +152,7 @@ def test_approval_needs_reauthentication_even_from_a_tampered_state(renv: REnv) 
     # the paper evidence (none here) and asks for the owner's credentials.
     renv.as_owner()
     renv.create()
+    bind_to_legacy(renv)
     renv.sql(
         "INSERT INTO strategy_transitions (version_id, from_state, to_state, reason, created_by) "
         "VALUES (1, 'draft', 'eligible_for_review', 'test setup', 1)"
