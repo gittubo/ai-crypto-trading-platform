@@ -201,8 +201,9 @@ def _with_position(env: REnv, as_of: datetime) -> None:
     try:
         env.sql(
             "INSERT INTO paper_account_snapshots (account_id, quote_currency, cash, equity, "
-            "high_water_mark, positions, as_of, source, note, principal_id) "
-            "VALUES ('legacy', 'USDT', 900, 1000, 1000, CAST(:p AS jsonb), :t, 'mark', 'test', :o)",
+            "high_water_mark, positions, as_of, source, note, principal_id, venue_profile, "
+            "profile_version) VALUES ('legacy', 'USDT', 900, 1000, 1000, CAST(:p AS jsonb), :t, "
+            "'mark', 'test', :o, 'legacy_paper', 2)",
             p=position,
             t=as_of,
             o=_principal(env, "owner").id,

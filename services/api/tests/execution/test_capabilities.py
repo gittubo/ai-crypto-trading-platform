@@ -22,7 +22,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from app.execution import paper
 from app.execution.adapter import OrderRefusedError
 from app.execution.capabilities import (
+    ATOMIC_OCO,
+    CONSERVATIVE,
     LEGACY_PAPER,
+    PAPER_PROFILES,
     AmendMode,
     BreachedStop,
     Capabilities,
@@ -123,6 +126,34 @@ def test_legacy_only_values_are_refused_on_any_other_profile(
         declared(profile=profile, **legacy_only)
 
 
+def test_the_new_profiles_declare_what_the_design_says() -> None:
+    """T69, §11. What each declares is what ``test_profiles`` shows the venue doing."""
+    for c in (CONSERVATIVE, ATOMIC_OCO):
+        assert (c.venue, c.version) == (paper.VENUE, 1)
+        assert c.sell_reservation is SellReservation.INDEPENDENT
+        assert c.breached_stop is BreachedStop.REJECT
+        assert c.cid_dedupe is CidDedupe.PERMANENT
+        assert c.classify("insufficient_balance") is RejectCategory.INSUFFICIENT_BALANCE
+        assert c.classify("price_breached") is RejectCategory.PRICE_BREACHED
+        assert paper_capabilities(ZERO, c.profile) == c
+    assert CONSERVATIVE.profile == "conservative"
+    assert CONSERVATIVE.native_oco is NativeOco.NONE
+    assert CONSERVATIVE.oco_on_partial_fill is OcoOnPartialFill.UNKNOWN
+    assert ATOMIC_OCO.profile == "atomic_oco"
+    assert ATOMIC_OCO.native_oco is NativeOco.ATOMIC_PAIR
+    assert ATOMIC_OCO.oco_on_partial_fill is OcoOnPartialFill.CANCELS_OTHER
+
+
+@needs_db
+def test_the_database_labels_records_with_the_declared_versions(db_url: str) -> None:
+    for name, declared_as in PAPER_PROFILES.items():
+
+        async def labelled(conn: AsyncConnection, n: str = name) -> Any:
+            return await conn.scalar(text("SELECT paper_profile_version(:p)"), {"p": n})
+
+        assert on_db(db_url, labelled) == declared_as.version
+
+
 # -- clock skew (T52) ----------------------------------------------------------------------
 
 
@@ -168,7 +199,17 @@ def test_a_refusal_with_no_mapping_is_unknown() -> None:
 
 
 def test_every_refusal_the_paper_venue_makes_carries_a_mapped_code() -> None:
-    assert set(LEGACY_PAPER.reject_categories) == {str(c) for c in paper.PaperRefusal}
+    never_legacy = {
+        paper.PaperRefusal.INSUFFICIENT_BALANCE,
+        paper.PaperRefusal.PRICE_BREACHED,
+        paper.PaperRefusal.TAKE_PROFIT_REFUSED,
+        paper.PaperRefusal.UNPRICED_BUY,
+    }
+    every = {str(c) for c in paper.PaperRefusal}
+    assert set(LEGACY_PAPER.reject_categories) == every - never_legacy
+    for profile in (CONSERVATIVE, ATOMIC_OCO):
+        assert set(profile.reject_categories) == every
+        assert RejectCategory.TRANSIENT not in profile.reject_categories.values()
     # None of today's refusals is a rule the platform could satisfy by trying again, so
     # none may be retried automatically.
     assert set(LEGACY_PAPER.reject_categories.values()) == {RejectCategory.UNKNOWN}

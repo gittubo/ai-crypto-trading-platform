@@ -292,10 +292,19 @@ def test_an_exit_clears_the_protection_of_its_own_account_only(holding: REnv) ->
     assert book(holding, LEGACY) == [("decision", "filled"), ("stop", "open")]
 
 
+# One the second account's venue balance covers.
+BUY: dict[str, Any] = {
+    "side": "buy",
+    "order_type": "market",
+    "stop_price": None,
+    "limit_price": Decimal(100),
+}
+
+
 def test_an_order_unknown_to_us_is_found_on_its_own_account(two: REnv) -> None:
     async def go(engine: AsyncEngine) -> list[int]:
         venue = PaperVenue(engine, SECOND, now=Clock(CHECK_AT))
-        await venue.place(request(client_order_id=other(1)))
+        await venue.place(request(client_order_id=other(1), **BUY))
         found = []
         for name in BOTH:
             report = await Reconciler(desk(engine, name, CHECK_AT).executor).run()
@@ -375,7 +384,7 @@ def test_a_failed_stop_of_one_account_says_nothing_about_the_other(holding: REnv
 
 def test_the_venue_judges_a_buy_by_its_own_accounts_state(two: REnv) -> None:
     move(two, "open", "engaged")
-    buy = {"side": "buy", "order_type": "market", "stop_price": None}
+    buy = BUY
 
     async def go(engine: AsyncEngine) -> None:
         def venue(name: str) -> PaperVenue:
@@ -435,9 +444,9 @@ def test_ids_of_different_accounts_never_collide() -> None:
 
 def test_the_book_refuses_an_id_another_account_used(two: REnv) -> None:
     async def go(engine: AsyncEngine) -> None:
-        await PaperVenue(engine, LEGACY, now=Clock(CHECK_AT)).place(request())
+        await PaperVenue(engine, LEGACY, now=Clock(CHECK_AT)).place(request(**BUY))
         with pytest.raises(OrderRefusedError) as refusal:
-            await PaperVenue(engine, SECOND, now=Clock(CHECK_AT)).place(request())
+            await PaperVenue(engine, SECOND, now=Clock(CHECK_AT)).place(request(**BUY))
         assert refusal.value.code == PaperRefusal.CLIENT_ORDER_ID_REUSED
 
     on_engine(two, go)

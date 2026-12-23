@@ -123,6 +123,12 @@ PH-2 is not authorised.
 - **All three trading locks are per account** (`risk_checks`, `orders_sell`, `paper_account`), not only the balance lock (D-A8). The lock table in the design keeps its order; each name now means one account's lock. The kill switch stays global.
 - **The inert account still takes no balance**, but a risk policy can be recorded for it, because T112 and T113 require one before enablement. No API or command publishes one: you enter its values in the enablement action (A17-f).
 - **The legacy account has no registered currency.** A policy in the wrong currency is refused at publication for every other account; for the legacy account it is refused when an order is sized, as before.
+- **A strategy with a take profit does not enter on the new account yet**, under either new profile. `conservative` refuses take profits by design. `atomic_oco` can place the pair at the venue, but the platform sends no pair until the coverage work (PH-8), and entering without the take profit would trade another strategy than the one approved.
+- **`atomic_oco` cancels the other leg on the first partial fill.** The variant that reduces it instead is not built; it would be a new version of the profile.
+- **The profile is chosen per version** when it is created (`venue_profile`, `conservative` by default, never `legacy_paper`). A later version does not take over its parent's choice.
+- **Labels are derived by the database**, not trusted from the caller. A deposit or a mark belongs to no order, so it carries its account's default profile. Existing rows are labelled `legacy_paper` version 2: versions 1 and 2 differ only while an account is paused, and none was.
+- **M10 as built.** `paper_venue_cash` accepts money labelled `fixture` only, and none for an inert account. PH-4 adds the real source.
+- **A stop is accepted when the venue has no closed bar at all**, because it then cannot say the market has passed it.
 
 In preparing this plan, before PH-0 was authorised (2026-12-21):
 - no application code, migration, test, ADR, `CLAUDE.md` or design document was changed;

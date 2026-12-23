@@ -196,3 +196,20 @@ def test_lifecycle_table_is_published(renv: REnv) -> None:
     approve = next(r for r in rules if r["to_state"] == "approved_for_live")
     assert approve["actors"] == ["owner"]
     assert "owner_reauthentication" in approve["requires"]
+
+
+def test_a_venue_profile_is_chosen_for_each_version_and_never_the_legacy_one(renv: REnv) -> None:
+    """T69. ``conservative`` unless the request says otherwise; ``legacy_paper`` is not offered."""
+    renv.as_owner()
+    base = {"name": "chosen", "spec": example(), "rationale": "t"}
+    later = {"spec": _faster(example(), 10), "rationale": "t"}
+    assert renv.post("/strategies", base | {"venue_profile": "legacy_paper"}).status_code == 422
+    first = renv.post("/strategies", base | {"venue_profile": "atomic_oco"})
+    assert first.status_code == 201, first.text
+    path = f"/strategies/{first.json()['strategy_id']}/versions"
+    assert renv.post(path, later | {"venue_profile": "legacy_paper"}).status_code == 422
+    assert renv.post(path, later).status_code == 201
+    third = {"spec": _faster(example(), 15), "rationale": "t", "venue_profile": "atomic_oco"}
+    assert renv.post(path, third).status_code == 201
+    stored = renv.sql("SELECT venue_profile FROM strategy_versions ORDER BY number").scalars().all()
+    assert stored == ["atomic_oco", "conservative", "atomic_oco"]

@@ -234,8 +234,9 @@ def hold(
         env,
         "paper_account_snapshots",
         "INSERT INTO paper_account_snapshots (account_id, quote_currency, cash, equity, "
-        "high_water_mark, positions, as_of, source, note, principal_id) VALUES ('legacy', 'USD', "
-        ":c, :e, :h, CAST(:p AS jsonb), :t, 'mark', 'test', :o)",
+        "high_water_mark, positions, as_of, source, note, principal_id, venue_profile, "
+        "profile_version) VALUES ('legacy', 'USD', :c, :e, :h, CAST(:p AS jsonb), :t, 'mark', "
+        "'test', :o, 'legacy_paper', 2)",
         c=Decimal(cash),
         e=equity,
         h=Decimal(hwm) if hwm else max(equity, Decimal(10000)),

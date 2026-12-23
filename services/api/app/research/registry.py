@@ -263,6 +263,7 @@ async def create_strategy(
     spec: StrategySpec,
     rationale: str,
     derived_from: VersionRef | None = None,
+    venue_profile: accounts.NewProfile = "conservative",
 ) -> Version:
     """A new strategy and its first version, a draft. ``derived_from`` records which version
     of another strategy it was copied from; nothing of that version's record is inherited."""
@@ -291,6 +292,7 @@ async def create_strategy(
         spec=spec,
         rationale=rationale,
         derived_from=derived_from,
+        venue_profile=venue_profile,
     )
 
 
@@ -303,7 +305,10 @@ async def create_version(
     rationale: str,
     parent_number: int | None = None,
     derived_from: VersionRef | None = None,
+    venue_profile: accounts.NewProfile = "conservative",
 ) -> Version:
+    """A draft bound for good to the new account and to ``venue_profile``. The profile is
+    chosen for each version: a later one does not take over its parent's."""
     rationale = _text(rationale, "rationale", MAX_RATIONALE)
     # Lock the strategy so concurrent creators get consecutive numbers.
     locked = (
@@ -378,7 +383,7 @@ async def create_version(
                 "p": principal.id,
                 # Every new version: the legacy account takes none (migration 0039).
                 "account": accounts.PROTECTIVE_HALT,
-                "profile": accounts.CONSERVATIVE_PROFILE,
+                "profile": venue_profile,
                 "source": source_id,
             },
         )
@@ -396,7 +401,7 @@ async def create_version(
             "executable": spec.is_executable,
             "changed_paths": [d["path"] for d in diff],
             "account_id": accounts.PROTECTIVE_HALT,
-            "venue_profile": accounts.CONSERVATIVE_PROFILE,
+            "venue_profile": venue_profile,
             "derived_from_version_id": source_id,
         },
     )

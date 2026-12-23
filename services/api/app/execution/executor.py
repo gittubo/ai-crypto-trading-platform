@@ -401,7 +401,7 @@ class Executor:
             decision = (
                 await conn.execute(
                     text(
-                        "SELECT d.*, v.account_id FROM trade_decisions d "
+                        "SELECT d.*, v.account_id, v.venue_profile FROM trade_decisions d "
                         "JOIN strategy_versions v ON v.id = d.version_id WHERE d.id = :d"
                     ),
                     {"d": check.decision_id},
@@ -411,6 +411,16 @@ class Executor:
             intent = _intent(decision)
             if (intent.action, intent.instrument) != (check.action, check.instrument):
                 raise NotExecutableError("the approval is for another action or instrument")
+            if (
+                decision.venue_profile != accounts.LEGACY_PROFILE
+                and intent.exit_policy is not None
+                and intent.exit_policy.take_profit is not None
+            ):
+                # Entering without it would trade another strategy than the one approved.
+                raise NotExecutableError(
+                    "the strategy takes profit with a resting order, which this platform does "
+                    f"not place under the {decision.venue_profile} venue profile"
+                )
 
         action: Action = "entry" if intent.side == "buy" else "reduce"
         gate = await ensure_trading_allowed(self.engine, action)  # before anything is recorded

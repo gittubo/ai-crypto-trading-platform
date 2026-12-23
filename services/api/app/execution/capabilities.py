@@ -145,9 +145,17 @@ def check_clock_skew(value: timedelta | None, *, lower: timedelta, upper: timede
     return value
 
 
-def paper_capabilities(clock_skew_max: timedelta | None) -> Capabilities:
-    """What the paper venue does today. It runs on the platform's own clock, so the only
-    skew it accepts is zero."""
+def paper_capabilities(
+    clock_skew_max: timedelta | None, profile: str = LEGACY_PROFILE
+) -> Capabilities:
+    """What the paper venue does under ``profile``. It runs on the platform's own clock, so
+    the only skew it accepts is zero."""
+    zero = timedelta(0)
+    check_clock_skew(clock_skew_max, lower=zero, upper=zero)
+    return PAPER_PROFILES[profile]
+
+
+def _legacy_paper() -> Capabilities:
     zero = timedelta(0)
     return Capabilities(
         venue=VENUE,
@@ -162,7 +170,7 @@ def paper_capabilities(clock_skew_max: timedelta | None) -> Capabilities:
             PaperRefusal.PAIR_NOT_POSSIBLE: RejectCategory.UNKNOWN,
             PaperRefusal.ENTRIES_PAUSED: RejectCategory.UNKNOWN,
         },
-        clock_skew_max=check_clock_skew(clock_skew_max, lower=zero, upper=zero),
+        clock_skew_max=zero,
         sell_reservation=SellReservation.SHARED,
         native_oco=NativeOco.ATTACHED_TO_STOP,
         oco_on_partial_fill=OcoOnPartialFill.CANCELS_OTHER,
@@ -177,7 +185,44 @@ def paper_capabilities(clock_skew_max: timedelta | None) -> Capabilities:
     )
 
 
-LEGACY_PAPER: Final = paper_capabilities(timedelta(0))
+def _independent(profile: str, oco: NativeOco, on_partial: OcoOnPartialFill) -> Capabilities:
+    """What ``conservative`` and ``atomic_oco`` share (design §11)."""
+    return Capabilities(
+        venue=VENUE,
+        profile=profile,
+        version=1,
+        # Anything not known to be satisfiable by trying again stays unknown.
+        reject_categories=dict.fromkeys(map(str, PaperRefusal), RejectCategory.UNKNOWN)
+        | {
+            str(PaperRefusal.INSUFFICIENT_BALANCE): RejectCategory.INSUFFICIENT_BALANCE,
+            str(PaperRefusal.PRICE_BREACHED): RejectCategory.PRICE_BREACHED,
+            str(PaperRefusal.TAKE_PROFIT_REFUSED): RejectCategory.INVALID_ORDER,
+            str(PaperRefusal.UNPRICED_BUY): RejectCategory.INVALID_ORDER,
+        },
+        clock_skew_max=timedelta(0),
+        sell_reservation=SellReservation.INDEPENDENT,
+        native_oco=oco,
+        oco_on_partial_fill=on_partial,
+        amend=AmendMode.NONE,
+        breached_stop=BreachedStop.REJECT,
+        cid_dedupe=CidDedupe.PERMANENT,
+        lookup_settle=timedelta(0),
+        transfers_readable=False,
+        consistent_snapshot=True,
+    )
+
+
+LEGACY_PAPER: Final = _legacy_paper()
+# The default for new paper trading.
+CONSERVATIVE: Final = _independent("conservative", NativeOco.NONE, OcoOnPartialFill.UNKNOWN)
+# Research only, chosen explicitly for a version. It represents no particular exchange, and
+# is no evidence about the one live trading will use.
+ATOMIC_OCO: Final = _independent(
+    "atomic_oco", NativeOco.ATOMIC_PAIR, OcoOnPartialFill.CANCELS_OTHER
+)
+PAPER_PROFILES: Final = MappingProxyType(
+    {c.profile: c for c in (LEGACY_PAPER, CONSERVATIVE, ATOMIC_OCO)}
+)
 
 
 async def record_capabilities(conn: AsyncConnection, capabilities: Capabilities) -> int:

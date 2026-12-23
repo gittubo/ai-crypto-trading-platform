@@ -42,6 +42,29 @@ ACCOUNT_TABLES = (
 )
 
 
+PROFILE_TABLES = (
+    "orders",
+    "fills",
+    "paper_account_snapshots",
+    "paper_venue_orders",
+    "paper_venue_fills",
+)
+
+
+def forget_profiles(conn: Connection) -> None:
+    """Test shortcut around the guards: no fixture cash, and only ``legacy_paper`` records."""
+    for table, statement in (
+        ("paper_venue_cash", "DELETE FROM paper_venue_cash"),
+        *(
+            (t, f"UPDATE {t} SET venue_profile = 'legacy_paper', profile_version = 2")  # noqa: S608
+            for t in PROFILE_TABLES
+        ),
+    ):
+        conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER USER"))
+        conn.execute(text(statement))
+        conn.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER USER"))
+
+
 def relabel_as_legacy(conn: Connection, table: str) -> None:
     """Test shortcut around the guards: put every row of ``table`` in the legacy account."""
     if not conn.scalar(text(f"SELECT EXISTS (SELECT 1 FROM {table} WHERE account_id <> 'legacy')")):  # noqa: S608
@@ -76,9 +99,9 @@ def freeze_for_rollback(conn: Connection) -> None:
 
 def migrate_to_empty(url: str) -> None:
     """Migrate a disposable database back to nothing. Migration 0038 refuses to drop its
-    rows, 0039 to drop the account of a row outside ``legacy``, and 0040 to drop the entry
-    pause of a version that may trade. Whatever a test (or a killed run) left there is
-    cleared, relabelled or made safe first, as the owner."""
+    rows, 0039 to drop the account of a row outside ``legacy``, 0040 to drop the entry pause
+    of a version that may trade, and 0042 to drop a profile or venue cash. Whatever a test (or
+    a killed run) left there is cleared, relabelled or made safe first, as the owner."""
     engine = create_engine(url)
     try:
         with engine.begin() as conn:
@@ -91,6 +114,8 @@ def migrate_to_empty(url: str) -> None:
                     relabel_as_legacy(conn, table)
             if conn.scalar(text("SELECT to_regclass('public.paper_account_events')")) is not None:
                 freeze_for_rollback(conn)
+            if conn.scalar(text("SELECT to_regclass('public.paper_venue_cash')")) is not None:
+                forget_profiles(conn)
     finally:
         engine.dispose()
     command.downgrade(alembic_config(url), "base")

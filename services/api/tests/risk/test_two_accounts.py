@@ -31,6 +31,7 @@ from tests.auth.test_auth_api import _run
 from tests.conftest import (
     TEST_DATABASE_URL,
     alembic_config,
+    forget_profiles,
     migrate_to_empty,
     requires_db,
 )
@@ -56,15 +57,17 @@ pytestmark = requires_db
 LEGACY, NEW, SECOND = accounts.LEGACY, accounts.PROTECTIVE_HALT, "second"
 
 
-def bind(env: REnv, strategy_id: int, account_id: str = SECOND) -> int:
+def bind(
+    env: REnv, strategy_id: int, account_id: str = SECOND, profile: str = "conservative"
+) -> int:
     """Bind the strategy's first version to ``account_id``, past the guard."""
     vid = version_of(env, strategy_id)
     unguarded(
         env,
         "strategy_versions",
-        "UPDATE strategy_versions SET account_id = :a, venue_profile = 'conservative' "
-        "WHERE id = :v",
+        "UPDATE strategy_versions SET account_id = :a, venue_profile = :p WHERE id = :v",
         a=account_id,
+        p=profile,
         v=vid,
     )
     return vid
@@ -77,6 +80,17 @@ def open_second(env: REnv) -> None:
         "INSERT INTO paper_accounts (account_id, accounting_model, entries_state, "
         "quote_currency, venue_account) VALUES (:a, 'protective_halt', 'open', 'USD', :a)",
         a=SECOND,
+    )
+
+
+def venue_cash(env: REnv, account_id: str, amount: str, asset: str = "USD") -> None:
+    """Money at the paper venue, labelled as fixture data (M10)."""
+    env.sql(
+        "INSERT INTO paper_venue_cash (account_id, asset, amount, source, note) "
+        "VALUES (:a, :c, :m, 'fixture', 'test money')",
+        a=account_id,
+        c=asset,
+        m=Decimal(amount),
     )
 
 
@@ -130,11 +144,12 @@ def balance(env: REnv, account_id: str) -> account.AccountState:
 @pytest.fixture
 def two(ready: REnv) -> REnv:
     """The legacy desk (10 000 USD, all allocated to strategy 1), and the second account with
-    its own policy and 4 000 USD, half to each of its strategies."""
+    its own policy and 4 000 USD, at the venue too, half to each of its strategies."""
     open_second(ready)
     ids = [bind(ready, 2), bind(ready, 3)]
     publish_for(ready, SECOND)
     fund_for(ready, SECOND, "4000")
+    venue_cash(ready, SECOND, "4000")
     for vid in ids:
         allocate_to(ready, vid, "2000")
     return ready
@@ -493,6 +508,9 @@ def test_no_step_waits_for_the_other_accounts_locks(
 def test_the_downgrade_refuses_while_a_second_account_has_records(two: REnv) -> None:
     engine = create_engine(two.url)
     try:
+        with engine.begin() as conn:
+            forget_profiles(conn)  # 0042 refuses first; tested in test_profiles
+        command.downgrade(alembic_config(two.url), "0041")
         with pytest.raises(RuntimeError, match=r"risk_policies holds 1 row\(s\) of another"):
             command.downgrade(alembic_config(two.url), "0040")
         with engine.connect() as conn:

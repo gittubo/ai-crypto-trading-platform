@@ -25,6 +25,9 @@ PROTECTIVE_HALT: Final = "protective_halt"
 
 LEGACY_PROFILE: Final = "legacy_paper"
 CONSERVATIVE_PROFILE: Final = "conservative"
+ATOMIC_OCO_PROFILE: Final = "atomic_oco"
+# What a new version may trade under. ``atomic_oco`` is research only, and chosen explicitly.
+NewProfile = Literal["conservative", "atomic_oco"]
 
 OPEN: Final = "open"
 INERT: Final = "inert"
@@ -66,13 +69,18 @@ def about(account_id: str, subject: str) -> str:
 
 
 # The locks each account holds on its own, in the order they are taken (D-A8).
-Lock = Literal["risk_checks", "orders_sell", "paper_account"]
+Lock = Literal["risk_checks", "orders_sell", "paper_account", "paper_venue"]
 
 
 async def lock(conn: AsyncConnection, name: Lock, account_id: str) -> None:
     """Take the account's ``name`` lock until this transaction ends. The database function is
     the one the triggers use, so both sides always mean the same lock."""
     await conn.execute(text("SELECT paper_lock(:n, :a)"), {"n": name, "a": account_id})
+
+
+def default_profile(accounting_model: str) -> str:
+    """The venue profile of what belongs to an account but to none of its orders."""
+    return LEGACY_PROFILE if accounting_model == "legacy" else CONSERVATIVE_PROFILE
 
 
 async def quote_currency(conn: AsyncConnection, account_id: str) -> str | None:

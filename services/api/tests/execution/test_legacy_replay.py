@@ -49,7 +49,13 @@ from tests.risk.test_checks import CHECK_AT, check, close_intent, decide
 RECORD = Path(__file__).with_name("legacy_replay.json")
 # What later milestones add beside the legacy record, and its one value on an account that is
 # not paused. Nothing else may appear.
-ADDED = {"account_id": "legacy", "accounting_model": "legacy", "entries_paused": None}
+ADDED = {
+    "account_id": "legacy",
+    "accounting_model": "legacy",
+    "entries_paused": None,
+    "venue_profile": "legacy_paper",
+    "profile_version": 2,
+}
 
 # Rows are compared whole, less the columns the database stamps with its own clock.
 TABLES = {

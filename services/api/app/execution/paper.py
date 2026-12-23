@@ -13,6 +13,11 @@ be against a real exchange. It sends nothing anywhere and holds no keys.
 * A take profit paired with a stop (``one_cancels_other``) is matched with it, bar by bar.
   The first leg to fill, even in part, cancels the other; on a bar that would fill both,
   the stop wins. So the pair never sells the position twice.
+* An order trades under its strategy version's profile (design §11). What an account under
+  ``conservative`` or ``atomic_oco`` holds is enforced here: an order for more than is free
+  is refused, whatever the platform checked, and so is a stop the market has already
+  passed. ``conservative`` takes no take profit; ``atomic_oco`` takes one only together with
+  its stop, in one step. ``legacy_paper`` works as it always did.
 * A new buy is refused while the account's entries are paused (D-A4). A buy it already has
   is answered as before, and trades or expires as before.
 * Costs are the floor, or the costs the executor recorded with the order when higher, so
@@ -24,7 +29,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from enum import StrEnum
 from typing import Any, Final
 
@@ -32,13 +37,18 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core import accounts
+from app.execution import paper_book
 from app.execution.adapter import OrderRefusedError
 from app.execution.fill_model import (
+    BPS,
     COST_FLOOR,
+    FEE_STEP,
     MAX_PARTICIPATION,
+    PRECISION,
     NoFill,
     PaperCosts,
     SimFill,
+    ceil_to,
     simulate,
 )
 from app.execution.types import OrderRequest, VenueFill, VenueOrder
@@ -61,6 +71,11 @@ class PaperRefusal(StrEnum):
     NO_SUCH_ORDER = "no_such_order"
     PAIR_NOT_POSSIBLE = "pair_not_possible"
     ENTRIES_PAUSED = "entries_paused"
+    # Never given under ``legacy_paper``.
+    INSUFFICIENT_BALANCE = "insufficient_balance"
+    PRICE_BREACHED = "price_breached"
+    TAKE_PROFIT_REFUSED = "take_profit_refused"
+    UNPRICED_BUY = "unpriced_buy"
 
 
 def _utcnow() -> datetime:
@@ -81,6 +96,15 @@ def costs_from(data: Mapping[str, Any]) -> PaperCosts:
         half_spread_bps=Decimal(str(data["half_spread_bps"])),
         slippage_bps=Decimal(str(data["slippage_bps"])),
     )
+
+
+def most_it_can_cost(quantity: Decimal, worst_price: Decimal, costs: PaperCosts) -> Decimal:
+    """What a buy reserves: all of it at its worst price, with the fee rounded up as the fill
+    model rounds it. ``paper_book`` counts a working buy the same way."""
+    with localcontext() as ctx:
+        ctx.prec = PRECISION
+        cost = quantity * worst_price
+        return cost + (ceil_to(cost * costs.fee_bps / BPS, FEE_STEP) if costs.fee_bps else 0)
 
 
 def ceil_to_interval(value: datetime, interval: Interval) -> datetime:
@@ -182,78 +206,182 @@ class PaperVenue:
 
     async def place(self, request: OrderRequest) -> VenueOrder:
         self._reach("place_before")
-        placed = await self._place(request)
+        (placed,) = await self._place(request)
         self._reach("place_after")
         return placed
 
-    async def _place(self, request: OrderRequest) -> VenueOrder:
+    async def place_pair(
+        self, stop: OrderRequest, take_profit: OrderRequest
+    ) -> tuple[VenueOrder, VenueOrder]:
+        """Place a stop and its take profit in one step: both, or neither. Only
+        ``atomic_oco`` has this."""
+        self._reach("place_before")
+        placed_stop, placed_take = await self._place(stop, take_profit)
+        self._reach("place_after")
+        return placed_stop, placed_take
+
+    async def _place(self, *requests: OrderRequest) -> list[VenueOrder]:
+        """Accept every request, or refuse and keep none."""
         now = self.now()
-        cid = request.client_order_id
-        mine = {"c": cid, "a": self._account_id}
         async with self.engine.begin() as conn:
-            existing = (await conn.execute(text(_SELECT), mine)).one_or_none()
-            if existing is not None:
-                if not _same_order(existing, request):
-                    raise OrderRefusedError(
-                        "the client order id is already used by another order",
-                        code=PaperRefusal.CLIENT_ORDER_ID_REUSED,
-                    )
-                return _venue(existing)
-            iid = await repo.get_instrument_id(
-                conn, provider=self.provider, symbol=request.instrument
-            )
-            if iid is None:
+            profile = await self._profile(conn, requests[0].client_order_id)
+            if profile != accounts.LEGACY_PROFILE:
+                # What is free is measured and reserved with no other order in between.
+                await accounts.lock(conn, "paper_venue", self._account_id)
+            known = [await self._find(conn, r) for r in requests]
+            if all(row is not None for row in known):
+                return [_venue(row) for row in known]
+            if any(row is not None for row in known):
                 raise OrderRefusedError(
-                    f"unknown instrument {request.instrument}", code=PaperRefusal.UNKNOWN_INSTRUMENT
+                    "one order of the pair is already placed without the other",
+                    code=PaperRefusal.PAIR_NOT_POSSIBLE,
                 )
-            not_before = max(request.not_before, ceil_to_interval(now, self.interval))
-            if request.expires_at is not None and not_before >= request.expires_at:
+            for request in requests:
+                await self._accept(conn, request, profile, now, paired=len(requests) > 1)
+            placed = [await self._find(conn, r) for r in requests]
+            # Another account has the id, or a concurrent place with the same id won.
+            if any(row is None for row in placed):
                 raise OrderRefusedError(
-                    "the order expires before it could trade",
-                    code=PaperRefusal.EXPIRES_BEFORE_TRADING,
+                    "the client order id is already used by another order",
+                    code=PaperRefusal.CLIENT_ORDER_ID_REUSED,
                 )
-            entries = await accounts.entries_state(conn, self._account_id)
-            if entries == accounts.INERT or (request.side == "buy" and entries != accounts.OPEN):
-                raise OrderRefusedError(
-                    "the account's entries are paused", code=PaperRefusal.ENTRIES_PAUSED
-                )
-            if request.one_cancels_other is not None:
-                await self._check_pair(conn, request)
-            costs = await self._costs(conn, cid)
-            await conn.execute(
-                text(
-                    "INSERT INTO paper_venue_orders (account_id, client_order_id, venue_order_id, "
-                    "instrument, side, order_type, quantity, limit_price, stop_price, "
-                    "not_before, expires_at, costs, status, filled_quantity, created_at, "
-                    "updated_at, one_cancels_other) VALUES (:account, :c, :v, :i, :s, :t, :q, :l, "
-                    ":sp, :nb, :ex, CAST(:costs AS jsonb), 'open', 0, :now, :now, :oco) "
-                    "ON CONFLICT (client_order_id) DO NOTHING"
-                ),
-                {
-                    "account": self._account_id,
-                    "c": cid,
-                    "v": f"paper-{cid}",
-                    "i": request.instrument,
-                    "s": request.side,
-                    "t": request.order_type,
-                    "q": request.quantity,
-                    "l": request.limit_price,
-                    "sp": request.stop_price,
-                    "nb": not_before,
-                    "ex": request.expires_at,
-                    "costs": json.dumps(costs_json(costs), sort_keys=True),
-                    "now": now,
-                    "oco": request.one_cancels_other,
-                },
-            )
-            row = (await conn.execute(text(_SELECT), mine)).one_or_none()
-        # Another account has the id, or a concurrent place with the same id won.
-        if row is None or not _same_order(row, request):
+        return [_venue(row) for row in placed]
+
+    async def _find(self, conn: AsyncConnection, request: OrderRequest) -> Any:
+        """The account's order with this id, if it is the same order."""
+        row = (
+            await conn.execute(text(_SELECT), {"c": request.client_order_id, "a": self._account_id})
+        ).one_or_none()
+        if row is not None and not _same_order(row, request):
             raise OrderRefusedError(
                 "the client order id is already used by another order",
                 code=PaperRefusal.CLIENT_ORDER_ID_REUSED,
             )
-        return _venue(row)
+        return row
+
+    async def _profile(self, conn: AsyncConnection, client_order_id: str) -> str:
+        """The profile the order trades under: its version's, or for an order the platform
+        did not record its account's. The database holds the label to the same rule."""
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT a.accounting_model, (SELECT venue_profile FROM orders "
+                    "WHERE client_order_id = :c) AS profile "
+                    "FROM paper_accounts a WHERE a.account_id = :a"
+                ),
+                {"c": client_order_id, "a": self._account_id},
+            )
+        ).one()
+        return str(row.profile or accounts.default_profile(row.accounting_model))
+
+    async def _accept(
+        self,
+        conn: AsyncConnection,
+        request: OrderRequest,
+        profile: str,
+        now: datetime,
+        *,
+        paired: bool,
+    ) -> None:
+        cid = request.client_order_id
+        iid = await repo.get_instrument_id(conn, provider=self.provider, symbol=request.instrument)
+        if iid is None:
+            raise OrderRefusedError(
+                f"unknown instrument {request.instrument}", code=PaperRefusal.UNKNOWN_INSTRUMENT
+            )
+        not_before = max(request.not_before, ceil_to_interval(now, self.interval))
+        if request.expires_at is not None and not_before >= request.expires_at:
+            raise OrderRefusedError(
+                "the order expires before it could trade",
+                code=PaperRefusal.EXPIRES_BEFORE_TRADING,
+            )
+        entries = await accounts.entries_state(conn, self._account_id)
+        if entries == accounts.INERT or (request.side == "buy" and entries != accounts.OPEN):
+            raise OrderRefusedError(
+                "the account's entries are paused", code=PaperRefusal.ENTRIES_PAUSED
+            )
+        costs = await self._costs(conn, cid)
+        if profile != accounts.LEGACY_PROFILE:
+            await self._check_independent(conn, request, profile, costs, iid, now, paired=paired)
+        elif paired:
+            raise OrderRefusedError(
+                "legacy_paper places no pair in one step", code=PaperRefusal.PAIR_NOT_POSSIBLE
+            )
+        if request.one_cancels_other is not None:
+            await self._check_pair(conn, request)
+        await conn.execute(
+            text(
+                "INSERT INTO paper_venue_orders (account_id, client_order_id, venue_order_id, "
+                "instrument, side, order_type, quantity, limit_price, stop_price, "
+                "not_before, expires_at, costs, status, filled_quantity, created_at, "
+                "updated_at, one_cancels_other) VALUES (:account, :c, :v, :i, :s, :t, :q, :l, "
+                ":sp, :nb, :ex, CAST(:costs AS jsonb), 'open', 0, :now, :now, :oco) "
+                "ON CONFLICT (client_order_id) DO NOTHING"
+            ),
+            {
+                "account": self._account_id,
+                "c": cid,
+                "v": f"paper-{cid}",
+                "i": request.instrument,
+                "s": request.side,
+                "t": request.order_type,
+                "q": request.quantity,
+                "l": request.limit_price,
+                "sp": request.stop_price,
+                "nb": not_before,
+                "ex": request.expires_at,
+                "costs": json.dumps(costs_json(costs), sort_keys=True),
+                "now": now,
+                "oco": request.one_cancels_other,
+            },
+        )
+
+    async def _check_independent(
+        self,
+        conn: AsyncConnection,
+        request: OrderRequest,
+        profile: str,
+        costs: PaperCosts,
+        instrument_id: int,
+        now: datetime,
+        *,
+        paired: bool,
+    ) -> None:
+        """What ``conservative`` and ``atomic_oco`` refuse, and the legacy venue never did."""
+        takes_profit = request.order_type == "limit" or request.one_cancels_other is not None
+        if profile != accounts.ATOMIC_OCO_PROFILE and (takes_profit or paired):
+            raise OrderRefusedError(
+                f"{profile} takes no take profit", code=PaperRefusal.TAKE_PROFIT_REFUSED
+            )
+        if takes_profit != (paired and request.order_type == "limit"):
+            raise OrderRefusedError(
+                "a take profit is placed together with its stop, never on its own or later",
+                code=PaperRefusal.PAIR_NOT_POSSIBLE,
+            )
+        if takes_profit:
+            return  # the pair is one reservation, and its stop has made it
+        if request.order_type == "stop":
+            last = await repo.latest_close(conn, instrument_id, self.interval, closed_by=now)
+            if last is not None and request.stop_price is not None and last <= request.stop_price:
+                raise OrderRefusedError(
+                    f"the market is at {last}, already at or below the stop",
+                    code=PaperRefusal.PRICE_BREACHED,
+                )
+        base, quote = request.instrument.split("-")
+        needed, asset = request.quantity, base
+        if request.side == "buy":
+            if request.limit_price is None:
+                raise OrderRefusedError(
+                    "a buy needs a worst price, so that its cost can be reserved",
+                    code=PaperRefusal.UNPRICED_BUY,
+                )
+            needed, asset = most_it_can_cost(request.quantity, request.limit_price, costs), quote
+        free = await paper_book.free(conn, self._account_id, asset)
+        if needed > free:
+            raise OrderRefusedError(
+                f"the order needs {needed} {asset}; {free} is free",
+                code=PaperRefusal.INSUFFICIENT_BALANCE,
+            )
 
     async def lookup(self, client_order_id: str) -> VenueOrder | None:
         async with self.engine.connect() as conn:

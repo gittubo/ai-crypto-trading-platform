@@ -4,9 +4,10 @@ Read-only: nothing here writes. Every account-dependent read contains that accou
 orders and fills only (D-A7). The register says which account of the platform a venue
 account belongs to.
 
-The book holds orders and fills, not cash: opening balances are in the platform's own
-account snapshots. Reading them back from there would check the platform's figure against
-itself, so every asset used as a quote currency is reported as unreported.
+The venue has a cash record for every account but the legacy one, and gives all their
+balances. For the legacy account the book holds orders and fills, not cash: its opening
+balance is in the platform's own account snapshots. Reading it back from there would check the
+platform's figure against itself, so every quote currency is reported as unreported.
 
 ``snapshot`` gives reads that all see one state of the venue, in one ``REPEATABLE READ READ
 ONLY`` transaction, and the connection it is on, so that the platform's own ledger can be
@@ -24,8 +25,10 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from app.execution.capabilities import paper_capabilities
+from app.core import accounts
+from app.execution.capabilities import LEGACY_PROFILE, paper_capabilities
 from app.execution.paper import Now, _utcnow
+from app.execution.paper_book import INDEPENDENT, ORDERS
 from app.execution.venue_faults import AnswerPoint, VenueFaults
 from app.execution.venue_reads import (
     AssetBalance,
@@ -43,22 +46,11 @@ from app.execution.venue_reads import (
 )
 from app.market_data.types import ensure_utc
 
-# What a working order reserves of the asset it would spend. A take profit paired with a
-# working stop reserves nothing more: the two share one reservation.
-_ORDERS = """
-    SELECT o.*, CASE
-        WHEN o.status <> 'open' THEN 0
-        WHEN o.side = 'buy' THEN NULL
-        WHEN EXISTS (SELECT 1 FROM paper_venue_orders s WHERE s.status = 'open'
-                     AND s.client_order_id = o.one_cancels_other) THEN 0
-        ELSE o.quantity - o.filled_quantity END AS reserved
-    FROM paper_venue_orders o
-"""
 _BALANCES = f"""
     SELECT o.instrument,
            sum(CASE WHEN o.side = 'buy' THEN f.traded ELSE -f.traded END) AS held,
            sum(CASE WHEN o.side = 'sell' THEN o.reserved ELSE 0 END) AS locked
-    FROM ({_ORDERS} WHERE o.account_id = :account) o
+    FROM ({ORDERS} WHERE o.account_id = :account) o
     CROSS JOIN LATERAL (SELECT coalesce(sum(quantity), 0) AS traded FROM paper_venue_fills
                         WHERE client_order_id = o.client_order_id) f
     GROUP BY o.instrument
@@ -132,9 +124,25 @@ def _balances(rows: Iterable[Any]) -> Balances:
     return Balances(by_asset=known, unreported=frozenset(quotes), complete=False)
 
 
+def _reported(rows: Iterable[Any]) -> Balances:
+    """Every balance of an account the venue keeps cash for."""
+    for row in rows:
+        if row.total < row.locked:
+            raise InconsistentVenueError(
+                f"working orders reserve {row.locked} {row.asset}; the venue holds {row.total}"
+            )
+    return Balances(
+        by_asset={
+            r.asset: AssetBalance(r.asset, free=r.total - r.locked, locked=r.locked) for r in rows
+        },
+        unreported=frozenset(),
+        complete=True,
+    )
+
+
 class PaperReads:
-    """``VenueReads`` over the paper venue. ``now`` is the clock venue and platform share;
-    ``faults`` is for tests only."""
+    """``VenueReads`` over the paper venue, as declared for ``profile``. ``now`` is
+    the clock venue and platform share; ``faults`` is for tests only."""
 
     def __init__(
         self,
@@ -143,8 +151,9 @@ class PaperReads:
         clock_skew_max: timedelta | None,
         now: Now = _utcnow,
         faults: VenueFaults | None = None,
+        profile: str = LEGACY_PROFILE,
     ) -> None:
-        self.capabilities = paper_capabilities(clock_skew_max)
+        self.capabilities = paper_capabilities(clock_skew_max, profile)
         self._engine = engine
         self._now = now
         self._faults = faults
@@ -166,6 +175,7 @@ class PaperReads:
                 clock_skew_max=self.capabilities.clock_skew_max,
                 now=self._now,
                 faults=self._faults,
+                profile=self.capabilities.profile,
             )
             bound._conn, bound._as_of = conn, self._now()
             await conn.execute(text("SELECT 1"))  # takes the snapshot now, not at first use
@@ -174,15 +184,18 @@ class PaperReads:
     async def balances(self, account: VenueAccount) -> Reading[Balances]:
         owner = await self._owner(account)
         at = self._data_time()
-        return self._reading(
-            self._seen("balances", _balances(await self._rows(_BALANCES, account=owner))), at
+        found = (
+            _balances(await self._rows(_BALANCES, account=owner))
+            if owner == accounts.LEGACY
+            else _reported(await self._rows(INDEPENDENT, account=owner))
         )
+        return self._reading(self._seen("balances", found), at)
 
     async def open_orders(self, account: VenueAccount) -> Reading[tuple[OrderReport, ...]]:
         owner = await self._owner(account)
         at = self._data_time()
         rows = await self._rows(
-            _ORDERS + " WHERE o.account_id = :account AND o.status = 'open' ORDER BY o.id",
+            ORDERS + " WHERE o.account_id = :account AND o.status = 'open' ORDER BY o.id",
             account=owner,
         )
         return self._reading(self._seen("open_orders", tuple(_order(r) for r in rows)), at)
@@ -193,7 +206,7 @@ class PaperReads:
         owner = await self._owner(account)
         at = self._data_time()
         rows = await self._rows(
-            _ORDERS + " WHERE o.account_id = :account AND o.client_order_id = :c",
+            ORDERS + " WHERE o.account_id = :account AND o.client_order_id = :c",
             account=owner,
             c=client_order_id,
         )
@@ -210,7 +223,7 @@ class PaperReads:
             orders = (
                 await conn.execute(
                     text(
-                        _ORDERS + " WHERE o.account_id = :account AND o.status <> 'open' "
+                        ORDERS + " WHERE o.account_id = :account AND o.status <> 'open' "
                         "AND o.updated_at >= :since ORDER BY o.updated_at, o.id"
                     ),
                     {"since": since, "account": owner},

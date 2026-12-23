@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from enum import StrEnum
 from typing import cast
 
@@ -308,3 +309,22 @@ async def open_times(
         .order_by(_CANDLES.c.open_time)
     )
     return list(result.scalars())
+
+
+async def latest_close(
+    conn: AsyncConnection, instrument_id: int, interval: Interval, *, closed_by: datetime
+) -> Decimal | None:
+    """The close of the newest candle that had closed by ``closed_by``."""
+    price: Decimal | None = (
+        await conn.execute(
+            select(_CANDLES.c.close)
+            .where(
+                _CANDLES.c.instrument_id == instrument_id,
+                _CANDLES.c.interval == interval.value,
+                _CANDLES.c.open_time <= closed_by - interval.delta,
+            )
+            .order_by(_CANDLES.c.open_time.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return price

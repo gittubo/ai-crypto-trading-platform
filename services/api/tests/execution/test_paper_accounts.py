@@ -64,7 +64,8 @@ def rebind(env: REnv, strategy_id: int = 3) -> int:
 
 
 def copy_row(env: REnv, table: str, account: str, **over: Any) -> None:
-    """Insert a copy of ``table``'s newest row, in ``account``, with ``over`` replaced."""
+    """Insert a copy of ``table``'s newest row, in ``account``, with ``over`` replaced. The
+    database labels it with its own profile, unless ``over`` claims one."""
     columns = [
         r.column_name
         for r in env.sql(
@@ -74,6 +75,7 @@ def copy_row(env: REnv, table: str, account: str, **over: Any) -> None:
         )
     ]
     values = {"account_id": account} | over
+    columns = [c for c in columns if c not in ("venue_profile", "profile_version") or c in over]
     picked = ", ".join(f":{c}" if c in values else c for c in columns)
     env.sql(
         f"INSERT INTO {table} ({', '.join(columns)}) SELECT {picked} FROM {table} "  # noqa: S608
@@ -129,6 +131,7 @@ def test_every_table_with_an_account_is_covered_here(renv: REnv) -> None:
     ).scalars()
     # 0040's own tables are written for one account at a time and tested in test_entry_pause.
     own = {"paper_accounts", "paper_account_events", "paper_account_enablements"}
+    own.add("paper_venue_cash")  # 0042: refuses the legacy account; tested in test_profiles
     assert set(named) == {*ACCOUNT_TABLES, *own}
 
 

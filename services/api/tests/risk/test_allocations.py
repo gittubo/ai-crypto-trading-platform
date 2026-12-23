@@ -136,9 +136,9 @@ def _fill(
         "orders",
         "INSERT INTO orders (client_order_id, venue, purpose, decision_id, risk_check_id, "
         "version_id, account_id, instrument, side, order_type, quantity, not_before, costs, state, "
-        "filled_quantity, submit_attempts) "
+        "filled_quantity, submit_attempts, venue_profile, profile_version) "
         "VALUES (:c, 'paper', 'decision', :d, :r, :v, 'legacy', 'BTC-USD', :side, 'market', :q, "
-        ":t, '{}'::jsonb, 'filled', :q, 1)",
+        ":t, '{}'::jsonb, 'filled', :q, 1, 'legacy_paper', 2)",
         c=order,
         d=stored.id,
         r=verdict.id,
@@ -151,8 +151,8 @@ def _fill(
         env,
         "fills",
         "INSERT INTO fills (order_id, account_id, venue_fill_id, quantity, price, fee, "
-        "fee_currency, "
-        "liquidity, filled_at) SELECT id, account_id, :f, :q, :p, :fee, :cur, 'taker', :t FROM "
+        "fee_currency, liquidity, filled_at, venue_profile, profile_version) SELECT id, "
+        "account_id, :f, :q, :p, :fee, :cur, 'taker', :t, venue_profile, profile_version FROM "
         "orders WHERE client_order_id = :c",
         c=order,
         f=f"fill-{n}",

@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.api.risk import Keys, _reauthenticate
 from app.auth.deps import OwnerPrincipal, get_engine, require_scope, utcnow
 from app.auth.service import Principal, PrincipalKind, Scope
+from app.core.accounts import NewProfile
 from app.monitoring import evidence
 from app.research import registry
 from app.research.lifecycle import EXPLANATIONS, RULES, Refusal, Requirement, State, rule_for
@@ -44,12 +45,14 @@ class StrategyIn(BaseModel):
     spec: StrategySpec
     rationale: Rationale
     derived_from: VersionRef | None = None  # provenance only; nothing is inherited
+    venue_profile: NewProfile = "conservative"
 
 
 class VersionIn(BaseModel):
     spec: StrategySpec
     rationale: Rationale
     parent_number: Annotated[int | None, Field(ge=1)] = None
+    venue_profile: NewProfile = "conservative"
 
 
 class TransitionIn(BaseModel):
@@ -183,6 +186,7 @@ async def create_strategy(body: StrategyIn, principal: Writer, engine: Engine) -
                     if body.derived_from is None
                     else registry.VersionRef(**body.derived_from.model_dump())
                 ),
+                venue_profile=body.venue_profile,
             )
     except (registry.RegistryError, ValueError) as exc:
         raise _http(exc) from exc
@@ -219,6 +223,7 @@ async def create_version(
                 spec=body.spec,
                 rationale=body.rationale,
                 parent_number=body.parent_number,
+                venue_profile=body.venue_profile,
             )
     except (registry.RegistryError, ValueError) as exc:
         raise _http(exc) from exc
