@@ -1,0 +1,234 @@
+"""The account-scoped reads over the paper venue's book (design §2.1; plan PH-1).
+
+Read-only: nothing here writes. The venue has one account, ``legacy``, until its book is
+partitioned (PH-2).
+
+The book holds orders and fills, not cash: opening balances are in the platform's own
+account snapshots. Reading them back from there would check the platform's figure against
+itself, so every asset used as a quote currency is reported as unreported.
+
+``on`` binds the reads to a caller's connection. In one ``REPEATABLE READ`` transaction all
+of them then see the same snapshot of the venue, which is what lets the venue declare
+``consistent_snapshot``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from app.execution.capabilities import paper_capabilities
+from app.execution.paper import Now, _utcnow
+from app.execution.venue_reads import (
+    LEGACY_ACCOUNT,
+    AssetBalance,
+    Balances,
+    ClosedOrder,
+    FillReport,
+    InconsistentVenueError,
+    OrderReport,
+    Reading,
+    Transfer,
+    TransfersNotReadableError,
+    UnknownVenueAccountError,
+    VenueAccount,
+    VenueCondition,
+)
+from app.market_data.types import ensure_utc
+
+# What a working order reserves of the asset it would spend. A take profit paired with a
+# working stop reserves nothing more: the two share one reservation.
+_ORDERS = """
+    SELECT o.*, CASE
+        WHEN o.status <> 'open' THEN 0
+        WHEN o.side = 'buy' THEN NULL
+        WHEN EXISTS (SELECT 1 FROM paper_venue_orders s WHERE s.status = 'open'
+                     AND s.client_order_id = o.one_cancels_other) THEN 0
+        ELSE o.quantity - o.filled_quantity END AS reserved
+    FROM paper_venue_orders o
+"""
+_BALANCES = f"""
+    SELECT o.instrument,
+           sum(CASE WHEN o.side = 'buy' THEN f.traded ELSE -f.traded END) AS held,
+           sum(CASE WHEN o.side = 'sell' THEN o.reserved ELSE 0 END) AS locked
+    FROM ({_ORDERS}) o
+    CROSS JOIN LATERAL (SELECT coalesce(sum(quantity), 0) AS traded FROM paper_venue_fills
+                        WHERE client_order_id = o.client_order_id) f
+    GROUP BY o.instrument
+"""  # noqa: S608 - built from constants only
+_FILLS = """
+    SELECT f.*, o.instrument, o.side FROM paper_venue_fills f
+    JOIN paper_venue_orders o ON o.client_order_id = f.client_order_id
+    WHERE f.client_order_id = ANY(:ids) ORDER BY f.bar_open_time, f.id
+"""
+
+
+def _order(row: Any) -> OrderReport:
+    return OrderReport(
+        client_order_id=row.client_order_id,
+        venue_order_id=row.venue_order_id,
+        instrument=row.instrument,
+        side=row.side,
+        order_type=row.order_type,
+        quantity=row.quantity,
+        filled_quantity=row.filled_quantity,
+        status=row.status,
+        limit_price=row.limit_price,
+        stop_price=row.stop_price,
+        linked_to=row.one_cancels_other,
+        reserved=row.reserved,
+        reason=row.reason,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+def _fill(row: Any) -> FillReport:
+    return FillReport(
+        venue_fill_id=row.venue_fill_id,
+        client_order_id=row.client_order_id,
+        instrument=row.instrument,
+        side=row.side,
+        quantity=row.quantity,
+        price=row.price,
+        fee=row.fee,
+        fee_asset=_assets(row.instrument)[1],  # this venue always charges the quote asset
+        liquidity=row.liquidity,
+        filled_at=row.filled_at,
+    )
+
+
+def _assets(instrument: str) -> tuple[str, str]:
+    base, quote = instrument.split("-")
+    return base, quote
+
+
+def _balances(rows: Iterable[Any]) -> Balances:
+    held: dict[str, Decimal] = {}
+    locked: dict[str, Decimal] = {}
+    quotes: set[str] = set()
+    for row in rows:
+        base, quote = _assets(row.instrument)
+        quotes.add(quote)
+        held[base] = held.get(base, Decimal(0)) + row.held
+        locked[base] = locked.get(base, Decimal(0)) + row.locked
+    # An asset that is also a quote currency moves with trades this book does not price into
+    # a balance, so its base-side sum alone would be wrong.
+    known = {}
+    for asset in held.keys() - quotes:
+        free = held[asset] - locked[asset]
+        if free < 0:
+            raise InconsistentVenueError(
+                f"working sells of {asset} reserve {locked[asset]}; the venue holds {held[asset]}"
+            )
+        known[asset] = AssetBalance(asset, free=free, locked=locked[asset])
+    return Balances(by_asset=known, unreported=frozenset(quotes))
+
+
+class PaperReads:
+    """``VenueReads`` over the paper venue. ``now`` is the clock venue and platform share."""
+
+    def __init__(
+        self,
+        source: AsyncEngine | AsyncConnection,
+        *,
+        clock_skew_max: timedelta | None,
+        now: Now = _utcnow,
+    ) -> None:
+        self.capabilities = paper_capabilities(clock_skew_max)
+        self._source = source
+        self._now = now
+
+    def on(self, conn: AsyncConnection) -> PaperReads:
+        """The same reads on ``conn``, in whatever transaction it is in."""
+        return PaperReads(conn, clock_skew_max=self.capabilities.clock_skew_max, now=self._now)
+
+    async def balances(self, account: VenueAccount) -> Reading[Balances]:
+        _known(account)
+        at = self._now()
+        return self._reading(_balances(await self._rows(_BALANCES)), at)
+
+    async def open_orders(self, account: VenueAccount) -> Reading[tuple[OrderReport, ...]]:
+        _known(account)
+        at = self._now()
+        rows = await self._rows(_ORDERS + " WHERE o.status = 'open' ORDER BY o.id")
+        return self._reading(tuple(_order(r) for r in rows), at)
+
+    async def lookup(
+        self, account: VenueAccount, client_order_id: str
+    ) -> Reading[OrderReport | None]:
+        _known(account)
+        at = self._now()
+        rows = await self._rows(_ORDERS + " WHERE o.client_order_id = :c", c=client_order_id)
+        return self._reading(_order(rows[0]) if rows else None, at)
+
+    async def order_history(
+        self, account: VenueAccount, since: datetime
+    ) -> Reading[tuple[ClosedOrder, ...]]:
+        _known(account)
+        ensure_utc(since)
+        at = self._now()
+        async with self._connection() as conn:
+            # A closed order and its fills never change again, so two statements agree.
+            orders = (
+                await conn.execute(
+                    text(
+                        _ORDERS + " WHERE o.status <> 'open' AND o.updated_at >= :since "
+                        "ORDER BY o.updated_at, o.id"
+                    ),
+                    {"since": since},
+                )
+            ).all()
+            fills: dict[str, list[FillReport]] = {o.client_order_id: [] for o in orders}
+            for row in await conn.execute(text(_FILLS), {"ids": list(fills)}):
+                fills[row.client_order_id].append(_fill(row))
+        value = tuple(ClosedOrder(_order(o), tuple(fills[o.client_order_id])) for o in orders)
+        return self._reading(value, at)
+
+    async def fills(
+        self, account: VenueAccount, client_order_id: str
+    ) -> Reading[tuple[FillReport, ...]]:
+        _known(account)
+        at = self._now()
+        rows = await self._rows(_FILLS, ids=[client_order_id])
+        return self._reading(tuple(_fill(r) for r in rows), at)
+
+    async def transfers(
+        self, account: VenueAccount, since: datetime
+    ) -> Reading[tuple[Transfer, ...]]:
+        _known(account)
+        raise TransfersNotReadableError("the paper venue does not expose transfers")
+
+    async def server_time(self) -> Reading[datetime]:
+        at = self._now()
+        return self._reading(at, at)
+
+    async def venue_status(self) -> Reading[VenueCondition]:
+        """The simulated venue is never down; if its database is, every read raises."""
+        return self._reading(VenueCondition.NORMAL, self._now())
+
+    def _reading[T](self, value: T, venue_time: datetime) -> Reading[T]:
+        return Reading(value, venue_time=venue_time, received_at=self._now())
+
+    @asynccontextmanager
+    async def _connection(self) -> AsyncIterator[AsyncConnection]:
+        if isinstance(self._source, AsyncConnection):
+            yield self._source
+        else:
+            async with self._source.connect() as conn:
+                yield conn
+
+    async def _rows(self, sql: str, **params: Any) -> list[Any]:
+        async with self._connection() as conn:
+            return list(await conn.execute(text(sql), params))
+
+
+def _known(account: VenueAccount) -> None:
+    if account != LEGACY_ACCOUNT:
+        raise UnknownVenueAccountError(f"the paper venue has no account {account!r}")
