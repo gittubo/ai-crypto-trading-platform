@@ -151,7 +151,10 @@ def test_the_executor_rechecks_expiry_when_it_records_the_order(ready: REnv) -> 
 
 async def _waiting_for_advisory_lock(conn: Any) -> int:
     row = await conn.execute(
-        text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+        text(  # pg_locks covers the whole server; other databases may be in use beside this one
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+            "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+        )
     )
     return int(row.scalar_one())
 

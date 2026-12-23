@@ -75,7 +75,10 @@ def slow_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _waiting(conn: AsyncConnection) -> int:
     row = await conn.execute(
-        text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+        text(  # pg_locks covers the whole server; other databases may be in use beside this one
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+            "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+        )
     )
     found = int(row.scalar_one())
     await conn.rollback()
