@@ -16,12 +16,13 @@ from typing import Any
 
 import pytest
 from alembic import command
+from psycopg.types.json import Jsonb
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from app.auth.service import Scope
 from app.core import accounts
-from app.execution.executor import Executor, NotExecutableError, StoredOrder
+from app.execution.executor import Executor, NotExecutableError, StoredOrder, get_order
 from app.execution.orders import IllegalTransitionError, LocalOrder, never_placed
 from app.execution.paper import PaperVenue
 from app.execution.types import OrderRequest, OrderState, VenueOrder
@@ -49,7 +50,7 @@ from tests.execution.test_executor import (
     match_and_sync,
     run,
 )
-from tests.execution.test_paper_accounts import copy_row, derive, other
+from tests.execution.test_paper_accounts import copy_row, derive, other, rebind, traded
 from tests.execution.test_protection import (
     PLACED,
     exit_approval,
@@ -303,25 +304,122 @@ def test_the_same_statements_are_accepted_without_a_pause(ready: REnv) -> None:
     ready.sql("UPDATE orders SET submit_attempts = submit_attempts + 1")
 
 
+ENGAGE = (
+    "INSERT INTO paper_account_events (account_id, from_state, to_state, reason, principal_id) "
+    "VALUES ('legacy', 'open', 'engaged', 'x', :p)"
+)
+RESEND = "UPDATE orders SET submit_attempts = submit_attempts + 1 WHERE side = 'buy'"
+
+
 def test_a_pause_waits_for_a_buy_being_written(ready: REnv) -> None:
-    """The row lock: a transaction that has written a buy holds the pause back, so the buy is
-    before the pause, never beside it."""
-    execute(ready, approved(ready))
+    """The row lock, taken by the trigger on the buy itself: a buy that is written but not yet
+    committed holds the pause back, so it is before the pause, never beside it."""
+    unsent(ready)
     engine = create_engine(ready.url)
     try:
         with engine.connect() as buyer, engine.connect() as pauser:
-            buyer.execute(text("SELECT paper_entries_state('legacy')"))
+            buyer.execute(text(RESEND))
             pauser.execute(text("SET lock_timeout = '300ms'"))
             with pytest.raises(DBAPIError, match="lock timeout"):
-                pauser.execute(
-                    text(
-                        "INSERT INTO paper_account_events (account_id, from_state, to_state, "
-                        "reason, principal_id) VALUES ('legacy', 'open', 'engaged', 'x', :p)"
-                    ),
-                    {"p": owner_of(ready).id},
-                )
+                pauser.execute(text(ENGAGE), {"p": owner_of(ready).id})
     finally:
         engine.dispose()
+
+
+def test_a_buy_waits_for_a_pause_being_written_and_is_then_refused(ready: REnv) -> None:
+    unsent(ready)
+    engine = create_engine(ready.url)
+    try:
+        with engine.connect() as buyer, engine.connect() as pauser:
+            pauser.execute(text(ENGAGE), {"p": owner_of(ready).id})
+            buyer.execute(text("SET lock_timeout = '300ms'"))
+            buyer.commit()
+            with pytest.raises(DBAPIError, match="lock timeout"):
+                buyer.execute(text(RESEND))
+            buyer.rollback()
+            pauser.commit()
+            with pytest.raises(DBAPIError, match="may not buy"):
+                buyer.execute(text(RESEND))
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "side = 'sell'",
+        "quantity = quantity * 10",
+        "client_order_id = 'another'",
+        "expires_at = now()",
+        "one_cancels_other = 'another'",
+    ],
+)
+def test_what_the_venue_was_asked_never_changes(ready: REnv, change: str) -> None:
+    """Else a sell could become a buy, or a buy grow, past every refusal of new buys."""
+    execute(ready, approved(ready))
+    with pytest.raises(DBAPIError, match="what was asked cannot change"):
+        ready.sql(f"UPDATE paper_venue_orders SET {change}")  # noqa: S608
+
+
+def test_a_promotion_recorded_before_the_pause_is_not_applied_after_it(ready: REnv) -> None:
+    vid = version_of(ready, 1)
+    force_state(ready, "walk_forward")
+    raw_transition(ready, vid, "walk_forward", "paper_trading")
+    engage(ready)
+    with pytest.raises(DBAPIError, match="no version enters paper_trading"):
+        ready.sql("UPDATE strategy_versions SET state = 'paper_trading' WHERE id = :v", v=vid)
+
+
+def test_a_paused_version_still_steps_back_from_approval(ready: REnv) -> None:
+    vid = version_of(ready, 1)
+    force_state(ready, "approved_for_live")
+    engage(ready)
+    raw_transition(ready, vid, "approved_for_live", "paper_trading")
+    ready.sql("UPDATE strategy_versions SET state = 'paper_trading' WHERE id = :v", v=vid)
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_the_inert_account_takes_no_order_at_the_venue(ready: REnv, side: str) -> None:
+    """Not even a sell: one could name a legacy stop as its pair, or take up its quantity."""
+    execute(ready, approved(ready))
+    with pytest.raises(DBAPIError, match=r"is inert and takes no order|may not buy"):
+        copy_row(
+            ready, "paper_venue_orders", NEW, side=side, client_order_id="x", venue_order_id="x"
+        )
+
+
+def test_the_inert_account_records_no_sell(ready: REnv) -> None:
+    """Counted together with the legacy account's, it would leave no room for a legacy stop.
+    Nothing else refuses it: the holding is there, and so are a decision and its check."""
+    traded(ready)
+    vid = rebind(ready)
+    decision = decide(ready, 3).id
+    copy_row(
+        ready,
+        "risk_checks",
+        NEW,
+        decision_id=decision,
+        policy_id=None,
+        account_snapshot_id=None,
+        outcome="rejected",
+        failures=Jsonb([{"check": "t", "detail": "t"}]),
+        **dict.fromkeys(("quantity", "notional", "risk_amount", "cash_required")),
+    )
+    check_id = ready.sql("SELECT max(id) FROM risk_checks").scalar_one()
+    with pytest.raises(DBAPIError, match="is inert and takes no order"):
+        copy_row(
+            ready,
+            "orders",
+            NEW,
+            client_order_id="0acc0000-0000-5000-8000-000000000009",
+            version_id=vid,
+            decision_id=decision,
+            risk_check_id=check_id,
+            side="sell",
+            state="pending_submit",
+            filled_quantity=0,
+            submit_attempts=0,
+        )
 
 
 # -- T104: every executor path -----------------------------------------------------------------
@@ -387,6 +485,51 @@ def test_a_buy_the_venue_took_before_the_pause_is_adopted(ready: REnv) -> None:
     assert order.state is OrderState.UNKNOWN
     engage(ready)
     assert sync(ready, order.client_order_id).state is OrderState.OPEN
+
+
+@pytest.mark.parametrize("before", ["the lookup", "the resend"])
+def test_a_buy_accepted_between_the_lookup_and_the_pause_is_adopted(
+    ready: REnv, monkeypatch: pytest.MonkeyPatch, before: str
+) -> None:
+    """Two passes overlap. This one looks for the buy too early, the other sends it, and the
+    owner engages the pause. Giving the order up here would leave a holding without a stop."""
+    cid = unsent(ready)
+    ready.sql("UPDATE orders SET submit_attempts = 1")
+    done = False
+
+    async def accepted_then_paused(engine: Any, venue: Any) -> None:
+        nonlocal done
+        if done:
+            return
+        done = True
+        async with engine.connect() as conn:
+            stored = await get_order(conn, cid)
+        assert stored is not None
+        await venue.place(stored.request)
+        async with engine.begin() as conn:
+            await entry_pause.engage(conn, owner_of(ready), reason="now")
+
+    if before == "the lookup":
+
+        class Overlapped(Flaky):
+            async def lookup(self, client_order_id: str) -> VenueOrder | None:
+                found = await self.inner.lookup(client_order_id)
+                await accepted_then_paused(self.inner.engine, self.inner)
+                return found
+
+        synced = sync(ready, cid, wrap=Overlapped)
+    else:
+        real = kill_switch.ensure_trading_allowed
+
+        async def at_the_gate(engine: Any, action: Any = "entry") -> Any:
+            gate = await real(engine, action)
+            await accepted_then_paused(engine, PaperVenue(engine, now=lambda: PLACED))
+            return gate
+
+        monkeypatch.setattr("app.execution.executor.ensure_trading_allowed", at_the_gate)
+        synced = sync(ready, cid)
+    assert done and synced.state is OrderState.OPEN  # not rejected / not_placed
+    assert buys_at_venue(ready) == 1
 
 
 def test_a_paused_buy_is_closed_during_a_freeze_too(ready: REnv) -> None:

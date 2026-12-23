@@ -70,6 +70,7 @@ BEGIN
                 JOIN strategy_versions v ON v.id = d.version_id WHERE d.id = NEW.decision_id),
             (SELECT account_id FROM risk_checks WHERE id = NEW.risk_check_id),
             (SELECT account_id FROM orders WHERE id = NEW.parent_order_id),
+            (SELECT account_id FROM orders WHERE client_order_id = NEW.one_cancels_other),
             (SELECT account_id FROM paper_venue_orders
                 WHERE client_order_id = NEW.client_order_id)];
     WHEN 'order_events', 'fills' THEN
@@ -89,7 +90,9 @@ BEGIN
         refs := ARRAY['legacy'];
     WHEN 'paper_venue_orders' THEN
         refs := ARRAY[
-            (SELECT account_id FROM orders WHERE client_order_id = NEW.client_order_id)];
+            (SELECT account_id FROM orders WHERE client_order_id = NEW.client_order_id),
+            (SELECT account_id FROM paper_venue_orders
+                WHERE client_order_id = NEW.one_cancels_other)];
     WHEN 'paper_venue_fills' THEN
         refs := ARRAY[(SELECT account_id FROM paper_venue_orders
             WHERE client_order_id = NEW.client_order_id)];
@@ -208,9 +211,20 @@ $$;
 """
 
 
-VENUE_ACCOUNT: Final = """
+VENUE_ASKED: Final = (
+    "client_order_id, venue_order_id, instrument, side, order_type, quantity, limit_price, "
+    "stop_price, not_before, expires_at, costs, created_at, one_cancels_other"
+)
+_VENUE_NEW: Final = ", ".join(f"NEW.{c.strip()}" for c in VENUE_ASKED.split(","))
+_VENUE_OLD: Final = ", ".join(f"OLD.{c.strip()}" for c in VENUE_ASKED.split(","))
+# Without the second rule a sell could be turned into a buy, past every check of new buys.
+VENUE_ACCOUNT: Final = f"""
             IF NEW.account_id IS DISTINCT FROM OLD.account_id THEN
                 RAISE EXCEPTION 'paper_venue_orders: an order never changes account'
+                    USING ERRCODE = 'insufficient_privilege';
+            END IF;
+            IF ({_VENUE_NEW}) IS DISTINCT FROM ({_VENUE_OLD}) THEN
+                RAISE EXCEPTION 'paper_venue_orders: what was asked cannot change'
                     USING ERRCODE = 'insufficient_privilege';
             END IF;"""
 

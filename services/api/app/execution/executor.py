@@ -207,7 +207,7 @@ class RecordedFill:
     liquidity: str
     filled_at: datetime
     account_id: str
-    label: str | None  # PRE_PAUSE, for a buy that filled after its account was paused
+    label: str | None  # PRE_PAUSE, for a buy's fill booked after its account was paused
 
 
 async def list_fills(conn: AsyncConnection, limit: int = 100) -> list[RecordedFill]:
@@ -1022,9 +1022,9 @@ class Executor:
             # Before the trading gate: a paused buy is closed even during a halt, and must
             # never stop the pass that places stops (plan M3).
             async with self.engine.begin() as conn:
-                closed = await self._close_paused(conn, order)
-            if closed is not None:
-                return closed
+                paused = await accounts.entries_closed(conn, order.version_id) is not None
+            if paused:
+                return await self._close_paused(order)
         action = action_of(order.purpose, order.request.side)
         try:
             gate = await ensure_trading_allowed(self.engine, action)
@@ -1042,13 +1042,16 @@ class Executor:
                     )
             raise
         async with self.engine.begin() as conn:
-            if order.request.side == "buy":
-                closed = await self._close_paused(conn, order)
-                if closed is not None:
-                    return closed
-            order = await _save(
-                conn, order, begin_submit(order.local), event="sending", at=self.now()
+            paused = (
+                order.request.side == "buy"
+                and await accounts.entries_closed(conn, order.version_id) is not None
             )
+            if not paused:
+                order = await _save(
+                    conn, order, begin_submit(order.local), event="sending", at=self.now()
+                )
+        if paused:
+            return await self._close_paused(order)
         try:
             venue = await self.adapter.place(order.request)
         except OrderOutcomeUnknownError:
@@ -1067,20 +1070,26 @@ class Executor:
                 )
         return await self._adopt(order, venue, [])
 
-    async def _close_paused(self, conn: AsyncConnection, order: StoredOrder) -> StoredOrder | None:
-        """End a buy that may not be sent because its account's entries are closed; None if
-        it may be. A sent order gets here only after a lookup found nothing at the venue, and
-        the venue takes no new buy for the account, so a late request cannot arrive after."""
-        if await accounts.entries_closed(conn, order.version_id) is None:
-            return None
+    async def _close_paused(self, order: StoredOrder) -> StoredOrder:
+        """End a buy that may not be sent, its account's entries having been seen closed.
+
+        One that was sent is looked up again first: another pass may have placed it after the
+        caller's lookup and before the pause. Now that the pause is committed the venue takes
+        no new buy of the account, so what this lookup finds is final."""
         unsent = order.local.submit_attempts == 0
-        return await _save(
-            conn,
-            order,
-            cancel_unsent(order.local, ENTRIES_PAUSED) if unsent else never_placed(order.local),
-            event="withdrawn" if unsent else ENTRIES_PAUSED,
-            at=self.now(),
-        )
+        if not unsent:
+            reported = await self.adapter.fills(order.client_order_id)
+            venue = await self.adapter.lookup(order.client_order_id)
+            if venue is not None:
+                return await self._adopt(order, venue, reported)
+        async with self.engine.begin() as conn:
+            return await _save(
+                conn,
+                order,
+                cancel_unsent(order.local, ENTRIES_PAUSED) if unsent else never_placed(order.local),
+                event="withdrawn" if unsent else ENTRIES_PAUSED,
+                at=self.now(),
+            )
 
     async def _model_made(self, order: StoredOrder) -> bool:
         if order.decision_id is None:

@@ -231,6 +231,26 @@ def test_the_venue_and_the_order_book_agree_on_an_orders_account(ready: REnv) ->
         )
 
 
+@pytest.mark.parametrize("table", ["orders", "paper_venue_orders"])
+def test_a_pair_never_spans_accounts(ready: REnv, table: str) -> None:
+    """The venue cancels one order of a pair when the other fills."""
+    order = execute(ready, approved(ready))
+    vid = rebind(ready)
+    over: dict[str, Any] = {
+        "client_order_id": other(3),
+        "side": "sell",
+        "order_type": "limit",
+        "limit_price": 1,
+        "one_cancels_other": order.client_order_id,
+    }
+    if table == "orders":
+        over |= {"version_id": vid, "decision_id": None, "risk_check_id": None}
+    else:
+        over |= {"venue_order_id": "pair"}
+    with pytest.raises(DBAPIError, match="account protective_halt may not refer to account legacy"):
+        copy_row(ready, table, NEW, **over)
+
+
 # -- the binding of a version (D-A3), and T117: nothing is inherited -------------------------
 
 

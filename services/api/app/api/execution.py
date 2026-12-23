@@ -66,7 +66,7 @@ class FillOut(BaseModel):
     liquidity: str
     filled_at: datetime
     account_id: str
-    label: str | None  # "pre-pause commitment": bought before its account was paused
+    label: str | None  # "pre-pause commitment": a buy's fill booked after the pause
 
 
 class FillsOut(BaseModel):

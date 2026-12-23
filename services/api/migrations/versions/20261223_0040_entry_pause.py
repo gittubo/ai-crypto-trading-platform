@@ -15,12 +15,15 @@ may. It moves by appending to ``paper_account_events``, one step at a time, owne
 While an account is not ``open`` the database refuses, whatever the application does:
 
 * a buy recorded, sent for the first time or sent again, and a new buy at the paper venue;
-* a promotion into a paper-trading state (and into ``live``). Moves away from live stay
+* a promotion into a paper-trading state (and into ``live``), as a transition record and as
+  the version's own state. Moves away from live stay
   allowed on a paused account;
 * on a paused account, a larger allocation and the release of a hold;
-* on the ``inert`` account, any allocation. Its deposits and policies are refused by 0039.
+* on the ``inert`` account, any allocation and any order, sells included: it holds nothing to
+  sell, and the guard on sells counts both accounts together until PH-2B. Its
+  deposits and policies are refused by 0039.
 
-Sells, cancels, fills and everything that reduces exposure are never touched.
+The legacy account's sells, cancels, fills and all that reduces exposure are never touched.
 
 Each of these reads the account's row ``FOR SHARE`` and a move updates it, so a buy either
 commits before the pause is engaged or is refused.
@@ -251,6 +254,21 @@ END;
 $$;
 """
 
+# Takes no lock: no legacy sell may wait here, and nothing moves an account out of inert.
+INERT_ORDERS: Final = """
+CREATE FUNCTION paper_inert_gate() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF (SELECT entries_state FROM paper_accounts
+        WHERE account_id = NEW.account_id) = 'inert' THEN
+        RAISE EXCEPTION '%: account % is inert and takes no order', TG_TABLE_NAME, NEW.account_id
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+"""
+
 PROMOTIONS: Final = """
 CREATE FUNCTION strategy_transitions_entries() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -264,6 +282,24 @@ BEGIN
     END IF;
     RAISE EXCEPTION 'strategy_transitions: no version enters % while the account''s entries '
         'are %', NEW.to_state, entries USING ERRCODE = 'insufficient_privilege';
+END;
+$$;
+"""
+
+# The same rule on the version itself: a transition recorded before the pause must not be
+# applied after it.
+STATES: Final = """
+CREATE FUNCTION strategy_versions_entries() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    entries text := paper_entries_state(NEW.account_id);
+BEGIN
+    IF entries = 'open' OR (entries <> 'inert' AND OLD.state IN ('approved_for_live', 'live')
+                            AND NEW.state <> 'live') THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'strategy_versions: no version enters % while the account''s entries '
+        'are %', NEW.state, entries USING ERRCODE = 'insufficient_privilege';
 END;
 $$;
 """
@@ -310,6 +346,14 @@ GATES: Final = (
         f"NEW.to_state IN ({PAPER_STATES}, 'live')",
         "strategy_transitions_entries",
     ),
+    (
+        "strategy_versions_state_entries",  # after the guard that asks for a transition record
+        "UPDATE ON strategy_versions",
+        f"NEW.state <> OLD.state AND NEW.state IN ({PAPER_STATES}, 'live')",
+        "strategy_versions_entries",
+    ),
+    ("orders_inert", "INSERT ON orders", "true", "paper_inert_gate"),
+    ("paper_venue_orders_inert", "INSERT ON paper_venue_orders", "true", "paper_inert_gate"),
 )
 
 
@@ -397,6 +441,8 @@ def upgrade() -> None:
         ALLOCATIONS,
         HOLDS,
         PROMOTIONS,
+        STATES,
+        INERT_ORDERS,
         ENABLEMENTS,
     ):
         op.execute(function)
@@ -458,6 +504,8 @@ def downgrade() -> None:
     op.drop_table("paper_account_events")
     for function in (
         "paper_account_enablements_guard",
+        "paper_inert_gate",
+        "strategy_versions_entries",
         "strategy_transitions_entries",
         "strategy_holds_entries",
         "strategy_allocations_entries",

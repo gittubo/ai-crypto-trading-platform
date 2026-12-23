@@ -14,7 +14,8 @@ database refuses every buy, deposit, allocation and enablement for it.
 | New buys | refused by the executor, the venue adapter and the database |
 | A buy recorded but never sent | withdrawn by the next pass (`cancelled`, reason `entries_paused`) |
 | A sent buy the venue confirms it never received | closed (`rejected`, reason `not_placed`); never sent again |
-| A buy the venue had accepted | left to finish or expire; its later fills are labelled `pre-pause commitment` |
+| A buy the venue had accepted | left to finish or expire; its fills booked after the pause are labelled `pre-pause commitment` |
+| A buy being sent at that instant | refused by the venue (`rejected`, reason "the account's entries are paused") |
 | Stops, exits, take-profits, reconciliation | unchanged |
 | Holds on its versions | placed on every version in a paper-trading state; not released |
 | Allocations | may go down, not up |
@@ -25,7 +26,8 @@ manage them. The `unprotected_position` alert still fires when a stop is missing
 
 ## Before engaging
 
-1. The release with migrations `0039` and `0040` is deployed and the worker is running.
+1. The release with migrations `0039` and `0040` is deployed and the worker is running. Stop
+   the worker and the API before migrating: the migration locks every trading table.
 2. No alert is halting ([reconciliation](reconciliation.md)). A halt does not block the pause,
    but uncertain orders delay the end of the drain.
 

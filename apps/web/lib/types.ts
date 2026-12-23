@@ -641,7 +641,8 @@ export type PaperFill = {
   liquidity: string;
   filled_at: string;
   account_id: string;
-  /** "pre-pause commitment": a buy the venue took before its account was paused. */
+  /** "pre-pause commitment": the venue took the buy before its account was paused, and this
+   * fill was booked after. */
   label: string | null;
 };
 
