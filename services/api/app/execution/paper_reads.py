@@ -1,7 +1,8 @@
 """The account-scoped reads over the paper venue's book (design §2.1; plan PH-1).
 
-Read-only: nothing here writes. The venue has one account, ``legacy``, until its book is
-partitioned (PH-2).
+Read-only: nothing here writes. Every account-dependent read contains that account's
+orders and fills only (D-A7). The register says which account of the platform a venue
+account belongs to.
 
 The book holds orders and fills, not cash: opening balances are in the platform's own
 account snapshots. Reading them back from there would check the platform's figure against
@@ -27,7 +28,6 @@ from app.execution.capabilities import paper_capabilities
 from app.execution.paper import Now, _utcnow
 from app.execution.venue_faults import AnswerPoint, VenueFaults
 from app.execution.venue_reads import (
-    LEGACY_ACCOUNT,
     AssetBalance,
     Balances,
     ClosedOrder,
@@ -58,7 +58,7 @@ _BALANCES = f"""
     SELECT o.instrument,
            sum(CASE WHEN o.side = 'buy' THEN f.traded ELSE -f.traded END) AS held,
            sum(CASE WHEN o.side = 'sell' THEN o.reserved ELSE 0 END) AS locked
-    FROM ({_ORDERS}) o
+    FROM ({_ORDERS} WHERE o.account_id = :account) o
     CROSS JOIN LATERAL (SELECT coalesce(sum(quantity), 0) AS traded FROM paper_venue_fills
                         WHERE client_order_id = o.client_order_id) f
     GROUP BY o.instrument
@@ -66,7 +66,7 @@ _BALANCES = f"""
 _FILLS = """
     SELECT f.*, o.instrument, o.side FROM paper_venue_fills f
     JOIN paper_venue_orders o ON o.client_order_id = f.client_order_id
-    WHERE f.client_order_id = ANY(:ids) ORDER BY f.bar_open_time, f.id
+    WHERE f.client_order_id = ANY(:ids) AND f.account_id = :account ORDER BY f.bar_open_time, f.id
 """
 
 
@@ -172,28 +172,37 @@ class PaperReads:
             yield bound, conn
 
     async def balances(self, account: VenueAccount) -> Reading[Balances]:
-        _known(account)
+        owner = await self._owner(account)
         at = self._data_time()
-        return self._reading(self._seen("balances", _balances(await self._rows(_BALANCES))), at)
+        return self._reading(
+            self._seen("balances", _balances(await self._rows(_BALANCES, account=owner))), at
+        )
 
     async def open_orders(self, account: VenueAccount) -> Reading[tuple[OrderReport, ...]]:
-        _known(account)
+        owner = await self._owner(account)
         at = self._data_time()
-        rows = await self._rows(_ORDERS + " WHERE o.status = 'open' ORDER BY o.id")
+        rows = await self._rows(
+            _ORDERS + " WHERE o.account_id = :account AND o.status = 'open' ORDER BY o.id",
+            account=owner,
+        )
         return self._reading(self._seen("open_orders", tuple(_order(r) for r in rows)), at)
 
     async def lookup(
         self, account: VenueAccount, client_order_id: str
     ) -> Reading[OrderReport | None]:
-        _known(account)
+        owner = await self._owner(account)
         at = self._data_time()
-        rows = await self._rows(_ORDERS + " WHERE o.client_order_id = :c", c=client_order_id)
+        rows = await self._rows(
+            _ORDERS + " WHERE o.account_id = :account AND o.client_order_id = :c",
+            account=owner,
+            c=client_order_id,
+        )
         return self._reading(self._seen("lookup", _order(rows[0]) if rows else None), at)
 
     async def order_history(
         self, account: VenueAccount, since: datetime
     ) -> Reading[tuple[ClosedOrder, ...]]:
-        _known(account)
+        owner = await self._owner(account)
         ensure_utc(since)
         at = self._data_time()
         async with self._connection() as conn:
@@ -201,14 +210,14 @@ class PaperReads:
             orders = (
                 await conn.execute(
                     text(
-                        _ORDERS + " WHERE o.status <> 'open' AND o.updated_at >= :since "
-                        "ORDER BY o.updated_at, o.id"
+                        _ORDERS + " WHERE o.account_id = :account AND o.status <> 'open' "
+                        "AND o.updated_at >= :since ORDER BY o.updated_at, o.id"
                     ),
-                    {"since": since},
+                    {"since": since, "account": owner},
                 )
             ).all()
             fills: dict[str, list[FillReport]] = {o.client_order_id: [] for o in orders}
-            for row in await conn.execute(text(_FILLS), {"ids": list(fills)}):
+            for row in await conn.execute(text(_FILLS), {"ids": list(fills), "account": owner}):
                 fills[row.client_order_id].append(_fill(row))
         value = tuple(
             ClosedOrder(_order(o), self._seen("fills", tuple(fills[o.client_order_id])))
@@ -219,15 +228,15 @@ class PaperReads:
     async def fills(
         self, account: VenueAccount, client_order_id: str
     ) -> Reading[tuple[FillReport, ...]]:
-        _known(account)
+        owner = await self._owner(account)
         at = self._data_time()
-        rows = await self._rows(_FILLS, ids=[client_order_id])
+        rows = await self._rows(_FILLS, ids=[client_order_id], account=owner)
         return self._reading(self._seen("fills", tuple(_fill(r) for r in rows)), at)
 
     async def transfers(
         self, account: VenueAccount, since: datetime
     ) -> Reading[tuple[Transfer, ...]]:
-        _known(account)
+        await self._owner(account)
         raise TransfersNotReadableError("the paper venue does not expose transfers")
 
     async def server_time(self) -> Reading[datetime]:
@@ -238,6 +247,20 @@ class PaperReads:
         """The simulated venue is never down; if its database is, this raises."""
         await self._rows("SELECT 1")
         return self._reading(self._seen("venue_status", VenueCondition.NORMAL), self._now())
+
+    async def _owner(self, account: VenueAccount) -> str:
+        """The platform account that ``account`` belongs to, or a refusal."""
+        rows = (
+            await self._rows(
+                "SELECT account_id FROM paper_accounts WHERE venue_account = :name",
+                name=account.name,
+            )
+            if isinstance(account, VenueAccount)
+            else []
+        )
+        if not rows:
+            raise UnknownVenueAccountError(f"the paper venue has no account {account!r}")
+        return str(rows[0].account_id)
 
     def _data_time(self) -> datetime:
         return self._now() if self._as_of is None else self._as_of
@@ -259,8 +282,3 @@ class PaperReads:
     async def _rows(self, sql: str, **params: Any) -> list[Any]:
         async with self._connection() as conn:
             return list(await conn.execute(text(sql), params))
-
-
-def _known(account: VenueAccount) -> None:
-    if account != LEGACY_ACCOUNT:
-        raise UnknownVenueAccountError(f"the paper venue has no account {account!r}")

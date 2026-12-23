@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from app.contracts.intents import TradeIntent
 from app.core.safety import TradingMode
 from app.execution.adapter import OrderRefusedError
+from app.execution.cycle import Desk as CycleDesk
 from app.execution.cycle import ExecutionCycle
 from app.execution.executor import Executor, NotExecutableError, StoredOrder
 from app.execution.paper import PaperVenue
@@ -177,7 +178,7 @@ class Sequence:
         self.log: list[str] = []
 
     def executor(self, **link: Any) -> tuple[Executor, PaperVenue]:
-        venue = PaperVenue(self.engine, now=self.clock)
+        venue = PaperVenue(self.engine, "legacy", now=self.clock)
         return Executor(
             self.engine, Link(venue, **link), mode=TradingMode.PAPER, now=self.clock
         ), venue
@@ -185,7 +186,7 @@ class Sequence:
     async def cycle(self, **link: Any) -> None:
         ex, venue = self.executor(**link)
         try:
-            await ExecutionCycle(ex, venue).run()
+            await ExecutionCycle([CycleDesk(ex, venue)]).run()
         except CrashError:
             self.log.append("crashed")
 

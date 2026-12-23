@@ -26,12 +26,13 @@ from typing import Any, Final
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.core import accounts
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, get_logger
 from app.core.safety import TradingMode
 from app.db.session import create_engine
 from app.execution.accounting import BASIS, VersionPnl, pnl_by_version
-from app.execution.cycle import KIND, CycleReport, ExecutionCycle, minute_key
+from app.execution.cycle import KIND, CycleReport, Desk, ExecutionCycle, minute_key
 from app.execution.executor import Executor
 from app.execution.notify import Notifier, notifier_from
 from app.execution.paper import PaperVenue
@@ -65,14 +66,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def cycle_for(engine: AsyncEngine, notifier: Notifier | None) -> ExecutionCycle:
-    venue = PaperVenue(engine)
-    return ExecutionCycle(Executor(engine, venue, mode=TradingMode.PAPER), venue, notifier=notifier)
+async def cycle_for(engine: AsyncEngine, notifier: Notifier | None) -> ExecutionCycle:
+    """One desk per registered account, inert ones included: nothing trades there, and an
+    order that turned up all the same would be found."""
+    async with engine.connect() as conn:
+        registered = await accounts.registered(conn)
+    desks = []
+    for account in registered:
+        venue = PaperVenue(engine, account.account_id)
+        desks.append(Desk(Executor(engine, venue, mode=TradingMode.PAPER), venue))
+    return ExecutionCycle(desks, notifier=notifier)
 
 
 def handlers(notifier: Notifier | None) -> dict[str, Handler]:
     async def run_cycle(engine: AsyncEngine, _: Mapping[str, Any]) -> None:
-        await cycle_for(engine, notifier).run()
+        await (await cycle_for(engine, notifier)).run()
 
     return {KIND: run_cycle}
 
@@ -139,7 +147,7 @@ async def _run(args: argparse.Namespace, settings: Settings) -> int:
             return 0
         notifier = notifier_from(settings)
         if args.command == "once":
-            print(_report(await cycle_for(engine, notifier).run()))
+            print(_report(await (await cycle_for(engine, notifier)).run()))
             return 0
         worker = Worker(
             engine,

@@ -51,7 +51,7 @@ def on_reads(env: REnv, step: Step, clock: Clock = AFTER) -> Any:
     async def go() -> Any:
         engine = create_async_engine(env.url)
         try:
-            venue = PaperVenue(engine, now=clock)
+            venue = PaperVenue(engine, "legacy", now=clock)
             return await step(PaperReads(engine, clock_skew_max=ZERO, now=clock), venue)
         finally:
             await engine.dispose()

@@ -33,6 +33,12 @@ class ExecutionAdapter(Protocol):
     def name(self) -> str: ...
 
     @property
+    def account_id(self) -> str:
+        """The one account this adapter trades for. Everything it places, finds, cancels or
+        reports is that account's (D-A7), as with an exchange key of a sub-account."""
+        ...
+
+    @property
     def live(self) -> bool:
         """True if orders reach a real market. Always False in this build."""
         ...
@@ -54,11 +60,12 @@ class ExecutionAdapter(Protocol):
         ...
 
     async def open_orders(self) -> list[VenueOrder]:
-        """Every order the venue is still working, ours or not (reconciliation, slice D)."""
+        """Every order the venue is still working for the account, ours or not
+        (reconciliation, slice D)."""
         ...
 
     async def holdings(self) -> dict[str, Decimal]:
-        """The base-asset quantity the venue holds for us, per instrument traded: what its
+        """The base-asset quantity the venue holds for the account, per instrument traded: what its
         fills bought less what they sold. Instruments at zero may be left out."""
         ...
 

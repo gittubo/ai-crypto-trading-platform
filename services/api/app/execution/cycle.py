@@ -1,6 +1,10 @@
 """The execution cycle (ADR 0010 §13, slice E): one pass of paper execution, run by the
 execution worker once a minute.
 
+Steps 1 to 4 run for each paper account in turn, then step 5 once for all versions, then
+steps 6 and 7 for each account (D-A8). What fails in one account's steps ends that account's
+pass only. The kill switch and a halting alert stop both, whichever account raised it (G9).
+
 In order:
 
 1. the paper venue matches open orders against closed bars;
@@ -18,14 +22,15 @@ In order:
 Steps 4 and 6 place orders. A halt (kill switch, or an alert awaiting the owner) skips what
 it does not allow for this pass, and it is not an error. If the monitor fails, step 6 is
 skipped (no entry goes ahead without a completed monitor pass) but marking still runs,
-and the error is raised at the end. Any other failure stops the pass where it is: later
-steps do not run, alerts are still delivered, and the error is raised for the job record.
+and the error is raised at the end. Any other failure stops the account's pass where it is:
+its later steps do not run, alerts are still delivered, and the first error is raised for
+the job record.
 Each step is idempotent, so the next pass takes up where this one stopped.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Final
@@ -53,18 +58,21 @@ log = get_logger(__name__)
 # Only the newest: an older entry's position was closed before this one opened.
 _TO_PROTECT: Final = (
     "SELECT e.client_order_id FROM (SELECT DISTINCT ON (instrument) id, client_order_id, "
-    "instrument FROM orders WHERE venue = :venue AND purpose = 'decision' AND side = 'buy' "
-    "AND filled_quantity > 0 ORDER BY instrument, id DESC) e "
+    "instrument FROM orders WHERE venue = :venue AND account_id = :account "
+    "AND purpose = 'decision' AND side = 'buy' AND filled_quantity > 0 "
+    "ORDER BY instrument, id DESC) e "
     "WHERE (SELECT coalesce(sum(CASE WHEN o.side = 'buy' THEN f.quantity ELSE -f.quantity END), "
-    "0) FROM fills f JOIN orders o ON o.id = f.order_id WHERE o.instrument = e.instrument) "
+    "0) FROM fills f JOIN orders o ON o.id = f.order_id WHERE o.instrument = e.instrument "
+    "AND o.account_id = :account) "
     "> (SELECT coalesce(sum(s.quantity - s.filled_quantity), 0) FROM orders s "
-    "WHERE s.instrument = e.instrument AND s.side = 'sell' "
+    "WHERE s.instrument = e.instrument AND s.account_id = :account AND s.side = 'sell' "
     "AND s.state NOT IN ('filled', 'cancelled', 'rejected', 'expired')) "
     "OR EXISTS (SELECT 1 FROM orders c WHERE c.parent_order_id = e.id "
     "AND c.state = 'pending_submit' AND c.submit_attempts = 0) ORDER BY e.id"
 )
 _TO_EXECUTE: Final = (
-    "SELECT r.id FROM risk_checks r WHERE r.outcome = 'approved' AND r.expires_at > :now "
+    "SELECT r.id FROM risk_checks r WHERE r.account_id = :account "
+    "AND r.outcome = 'approved' AND r.expires_at > :now "
     "AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.risk_check_id = r.id) ORDER BY r.id"
 )
 
@@ -86,45 +94,53 @@ class CycleReport:
     halted: str | None = None
 
 
+@dataclass
+class Desk:
+    """One account's executor and the venue it trades on. ``stopped`` is set for the rest of
+    a pass once a step failed, ``halted`` once a halt stopped one."""
+
+    executor: Executor
+    venue: PaperVenue
+    stopped: bool = False
+    halted: bool = False
+
+    @property
+    def account_id(self) -> str:
+        return self.executor.adapter.account_id
+
+
 class ExecutionCycle:
-    def __init__(
-        self,
-        executor: Executor,
-        venue: PaperVenue,
-        *,
-        notifier: Notifier | None = None,
-    ) -> None:
-        self.executor = executor
-        self.venue = venue
+    def __init__(self, desks: Sequence[Desk], *, notifier: Notifier | None = None) -> None:
+        """``desks`` holds one desk per paper account, in the order their passes run."""
+        if not desks:
+            raise ValueError("a cycle needs at least one account")
+        self.desks = desks
         self.notifier = notifier
 
     @property
     def _engine(self) -> AsyncEngine:
-        return self.executor.engine
+        return self.desks[0].executor.engine
 
     async def run(self) -> CycleReport:
-        require_paper(self.executor.adapter, self.executor.mode)
+        for desk in self.desks:
+            require_paper(desk.executor.adapter, desk.executor.mode)
+            desk.stopped = desk.halted = False
         report = CycleReport()
-        error: Exception | None = None
-        try:
-            report.matched = await self.venue.match()
-            reconciled = await Reconciler(self.executor).run()
-            report.synced, report.findings = reconciled.synced, len(reconciled.findings)
-            report.applied = await self._apply()
-            await self._placing(report, self._protect)
+        errors: list[Exception] = []
+        for desk in self.desks:
+            await self._step(desk, errors, self._settle(desk, report))
+        if any(not d.stopped for d in self.desks):
             try:
                 await self._monitor(report)
             except Exception as exc:
-                error = exc
+                errors.append(exc)
                 log.error("monitor_failed", error=type(exc).__name__)
-            else:
-                await self._placing(report, self._execute)
-            report.marked = await self._mark()
-        except Exception as exc:
-            error = exc
+            for desk in self.desks:
+                if not desk.stopped:
+                    await self._step(desk, errors, self._trade(desk, report))
         if self.notifier is not None:
             report.delivered = await deliver_pending(
-                self._engine, self.notifier, now=self.executor.now
+                self._engine, self.notifier, now=self.desks[0].executor.now
             )
         log.info(
             "execution_cycle",
@@ -139,39 +155,71 @@ class ExecutionCycle:
             marked=report.marked,
             delivered=report.delivered,
             halted=report.halted is not None,
-            failed=None if error is None else type(error).__name__,
+            failed=[type(e).__name__ for e in errors] or None,
         )
-        if error is not None:
-            raise error
+        if errors:
+            raise errors[0]
         return report
 
+    async def _step(self, desk: Desk, errors: list[Exception], step: Awaitable[None]) -> None:
+        """Run part of one account's pass; a failure ends that pass and no other."""
+        try:
+            await step
+        except Exception as exc:
+            desk.stopped = True
+            errors.append(exc)
+            log.error("account_pass_failed", account=desk.account_id, error=type(exc).__name__)
+
+    async def _settle(self, desk: Desk, report: CycleReport) -> None:
+        """Steps 1 to 4: what the venue did, booked, and what is held, protected."""
+        report.matched += await desk.venue.match()
+        reconciled = await Reconciler(desk.executor).run()
+        report.synced += reconciled.synced
+        report.findings += len(reconciled.findings)
+        report.applied += await self._apply(desk)
+        await self._placing(desk, report, self._protect)
+
+    async def _trade(self, desk: Desk, report: CycleReport) -> None:
+        """Steps 6 and 7: new orders, only after a completed monitor pass, and the mark."""
+        if report.monitored:
+            await self._placing(desk, report, self._execute)
+        if await self._mark(desk):
+            report.marked = True
+
     async def _placing(
-        self, report: CycleReport, step: Callable[[CycleReport], Awaitable[None]]
+        self,
+        desk: Desk,
+        report: CycleReport,
+        step: Callable[[Desk, CycleReport], Awaitable[None]],
     ) -> None:
-        if report.halted is not None:
+        if desk.halted:
             return
         try:
-            await step(report)
+            await step(desk, report)
         except TradingHaltedError as exc:
-            report.halted = str(exc)
-            log.warning("execution_halted", reason=str(exc))
+            desk.halted = True
+            report.halted = report.halted or str(exc)
+            log.warning("execution_halted", account=desk.account_id, reason=str(exc))
 
-    async def _apply(self) -> int:
+    async def _apply(self, desk: Desk) -> int:
         total = 0
         while True:
             async with self._engine.begin() as conn:
-                n = await apply_fills(conn, accounts.LEGACY, limit=APPLY_BATCH)
+                n = await apply_fills(conn, desk.account_id, limit=APPLY_BATCH)
             total += n
             if n < APPLY_BATCH:
                 return total
 
-    async def _protect(self, report: CycleReport) -> None:
+    async def _protect(self, desk: Desk, report: CycleReport) -> None:
         async with self._engine.connect() as conn:
-            rows = await conn.execute(text(_TO_PROTECT), {"venue": self.executor.adapter.name})
+            rows = await conn.execute(
+                text(_TO_PROTECT),
+                {"venue": desk.executor.adapter.name, "account": desk.account_id},
+            )
             entries = [r.client_order_id for r in rows]
         for cid in entries:
             try:
-                report.protected += len(await self.executor.protect(cid))
+                report.protected += len(await desk.executor.protect(cid))
             except (NotExecutableError, ConcurrentOrderUpdateError) as exc:
                 report.skipped.append(f"protect {cid}: {exc}")
                 log.warning("protection_skipped", client_order_id=cid, reason=str(exc))
@@ -179,18 +227,20 @@ class ExecutionCycle:
     async def _monitor(self, report: CycleReport) -> None:
         async with self._engine.connect() as conn:
             principal = await system_principal(conn)
-        result = await run_monitor(self._engine, principal, now=self.executor.now())
+        result = await run_monitor(self._engine, principal, now=self.desks[0].executor.now())
         report.monitored = True
         report.unconfigured, report.held = result.unconfigured, result.held
 
-    async def _execute(self, report: CycleReport) -> None:
+    async def _execute(self, desk: Desk, report: CycleReport) -> None:
         async with self._engine.connect() as conn:
-            rows = await conn.execute(text(_TO_EXECUTE), {"now": self.executor.now()})
+            rows = await conn.execute(
+                text(_TO_EXECUTE), {"now": desk.executor.now(), "account": desk.account_id}
+            )
             checks = [r.id for r in rows]
         halted: str | None = None
         for check_id in checks:
             try:
-                await self.executor.execute(check_id)
+                await desk.executor.execute(check_id)
                 report.executed += 1
             except (NotExecutableError, ConcurrentOrderUpdateError) as exc:
                 report.skipped.append(f"risk check {check_id}: {exc}")
@@ -201,9 +251,11 @@ class ExecutionCycle:
         if halted is not None:
             raise TradingHaltedError(halted)
 
-    async def _mark(self) -> bool:
+    async def _mark(self, desk: Desk) -> bool:
         async with self._engine.begin() as conn:
-            return await mark(conn, accounts.LEGACY, now=self.executor.now()) is not None
+            if await accounts.entries_state(conn, desk.account_id) == accounts.INERT:
+                return False  # no balance until it is enabled: nothing to value
+            return await mark(conn, desk.account_id, now=desk.executor.now()) is not None
 
 
 def minute_key(now: datetime) -> str:

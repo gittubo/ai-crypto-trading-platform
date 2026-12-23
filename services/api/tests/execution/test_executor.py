@@ -92,6 +92,10 @@ class Flaky:
         return self.inner.name
 
     @property
+    def account_id(self) -> str:
+        return self.inner.account_id
+
+    @property
     def live(self) -> bool:
         return self.inner.live
 
@@ -145,7 +149,7 @@ def run(
     async def go() -> Any:
         engine = create_async_engine(env.url)
         try:
-            venue = PaperVenue(engine, now=clock)
+            venue = PaperVenue(engine, "legacy", now=clock)
             adapter = venue if wrap is None else wrap(venue)
             return await step(Executor(engine, adapter, mode=mode, now=clock), venue)
         finally:

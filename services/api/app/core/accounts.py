@@ -18,7 +18,9 @@ from typing import Final, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-LEGACY: Final = "legacy"
+from app.core import account_ids
+
+LEGACY: Final = account_ids.LEGACY
 PROTECTIVE_HALT: Final = "protective_halt"
 
 LEGACY_PROFILE: Final = "legacy_paper"
@@ -44,6 +46,23 @@ async def registered(conn: AsyncConnection) -> list[Account]:
         text("SELECT account_id, accounting_model FROM paper_accounts ORDER BY account_id")
     )
     return [Account(r.account_id, r.accounting_model) for r in rows]
+
+
+def scoped(account_id: str, key: str) -> str:
+    """The dedupe key of an alert about one account's trading. The legacy account's keys stay
+    as they always were, so an open alert is never raised twice nor an acknowledged one lost
+    (plan M9); any other account's name it, and no key of the legacy account starts so."""
+    return key if account_id == LEGACY else f"account:{account_id}:{key}"
+
+
+def of_key(key: str) -> str:
+    """The account whose alert has the ``scoped`` key ``key``."""
+    return key.split(":")[1] if key.startswith("account:") else LEGACY
+
+
+def about(account_id: str, subject: str) -> str:
+    """An alert's subject, naming the account unless it is the legacy one."""
+    return subject if account_id == LEGACY else f"account {account_id}: {subject}"
 
 
 # The locks each account holds on its own, in the order they are taken (D-A8).

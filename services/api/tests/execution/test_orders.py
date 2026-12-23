@@ -32,7 +32,7 @@ from app.execution.types import OrderRequest, OrderState, VenueFill, VenueOrder,
 D = Decimal
 S = OrderState
 T0 = datetime(2026, 12, 11, 12, tzinfo=UTC)
-CID = client_order_id("decision", "ab" * 32)
+CID = client_order_id("legacy", "decision", "ab" * 32)
 
 
 def order(**over: object) -> LocalOrder:
@@ -66,22 +66,22 @@ def test_client_order_ids_are_stable_uuids() -> None:
     assert CID == "a84c690f-1f6c-58c6-918b-ac1ba6dbd8be"
     assert uuid.UUID(CID).version == 5
     assert len(CID) == 36
-    assert client_order_id("decision", "ab" * 32) == CID
+    assert client_order_id("legacy", "decision", "ab" * 32) == CID
 
 
 def test_client_order_ids_differ_by_purpose_and_key() -> None:
     ids = {
-        client_order_id("decision", "k1"),
-        client_order_id("decision", "k2"),
-        client_order_id("stop", "k1"),
-        client_order_id("take_profit", "k1"),
+        client_order_id("legacy", "decision", "k1"),
+        client_order_id("legacy", "decision", "k2"),
+        client_order_id("legacy", "stop", "k1"),
+        client_order_id("legacy", "take_profit", "k1"),
     }
     assert len(ids) == 4
 
 
 def test_client_order_id_needs_a_key() -> None:
     with pytest.raises(ValueError):
-        client_order_id("decision", "")
+        client_order_id("legacy", "decision", "")
 
 
 # -- sending ----------------------------------------------------------------------------

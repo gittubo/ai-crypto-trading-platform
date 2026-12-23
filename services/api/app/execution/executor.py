@@ -11,6 +11,9 @@
    still go through (ADR 0010 §10a);
 4. the order is written ahead (``pending_submit``), the send is counted, then it is sent.
 
+An executor works for the one account its adapter trades for, and refuses any other
+account's approval or order (D-A7).
+
 A buy is neither recorded nor sent while its account's entries are closed (D-A4). One
 recorded before a pause and never sent is withdrawn; one sent, that the venue confirms it
 never received, ends as ``rejected / not_placed``. A buy the venue accepted is left alone.
@@ -86,6 +89,10 @@ def _utcnow() -> datetime:
 
 class NotExecutableError(Exception):
     """The approval cannot be acted on: rejected, expired or no longer matching."""
+
+
+class WrongAccountError(NotExecutableError):
+    """The approval or order is another account's; its own executor deals with it."""
 
 
 class ConcurrentOrderUpdateError(Exception):
@@ -365,6 +372,12 @@ class Executor:
         self.mode = mode
         self.now = now
 
+    def _require_own(self, account_id: str) -> None:
+        if account_id != self.adapter.account_id:
+            raise WrongAccountError(
+                f"account {account_id} is not the adapter's, {self.adapter.account_id}"
+            )
+
     async def execute(self, check_id: int) -> StoredOrder:
         """The order for approval ``check_id``: recorded, then sent. Idempotent: asking
         again returns the order already made for it."""
@@ -394,6 +407,7 @@ class Executor:
                     {"d": check.decision_id},
                 )
             ).one()
+            self._require_own(decision.account_id)
             intent = _intent(decision)
             if (intent.action, intent.instrument) != (check.action, check.instrument):
                 raise NotExecutableError("the approval is for another action or instrument")
@@ -444,7 +458,7 @@ class Executor:
                 raise NotExecutableError(f"nothing is held in {intent.instrument}")
 
         request = OrderRequest(
-            client_order_id=client_order_id("decision", intent.decision_key),
+            client_order_id=client_order_id(decision.account_id, "decision", intent.decision_key),
             instrument=intent.instrument,
             side=intent.side,
             order_type="market",
@@ -554,6 +568,7 @@ class Executor:
             entry = await get_order(conn, entry_client_order_id)
             if entry is None:
                 raise LookupError(f"order {entry_client_order_id} not found")
+            self._require_own(entry.account_id)
             if entry.purpose != "decision" or entry.request.side != "buy":
                 raise NotExecutableError("only an entry is protected")
             instrument = entry.request.instrument
@@ -629,7 +644,7 @@ class Executor:
         return position.stop_price, take_profit
 
     def _key(self, pattern: str, instrument: str) -> str:
-        return _key_for(pattern, self.adapter.name, instrument)
+        return _key_for(pattern, self.adapter.account_id, self.adapter.name, instrument)
 
     async def _venue_agrees(self, instrument: str, held: Decimal) -> None:
         """Fail closed unless the venue's working sells and holdings in ``instrument`` are
@@ -664,11 +679,15 @@ class Executor:
             rows = await conn.execute(
                 text(
                     "SELECT client_order_id, instrument, side, state, quantity, filled_quantity, "
-                    "submit_attempts FROM orders WHERE client_order_id = ANY(:ids) "
-                    "OR (instrument = :i AND side = 'sell' "
-                    "AND state NOT IN ('filled', 'cancelled', 'rejected', 'expired'))"
+                    "submit_attempts FROM orders WHERE account_id = :a "
+                    "AND (client_order_id = ANY(:ids) OR (instrument = :i AND side = 'sell' "
+                    "AND state NOT IN ('filled', 'cancelled', 'rejected', 'expired')))"
                 ),
-                {"ids": [v.client_order_id for v in working], "i": instrument},
+                {
+                    "ids": [v.client_order_id for v in working],
+                    "i": instrument,
+                    "a": self.adapter.account_id,
+                },
             )
             local = {r.client_order_id: r for r in rows}
         at_venue = {v.client_order_id: v for v in working}
@@ -788,7 +807,7 @@ class Executor:
                 conn,
                 principal,
                 kind="protection_failed",
-                subject=subject[: alerts.MAX_SUBJECT],
+                subject=accounts.about(self.adapter.account_id, subject)[: alerts.MAX_SUBJECT],
                 detail=detail[: alerts.MAX_DETAIL],
                 dedupe_key=self._key(key, instrument)[: alerts.MAX_KEY],
                 now=now,
@@ -840,7 +859,7 @@ class Executor:
             key = entry.client_order_id
             if generation:
                 key = f"{key}#{generation}"
-            stop_id = client_order_id("stop", key)
+            stop_id = client_order_id(entry.account_id, "stop", key)
             legs: list[tuple[str, str, Decimal | None, Decimal | None, str | None]] = [
                 ("stop", stop_id, None, stop_price, None)
             ]
@@ -848,7 +867,7 @@ class Executor:
                 legs.append(
                     (
                         "take_profit",
-                        client_order_id("take_profit", entry.client_order_id),
+                        client_order_id(entry.account_id, "take_profit", entry.client_order_id),
                         take_profit,
                         None,
                         stop_id,
@@ -943,6 +962,7 @@ class Executor:
             order = await get_order(conn, client_order_id)
         if order is None:
             raise LookupError(f"order {client_order_id} not found")
+        self._require_own(order.account_id)
         local = order.local
         if local.state is OrderState.PENDING_SUBMIT and local.submit_attempts == 0:
             return await self._send(order)  # recorded, never sent
@@ -1138,14 +1158,17 @@ class Executor:
             conn,
             await system_principal(conn),
             kind="stop_gapped",
-            subject=f"{order.request.instrument}: a stop filled below its stop price"[
-                : alerts.MAX_SUBJECT
-            ],
+            subject=accounts.about(
+                order.account_id,
+                f"{order.request.instrument}: a stop filled below its stop price",
+            )[: alerts.MAX_SUBJECT],
             detail=(
                 f"stop {order.client_order_id} at {stop} filled {fill.quantity} at "
                 f"{fill.price}; with modelled costs it would fill at {expected}"
             )[: alerts.MAX_DETAIL],
-            dedupe_key=f"stop_gap:{order.client_order_id}"[: alerts.MAX_KEY],
+            dedupe_key=accounts.scoped(order.account_id, f"stop_gap:{order.client_order_id}")[
+                : alerts.MAX_KEY
+            ],
             now=self.now(),
         )
 
@@ -1176,7 +1199,7 @@ async def _open_alert(conn: AsyncConnection, dedupe_key: str) -> bool:
 
 ProtectionStatus = Literal["protected", "pending", "unprotected", "unverified", "legacy_managed"]
 # Open alerts that mean our own records may be wrong: no position is reported protected
-# while one is open (ADR 0010 §10a).
+# while one of its account's is open (ADR 0010 §10a, D-A8).
 DOUBT_KINDS: Final = frozenset(
     {"order_mismatch", "unknown_venue_order", "holdings_mismatch", "reconciliation_failed"}
 )
@@ -1253,23 +1276,24 @@ async def protection_report(conn: AsyncConnection, venue: str) -> list[Protectio
         ),
         {"doubt": sorted(DOUBT_KINDS)},
     )
-    failed: dict[str, str] = {}
-    general: str | None = None
+    failed: dict[tuple[str, str], str] = {}
+    general: dict[str, str] = {}
     for a in open_alerts:
         if a.kind in DOUBT_KINDS:
-            general = general or f"{a.kind}: {a.subject}"
+            general.setdefault(accounts.of_key(a.dedupe_key), f"{a.kind}: {a.subject}")
             continue
-        for _, instrument in held:
+        for position in held:
+            account_id, instrument = position
             keys = (
-                _key_for(REJECTED_KEY, venue, instrument),
-                _key_for(UNVERIFIED_KEY, venue, instrument),
+                _key_for(REJECTED_KEY, account_id, venue, instrument),
+                _key_for(UNVERIFIED_KEY, account_id, venue, instrument),
             )
             if a.dedupe_key in keys:
-                failed.setdefault(instrument, f"protection_failed: {a.subject}")
+                failed.setdefault(position, f"protection_failed: {a.subject}")
     report = []
     for key, quantity in held.items():
         account_id, instrument = key
-        doubt = general or failed.get(instrument)
+        doubt = general.get(account_id) or failed.get(key)
         c, p = covered.get(key, Decimal(0)), pending.get(key, Decimal(0))
         report.append(
             Protection(
@@ -1288,5 +1312,5 @@ async def protection_report(conn: AsyncConnection, venue: str) -> list[Protectio
     return report
 
 
-def _key_for(pattern: str, venue: str, instrument: str) -> str:
-    return pattern.format(venue=venue, instrument=instrument)
+def _key_for(pattern: str, account_id: str, venue: str, instrument: str) -> str:
+    return accounts.scoped(account_id, pattern.format(venue=venue, instrument=instrument))

@@ -4,6 +4,8 @@ It implements ``ExecutionAdapter`` and keeps its own book (``paper_venue_orders`
 ``paper_venue_fills``), which local order state is reconciled against exactly as it would
 be against a real exchange. It sends nothing anywhere and holds no keys.
 
+* One ``PaperVenue`` serves one account and sees nothing of another (D-A7). Client order ids
+  are unique across the whole book: one that another account used is refused.
 * ``place`` is idempotent on the client order id. An order cannot trade on a bar that
   opened before it reached the venue: its ``not_before`` moves up to the next bar boundary.
 * ``match`` applies every closed bar since the last one applied to each open order, through
@@ -136,15 +138,17 @@ def _same_order(row: Any, request: OrderRequest) -> bool:
     )
 
 
-_SELECT = "SELECT * FROM paper_venue_orders WHERE client_order_id = :c"
+_SELECT = "SELECT * FROM paper_venue_orders WHERE client_order_id = :c AND account_id = :a"
 
 
 class PaperVenue:
-    """The simulated exchange. ``now`` is the venue's clock; ``faults`` is for tests only."""
+    """The simulated exchange, for one account. ``now`` is the venue's clock; ``faults``
+    is for tests only."""
 
     def __init__(
         self,
         engine: AsyncEngine,
+        account_id: str,
         *,
         provider: str = PROVIDER,
         interval: Interval = MATCH_INTERVAL,
@@ -153,6 +157,7 @@ class PaperVenue:
         faults: VenueFaults | None = None,
     ) -> None:
         self.engine = engine
+        self._account_id = account_id
         self.provider = provider
         self.interval = interval
         self.participation = participation
@@ -168,6 +173,10 @@ class PaperVenue:
         return VENUE
 
     @property
+    def account_id(self) -> str:
+        return self._account_id
+
+    @property
     def live(self) -> bool:
         return False
 
@@ -180,8 +189,9 @@ class PaperVenue:
     async def _place(self, request: OrderRequest) -> VenueOrder:
         now = self.now()
         cid = request.client_order_id
+        mine = {"c": cid, "a": self._account_id}
         async with self.engine.begin() as conn:
-            existing = (await conn.execute(text(_SELECT), {"c": cid})).one_or_none()
+            existing = (await conn.execute(text(_SELECT), mine)).one_or_none()
             if existing is not None:
                 if not _same_order(existing, request):
                     raise OrderRefusedError(
@@ -202,10 +212,8 @@ class PaperVenue:
                     "the order expires before it could trade",
                     code=PaperRefusal.EXPIRES_BEFORE_TRADING,
                 )
-            if (
-                request.side == "buy"
-                and await accounts.entries_state(conn, accounts.LEGACY) != accounts.OPEN
-            ):
+            entries = await accounts.entries_state(conn, self._account_id)
+            if entries == accounts.INERT or (request.side == "buy" and entries != accounts.OPEN):
                 raise OrderRefusedError(
                     "the account's entries are paused", code=PaperRefusal.ENTRIES_PAUSED
                 )
@@ -222,8 +230,7 @@ class PaperVenue:
                     "ON CONFLICT (client_order_id) DO NOTHING"
                 ),
                 {
-                    # The venue has one account until its book is kept per account (PH-2B).
-                    "account": accounts.LEGACY,
+                    "account": self._account_id,
                     "c": cid,
                     "v": f"paper-{cid}",
                     "i": request.instrument,
@@ -239,8 +246,9 @@ class PaperVenue:
                     "oco": request.one_cancels_other,
                 },
             )
-            row = (await conn.execute(text(_SELECT), {"c": cid})).one()
-        if not _same_order(row, request):  # a concurrent place with the same id won
+            row = (await conn.execute(text(_SELECT), mine)).one_or_none()
+        # Another account has the id, or a concurrent place with the same id won.
+        if row is None or not _same_order(row, request):
             raise OrderRefusedError(
                 "the client order id is already used by another order",
                 code=PaperRefusal.CLIENT_ORDER_ID_REUSED,
@@ -249,7 +257,9 @@ class PaperVenue:
 
     async def lookup(self, client_order_id: str) -> VenueOrder | None:
         async with self.engine.connect() as conn:
-            row = (await conn.execute(text(_SELECT), {"c": client_order_id})).one_or_none()
+            row = (
+                await conn.execute(text(_SELECT), {"c": client_order_id, "a": self._account_id})
+            ).one_or_none()
         found = None if row is None else _venue(row)
         return found if self._faults is None else self._faults.alter("lookup", found)
 
@@ -263,7 +273,10 @@ class PaperVenue:
         now = self.now()
         async with self.engine.begin() as conn:
             row = (
-                await conn.execute(text(_SELECT + " FOR UPDATE"), {"c": client_order_id})
+                await conn.execute(
+                    text(_SELECT + " FOR UPDATE"),
+                    {"c": client_order_id, "a": self._account_id},
+                )
             ).one_or_none()
             if row is None:
                 raise OrderRefusedError("no such order", code=PaperRefusal.NO_SUCH_ORDER)
@@ -285,9 +298,9 @@ class PaperVenue:
             rows = await conn.execute(
                 text(
                     "SELECT * FROM paper_venue_fills WHERE client_order_id = :c "
-                    "ORDER BY bar_open_time"
+                    "AND account_id = :a ORDER BY bar_open_time"
                 ),
-                {"c": client_order_id},
+                {"c": client_order_id, "a": self._account_id},
             )
             return [
                 VenueFill(
@@ -305,7 +318,11 @@ class PaperVenue:
     async def open_orders(self) -> list[VenueOrder]:
         async with self.engine.connect() as conn:
             rows = await conn.execute(
-                text("SELECT * FROM paper_venue_orders WHERE status = 'open' ORDER BY id")
+                text(
+                    "SELECT * FROM paper_venue_orders WHERE status = 'open' "
+                    "AND account_id = :a ORDER BY id"
+                ),
+                {"a": self._account_id},
             )
             return [_venue(r) for r in rows]
 
@@ -316,19 +333,25 @@ class PaperVenue:
                     "SELECT o.instrument, sum(CASE WHEN o.side = 'buy' THEN f.quantity "
                     "ELSE -f.quantity END) AS held FROM paper_venue_fills f "
                     "JOIN paper_venue_orders o ON o.client_order_id = f.client_order_id "
-                    "GROUP BY o.instrument ORDER BY o.instrument"
-                )
+                    "WHERE o.account_id = :a GROUP BY o.instrument ORDER BY o.instrument"
+                ),
+                {"a": self._account_id},
             )
             return {r.instrument: r.held for r in rows}
 
     async def match(self) -> int:
-        """Apply every closed bar to every open order. Returns the number of fills made."""
+        """Apply every closed bar to every open order of the account. Returns the number of
+        fills made."""
         now = self.now()
         async with self.engine.connect() as conn:
             ids = [
                 r.id
                 for r in await conn.execute(
-                    text("SELECT id FROM paper_venue_orders WHERE status = 'open' ORDER BY id")
+                    text(
+                        "SELECT id FROM paper_venue_orders WHERE status = 'open' "
+                        "AND account_id = :a ORDER BY id"
+                    ),
+                    {"a": self._account_id},
                 )
             ]
         made = 0
@@ -376,7 +399,10 @@ class PaperVenue:
     async def _check_pair(self, conn: AsyncConnection, request: OrderRequest) -> None:
         """A take profit pairs only with an untouched open stop on the same position."""
         stop = (
-            await conn.execute(text(_SELECT + " FOR UPDATE"), {"c": request.one_cancels_other})
+            await conn.execute(
+                text(_SELECT + " FOR UPDATE"),
+                {"c": request.one_cancels_other, "a": self._account_id},
+            )
         ).one_or_none()
         if (
             stop is None

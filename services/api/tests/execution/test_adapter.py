@@ -17,6 +17,7 @@ from app.execution.types import OrderRequest, VenueFill, VenueOrder
 class FakeAdapter:
     live: bool
     name: str = "fake"
+    account_id: str = "legacy"
 
     async def place(self, request: OrderRequest) -> VenueOrder:
         raise NotImplementedError

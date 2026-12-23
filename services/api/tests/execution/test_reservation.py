@@ -140,7 +140,9 @@ def test_the_executor_rechecks_expiry_when_it_records_the_order(ready: REnv) -> 
     async def go() -> None:
         engine = create_async_engine(ready.url)
         try:
-            ex = Executor(engine, PaperVenue(engine, now=clock), mode=TradingMode.PAPER, now=clock)
+            ex = Executor(
+                engine, PaperVenue(engine, "legacy", now=clock), mode=TradingMode.PAPER, now=clock
+            )
             await ex.execute(check_id)
         finally:
             await engine.dispose()
@@ -167,7 +169,10 @@ def test_the_executor_records_an_order_only_under_the_reservation_lock(ready: RE
         engine = create_async_engine(ready.url)
         try:
             ex = Executor(
-                engine, PaperVenue(engine, now=Clock()), mode=TradingMode.PAPER, now=Clock()
+                engine,
+                PaperVenue(engine, "legacy", now=Clock()),
+                mode=TradingMode.PAPER,
+                now=Clock(),
             )
             async with engine.connect() as gate, engine.connect() as probe:
                 await gate.begin()

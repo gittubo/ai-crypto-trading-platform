@@ -58,7 +58,7 @@ def on_venue(env: REnv, step: Callable[[PaperVenue], Awaitable[Any]], clock: Clo
     async def go() -> Any:
         engine = create_async_engine(env.url)
         try:
-            return await step(PaperVenue(engine, now=clock))
+            return await step(PaperVenue(engine, "legacy", now=clock))
         finally:
             await engine.dispose()
 

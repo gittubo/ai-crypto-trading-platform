@@ -1,5 +1,6 @@
 """Reconciliation (ADR 0010 §11, slice D2): local state against the venue's, which is
-authoritative for orders, fills and holdings.
+authoritative for orders, fills and holdings, for the one account its adapter trades for
+(D-A8).
 
 One pass:
 
@@ -29,6 +30,7 @@ from typing import Final
 
 from sqlalchemy import text
 
+from app.core import accounts
 from app.core.logging import get_logger
 from app.execution.accounting import system_principal
 from app.execution.adapter import require_paper
@@ -41,7 +43,7 @@ UNPROTECTED_GRACE: Final = timedelta(minutes=10)
 log = get_logger(__name__)
 
 _WORKING: Final = (
-    "SELECT client_order_id FROM orders WHERE venue = :venue "
+    "SELECT client_order_id FROM orders WHERE venue = :venue AND account_id = :account "
     "AND state NOT IN ('filled', 'cancelled', 'rejected', 'expired') "
     # One never sent is the executor's to send, unless it is a buy of a paused account: no
     # pass sends it any more, so syncing it withdraws it, and the drain can end (plan M3).
@@ -53,13 +55,14 @@ _WORKING: Final = (
 _HELD: Final = (
     "SELECT o.instrument, sum(CASE WHEN o.side = 'buy' THEN f.quantity ELSE -f.quantity END) "
     "AS held FROM fills f JOIN orders o ON o.id = f.order_id WHERE o.venue = :venue "
-    "GROUP BY o.instrument"
+    "AND o.account_id = :account GROUP BY o.instrument"
 )
 _UNPROTECTED: Final = (
     "SELECT o.instrument, max(f.filled_at) AS since FROM fills f "
     "JOIN orders o ON o.id = f.order_id WHERE o.venue = :venue AND o.side = 'buy' "
-    "AND o.instrument = ANY(:held) AND NOT EXISTS (SELECT 1 FROM orders s "
-    "WHERE s.venue = :venue AND s.instrument = o.instrument AND s.purpose = 'stop' "
+    "AND o.account_id = :account AND o.instrument = ANY(:held) "
+    "AND NOT EXISTS (SELECT 1 FROM orders s WHERE s.venue = :venue "
+    "AND s.account_id = :account AND s.instrument = o.instrument AND s.purpose = 'stop' "
     "AND s.state NOT IN ('filled', 'cancelled', 'rejected', 'expired')) "
     "GROUP BY o.instrument HAVING max(f.filled_at) <= :cutoff ORDER BY o.instrument"
 )
@@ -88,6 +91,10 @@ class Reconciler:
     @property
     def _venue(self) -> str:
         return self.executor.adapter.name
+
+    @property
+    def _account(self) -> str:
+        return self.executor.adapter.account_id
 
     async def run(self) -> Report:
         """One reconciliation pass. Raises what stopped it, after recording an alert."""
@@ -135,7 +142,8 @@ class Reconciler:
             cids = [
                 r.client_order_id
                 for r in await conn.execute(
-                    text(_WORKING), {"venue": self._venue, "instrument": instrument}
+                    text(_WORKING),
+                    {"venue": self._venue, "account": self._account, "instrument": instrument},
                 )
             ]
         for cid in cids:
@@ -166,7 +174,10 @@ class Reconciler:
                         "SELECT client_order_id FROM orders WHERE venue = :venue "
                         "AND client_order_id = ANY(:ids)"
                     ),
-                    {"venue": self._venue, "ids": [v.client_order_id for v in working]},
+                    {
+                        "venue": self._venue,
+                        "ids": [v.client_order_id for v in working],
+                    },
                 )
             }
         return [
@@ -185,7 +196,7 @@ class Reconciler:
         """Fills first, then the venue: a fill the venue makes in between shows as a
         difference, which the caller syncs and compares again."""
         async with self.executor.engine.connect() as conn:
-            rows = await conn.execute(text(_HELD), {"venue": self._venue})
+            rows = await conn.execute(text(_HELD), {"venue": self._venue, "account": self._account})
             local = {r.instrument: Decimal(r.held) for r in rows}
         venue = await self.executor.adapter.holdings()
         zero = Decimal(0)
@@ -197,7 +208,7 @@ class Reconciler:
 
     async def _unprotected(self) -> list[Finding]:
         async with self.executor.engine.connect() as conn:
-            rows = await conn.execute(text(_HELD), {"venue": self._venue})
+            rows = await conn.execute(text(_HELD), {"venue": self._venue, "account": self._account})
             held = [r.instrument for r in rows if r.held > 0]
             if not held:
                 return []
@@ -205,6 +216,7 @@ class Reconciler:
                 text(_UNPROTECTED),
                 {
                     "venue": self._venue,
+                    "account": self._account,
                     "held": held,
                     "cutoff": self.executor.now() - self.grace,
                 },
@@ -231,12 +243,14 @@ class Reconciler:
                     conn,
                     principal,
                     kind=f.kind,
-                    subject=f.subject[: alerts.MAX_SUBJECT],
+                    subject=accounts.about(self._account, f.subject)[: alerts.MAX_SUBJECT],
                     detail=f.detail[: alerts.MAX_DETAIL],
-                    dedupe_key=f.dedupe_key[: alerts.MAX_KEY],
+                    dedupe_key=accounts.scoped(self._account, f.dedupe_key)[: alerts.MAX_KEY],
                     now=now,
                 )
                 ids.append(raised.alert.id)
         for f in findings:
-            log.warning("reconciliation_finding", kind=f.kind, key=f.dedupe_key)
+            log.warning(
+                "reconciliation_finding", kind=f.kind, account=self._account, key=f.dedupe_key
+            )
         return tuple(ids)

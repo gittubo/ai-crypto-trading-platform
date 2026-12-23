@@ -561,7 +561,7 @@ def test_a_buy_accepted_between_the_lookup_and_the_pause_is_adopted(
 
         async def at_the_gate(engine: Any, action: Any = "entry") -> Any:
             gate = await real(engine, action)
-            await accepted_then_paused(engine, PaperVenue(engine, now=lambda: PLACED))
+            await accepted_then_paused(engine, PaperVenue(engine, "legacy", now=lambda: PLACED))
             return gate
 
         monkeypatch.setattr("app.execution.executor.ensure_trading_allowed", at_the_gate)

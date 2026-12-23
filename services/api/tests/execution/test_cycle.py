@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from app.execution.cycle import CycleReport, ExecutionCycle
+from app.execution.cycle import CycleReport, Desk, ExecutionCycle
 from app.execution.executor import Executor
 from app.execution.paper import PaperVenue
 from app.risk import kill_switch
@@ -30,7 +30,7 @@ def cycle(
     env: REnv, at: Any = CHECK_AT, *, liar: Lying | None = None, notifier: Recorder | None = None
 ) -> CycleReport:
     async def step(ex: Executor, venue: PaperVenue) -> CycleReport:
-        return await ExecutionCycle(ex, venue, notifier=notifier).run()
+        return await ExecutionCycle([Desk(ex, venue)], notifier=notifier).run()
 
     def wrap(venue: PaperVenue) -> Any:
         if liar is None:

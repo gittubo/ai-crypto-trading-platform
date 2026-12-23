@@ -49,7 +49,7 @@ def faulty(env: REnv, faults: Faults | None, step: Step, clock: Clock = AFTER) -
         engine = create_async_engine(env.url)
         try:
             return await step(
-                PaperVenue(engine, now=clock, faults=faults),
+                PaperVenue(engine, "legacy", now=clock, faults=faults),
                 PaperReads(engine, clock_skew_max=timedelta(0), now=clock, faults=faults),
             )
         finally:
@@ -103,7 +103,7 @@ def test_the_executor_meets_an_injected_refusal_as_it_would_a_real_one(ready: RE
     async def go() -> Any:
         engine = create_async_engine(ready.url)
         try:
-            venue = PaperVenue(engine, now=Clock(), faults=faults)
+            venue = PaperVenue(engine, "legacy", now=Clock(), faults=faults)
             return await Executor(engine, venue, mode=TradingMode.PAPER, now=Clock()).execute(
                 check_id
             )

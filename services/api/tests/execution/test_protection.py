@@ -268,7 +268,7 @@ def test_an_exit_is_refused_while_a_protective_order_cannot_be_cancelled(ready: 
             raise OrderRefusedError("busy")
 
     def wrap(venue: PaperVenue) -> NoCancel:
-        return NoCancel(venue.engine, now=venue.now)
+        return NoCancel(venue.engine, venue.account_id, now=venue.now)
 
     with pytest.raises(NotExecutableError, match="could not be cancelled"):
         run(ready, lambda ex, _: ex.execute(approval), Clock(PLACED), wrap=wrap)

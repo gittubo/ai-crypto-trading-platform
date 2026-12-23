@@ -22,6 +22,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Final, Literal
 
+from app.core import account_ids
 from app.execution.types import OrderState, VenueFill, VenueOrder
 
 MAX_SUBMIT_ATTEMPTS: Final = 3
@@ -59,12 +60,20 @@ class ReconciliationMismatchError(Exception):
     """Local and venue state disagree in a way no ordering of events explains."""
 
 
-def client_order_id(purpose: Purpose, key: str) -> str:
-    """The one id an order for ``purpose`` and ``key`` can ever have: the decision key for
-    a decision's order, the position's key for its stop or take profit."""
+def client_order_id(account_id: str, purpose: Purpose, key: str) -> str:
+    """The one id an order of the account for ``purpose`` and ``key`` can ever have: the
+    decision key for a decision's order, the position's key for its stop or take profit.
+
+    Each account has a namespace of its own (D-A14). The legacy account's is the first one,
+    unchanged, so an order it already placed keeps its id (plan M9)."""
     if not key:
         raise ValueError("a key is required")
-    return str(uuid.uuid5(CLIENT_ORDER_NAMESPACE, f"{purpose}:{key}"))
+    namespace = (
+        CLIENT_ORDER_NAMESPACE
+        if account_id == account_ids.LEGACY
+        else uuid.uuid5(CLIENT_ORDER_NAMESPACE, f"account:{account_id}")
+    )
+    return str(uuid.uuid5(namespace, f"{purpose}:{key}"))
 
 
 @dataclass(frozen=True, slots=True)
