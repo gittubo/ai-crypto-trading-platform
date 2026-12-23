@@ -31,6 +31,7 @@ from app.execution.paper_reads import PaperReads
 from app.execution.reconcile import Reconciler
 from app.execution.venue_reads import VenueAccount
 from app.execution.worker import cycle_for
+from app.market_data.types import Candle, Interval
 from app.risk import alerts, kill_switch
 from tests.auth.test_auth_api import _run
 from tests.conftest import requires_db
@@ -453,6 +454,53 @@ def test_ids_of_different_accounts_never_collide() -> None:
         assert len(set(first.values())) == len(first)
         rng.shuffle(asked)
         assert {a: client_order_id(*a) for a in asked} == first
+
+
+def test_an_order_is_judged_under_its_own_accounts_profile(holding: REnv) -> None:
+    """Not under that of the account which recorded the same id: ``legacy_paper`` would let a
+    buy without a worst price through."""
+    theirs = min(cids(holding, "orders", LEGACY))
+
+    async def go(engine: AsyncEngine) -> None:
+        with pytest.raises(OrderRefusedError) as refusal:
+            await PaperVenue(engine, SECOND, now=Clock(LATER)).place(
+                request(**(BUY | {"client_order_id": theirs, "limit_price": None}))
+            )
+        assert refusal.value.code == PaperRefusal.UNPRICED_BUY
+
+    on_engine(holding, go)
+
+
+def test_a_stop_the_market_passed_is_refused_once_and_alerted(approved: REnv) -> None:
+    """``conservative`` refuses it through the whole pass: no retry, one critical alert, and
+    the legacy account's stop works as before."""
+    cycle(approved)
+    o, h, lo, c = (Decimal(p) for p in ("100", "101", "80", "80"))
+    bars(approved, Candle(Interval.M5, FIRST_BAR, o, h, lo, c, Decimal(1000)))
+    cycle(approved, FILLED_AT)
+    assert book(approved, LEGACY) == [("decision", "filled"), ("stop", "open")]
+    refused = [("decision", "filled"), ("stop", "rejected")]
+    assert book(approved, SECOND) == refused
+
+    def failures() -> list[tuple[str, str]]:
+        found = [a for a in open_alerts(approved) if a.kind == "protection_failed"]
+        return [(a.dedupe_key, a.detail) for a in found]
+
+    (alert,) = failures()
+    assert SECOND in alert[0] and "already at or below the stop" in alert[1]
+    cycle(approved, FILLED_AT + timedelta(minutes=1))
+    assert book(approved, SECOND) == refused
+    assert failures() == [alert]
+
+
+def test_a_buy_the_venue_has_no_money_for_is_final_and_reserves_nothing(approved: REnv) -> None:
+    unguarded(approved, "paper_venue_cash", "UPDATE paper_venue_cash SET amount = 1")
+    cycle(approved)
+    assert book(approved, LEGACY) == [("decision", "open")]
+    assert book(approved, SECOND) == [("decision", "rejected")]
+    assert cids(approved, "paper_venue_orders", SECOND) == set()
+    cycle(approved, CHECK_AT + timedelta(minutes=1))
+    assert book(approved, SECOND) == [("decision", "rejected")]
 
 
 def test_the_book_refuses_an_id_another_account_used(two: REnv) -> None:

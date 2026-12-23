@@ -1059,16 +1059,21 @@ def test_the_downgrade_waits_for_the_freeze_and_the_holds(ready: REnv) -> None:
     copied = derive(ready, 1).id
     refused(r"1 version\(s\) belong to another account")
     unguarded(ready, "strategy_versions", "DELETE FROM strategy_versions WHERE id = :v", v=copied)
-    known = "SELECT client_order_id, state, account_id, quantity, costs FROM orders"  # at 0040
-    kept = ready.sql(known).one()
+
+    def recorded() -> dict[str, Any]:
+        """The whole order, less the label that 0042 added."""
+        row = dict(ready.sql("SELECT * FROM orders").mappings().one())
+        return {k: v for k, v in row.items() if k not in ("venue_profile", "profile_version")}
+
+    kept = recorded()
     command.downgrade(cfg, "0039")
     assert state(ready) == "open"  # what 0039 knows; the holds and the freeze remain
     assert len(_run(holds.active_holds, ready.url)) == 3
     with pytest.raises(DBAPIError, match="is not allowed"):
         ready.sql("UPDATE paper_accounts SET entries_state = 'inert'")
     command.upgrade(cfg, "0040")
-    assert state(ready) == "open" and order.client_order_id == kept.client_order_id
-    assert ready.sql(known).one() == kept
+    assert state(ready) == "open" and order.client_order_id == kept["client_order_id"]
+    assert recorded() == kept
 
 
 # -- the paper states the database, the checks and the pause agree on --------------------------

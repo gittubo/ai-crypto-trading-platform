@@ -588,7 +588,9 @@ def test_a_version_with_an_open_position_keeps_its_profile(two: REnv) -> None:
     for change in ("venue_profile = 'atomic_oco'", "account_id = 'protective_halt'"):
         with pytest.raises(DBAPIError, match="immutable"):
             two.sql(f"UPDATE strategy_versions SET {change} WHERE id = :v", v=vid)  # noqa: S608
-        with pytest.raises(DBAPIError):
+        with pytest.raises(
+            DBAPIError, match=r"a filled order cannot change|what was asked cannot change"
+        ):
             two.sql(f"UPDATE orders SET {change}")  # noqa: S608
     cycle(two, FILLED_AT)
     labels = two.sql("SELECT DISTINCT account_id, venue_profile FROM orders").all()
