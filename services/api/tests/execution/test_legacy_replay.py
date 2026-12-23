@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -316,9 +317,9 @@ def verdicts() -> dict[str, Any]:
         "out_of_scope": inputs(scope_problem=evidence.OUT_OF_SCOPE, observed=OBSERVED),
     }
     # The account is named by the service, not by the policy; named here as it names it.
-    named = {"account_id": "legacy", "accounting_model": "legacy"}
+    named = partial(replace, account_id="legacy", accounting_model="legacy")
     return {
-        name: plain(judged(replace(evidence.assess(case, now=NOW), **named)))
+        name: plain(judged(named(evidence.assess(case, now=NOW))))
         for name, case in sorted(cases.items())
     }
 
