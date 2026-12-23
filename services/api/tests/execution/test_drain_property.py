@@ -227,7 +227,9 @@ class Sequence:
             partial(self.execute, c, self.rng.choice(ways)) for c in self.desk.entries
         ]
         if paused:
-            steps.insert(self.rng.choice([1, 2, 2, 2]), self.pause)
+            if self.rng.choice([1, 2, 2, 2]) == 1:
+                steps.pop()  # still approved, and tried only once the pause is in force
+            steps.append(self.pause)
         else:
             # Sent at once: without a pause no pass picks up a buy that never was.
             steps = [partial(self.execute, self.desk.entries[0], "sent")]
