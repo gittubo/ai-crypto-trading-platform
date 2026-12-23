@@ -82,6 +82,14 @@
 
 **Revision 1.40 (2026-12-23).** You approved design revision 3.4 on 2026-12-23 and authorised committing the design, this plan and draft ADR 0012. **PH-0 is closed.** PH-1 is not authorised.
 
+**Revision 1.41 (2026-12-23).** You authorised **PH-1 only** on 2026-12-23, with four resolutions where this plan's text did not fit the code:
+- **M1.** The new account-scoped reads are a separate interface, `VenueReads`. `ExecutionAdapter` keeps its methods and signatures, so the executor and reconciler do not change. A later milestone moves each caller explicitly.
+- **M2.** The paper venue's book does not hold cash. `balances()` lists the quote asset as **not reported**, and reading it raises an error; it is never zero or negative. Venue-side cash comes with PH-2's partitioned book and must exist before PH-4 reconciles cash.
+- **M3.** PH-1 declares only the `legacy_paper` profile, truthfully, with two values valid for that profile alone: `sell_reservation = shared` and `native_oco = attached_to_stop`. `conservative` and `atomic_oco` stay in PH-2.
+- **M4.** Paper reads can run on a caller's connection, so that `consistent_snapshot` is true when declared. Reconciliation starts using it in PH-4.
+
+PH-2 is not authorised.
+
 In preparing this plan, before PH-0 was authorised (2026-12-21):
 - no application code, migration, test, ADR, `CLAUDE.md` or design document was changed;
 - no test or project check was run;
