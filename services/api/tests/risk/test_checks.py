@@ -120,7 +120,14 @@ def publish(env: REnv, **over: Any) -> RiskPolicy:
     body = example(quote_currency="USD", allowed_instruments=["BTC-USD", "ETH-USD"]) | over
     policy = RiskPolicy.model_validate(body)
     _run(
-        lambda c: publish_policy(c, owner_of(env), policy, rationale="t", expected_version=None),
+        lambda c: publish_policy(
+            c,
+            owner_of(env),
+            policy,
+            account_id="legacy",
+            rationale="t",
+            expected_version=None,
+        ),
         env.url,
     )
     return policy
@@ -129,7 +136,13 @@ def publish(env: REnv, **over: Any) -> RiskPolicy:
 def fund(env: REnv, amount: str = "10000", at: datetime = T0) -> None:
     _run(
         lambda c: account.deposit(
-            c, owner_of(env), amount=Decimal(amount), quote_currency="USD", note="t", now=at
+            c,
+            owner_of(env),
+            account_id="legacy",
+            amount=Decimal(amount),
+            quote_currency="USD",
+            note="t",
+            now=at,
         ),
         env.url,
     )
@@ -247,7 +260,7 @@ def test_a_valid_intent_is_approved_with_a_quantity_risk_computed(desk: REnv) ->
     assert result.created and result.failures == [] and result.by == owner_of(desk).name
 
     # The same computation from the same trusted inputs; the intent's advisory budget unused.
-    state = _run(lambda c: account.account_state(c), desk.url)
+    state = _run(lambda c: account.account_state(c, "legacy"), desk.url)
     expected = size_long(
         policy,
         state,
@@ -458,8 +471,8 @@ def test_an_approval_reserves_nothing_once_it_expires(ready: REnv) -> None:
     btc = check(ready, decide(ready).id)
     assert btc.outcome == "approved" and btc.expires_at is not None
     expires = btc.expires_at
-    before = _run(lambda c: checks._pending(c, expires - timedelta(seconds=1)), ready.url)
-    after = _run(lambda c: checks._pending(c, expires), ready.url)
+    before = _run(lambda c: checks._pending(c, "legacy", expires - timedelta(seconds=1)), ready.url)
+    after = _run(lambda c: checks._pending(c, "legacy", expires), ready.url)
     assert (len(before), after) == (1, [])
 
 

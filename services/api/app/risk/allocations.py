@@ -171,8 +171,8 @@ async def set_allocation(
     """Set the version's allocation to ``amount``. Owner only; the API re-authenticates
     first, and a database trigger checks the owner, the version and the total again.
 
-    The allocations of every version not retired may not add up to more than the paper
-    account's equity. Lowering an allocation below what the version has committed is
+    The allocations of the account's versions not retired may not add up to more than its
+    equity. Lowering an allocation below what the version has committed is
     allowed: it blocks new entries until positions close, and liquidates nothing."""
     if not principal.is_owner:
         raise PermissionError("only the owner may allocate capital")
@@ -182,38 +182,38 @@ async def set_allocation(
     if not _ZERO <= amount <= MAX_NOTIONAL:
         raise ValueError(f"the amount must be between 0 and {MAX_NOTIONAL:f}")
 
-    # Risk checks first, then the account: the order evaluate and accounting take them in.
-    await conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('risk_checks'))"))
-    await conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('paper_account'))"))
-    state = (
-        await conn.execute(
-            text("SELECT state FROM strategy_versions WHERE id = :v"), {"v": version_id}
-        )
-    ).scalar_one_or_none()
-    if state is None:
+    paper_account = await conn.scalar(
+        text("SELECT account_id FROM strategy_versions WHERE id = :v"), {"v": version_id}
+    )
+    if paper_account is None:
         raise LookupError(f"version {version_id} not found")
+    # Risk checks first, then the account: the order evaluate and accounting take them in.
+    await accounts.lock(conn, "risk_checks", paper_account)
+    await accounts.lock(conn, "paper_account", paper_account)
+    state = await conn.scalar(
+        text("SELECT state FROM strategy_versions WHERE id = :v"), {"v": version_id}
+    )
     if state in ("retired", "live"):
         raise AccountConflictError(f"a {state} version cannot be allocated paper capital")
-    paper_account = await accounts.version_account(conn, version_id)
     entries = await accounts.entries_state(conn, paper_account)
     previous = await current(conn, version_id)
-    if paper_account != accounts.LEGACY or (
+    if entries == accounts.INERT or (
         entries != accounts.OPEN and amount > (_ZERO if previous is None else previous.amount)
     ):
         raise AccountConflictError(
             f"account {paper_account} takes no more capital (its entries are {entries})"
         )
-    account = await account_state(conn)
+    account = await account_state(conn, paper_account)
     others = (
         await conn.execute(
             text(
                 "SELECT coalesce(sum(latest.amount), 0) FROM ("
                 "SELECT DISTINCT ON (a.version_id) a.amount FROM strategy_allocations a "
                 "JOIN strategy_versions v ON v.id = a.version_id "
-                "WHERE a.version_id <> :v AND v.state <> 'retired' "
+                "WHERE a.version_id <> :v AND v.state <> 'retired' AND a.account_id = :account "
                 "ORDER BY a.version_id, a.id DESC) latest"
             ),
-            {"v": version_id},
+            {"v": version_id, "account": paper_account},
         )
     ).scalar_one()
     if others + amount > account.equity:

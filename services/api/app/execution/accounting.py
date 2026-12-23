@@ -39,7 +39,6 @@ MARK_INTERVAL: Final = Interval.M5
 MARK_LOOKBACK: Final = timedelta(days=1)
 ENTRY_STEP: Final = Decimal("1e-12")  # the average entry price, rounded up
 BASIS: Final = "simulated (paper)"
-_LOCK: Final = "SELECT pg_advisory_xact_lock(hashtext('paper_account'))"
 
 
 class AccountingError(Exception):
@@ -136,6 +135,8 @@ class VersionPnl:
     """One strategy version's paper trading in one instrument. ``unrealised`` is None
     when an open quantity has no mark."""
 
+    account_id: str
+    accounting_model: str
     version_id: int
     instrument: str
     bought: Decimal
@@ -153,10 +154,12 @@ class VersionPnl:
         return None if self.unrealised is None else self.realised + self.unrealised - self.fees
 
 
-def attribute(fills: Sequence[LedgerFill], marks: Mapping[str, Decimal]) -> list[VersionPnl]:
-    """Average-cost attribution per (version, instrument), fills taken in the order given.
-    Realised PnL is the sale price less the average cost, before fees; fees are reported
-    on their own and subtracted in ``net``."""
+def attribute(
+    account: accounts.Account, fills: Sequence[LedgerFill], marks: Mapping[str, Decimal]
+) -> list[VersionPnl]:
+    """Average-cost attribution of one account's fills, per (version, instrument), taken in
+    the order given. Realised PnL is the sale price less the average cost, before fees; fees
+    are reported on their own and subtracted in ``net``."""
     books: dict[tuple[int, str], dict[str, Decimal]] = {}
     for f in fills:
         b = books.setdefault(
@@ -188,6 +191,8 @@ def attribute(fills: Sequence[LedgerFill], marks: Mapping[str, Decimal]) -> list
             unrealised = b["open"] * mark - b["cost"]
         result.append(
             VersionPnl(
+                account_id=account.account_id,
+                accounting_model=account.accounting_model,
                 version_id=version_id,
                 instrument=instrument,
                 bought=b["bought"],
@@ -235,13 +240,14 @@ def _ledger(row: Any) -> LedgerFill:
 
 _LEDGER = (
     "SELECT f.id, f.quantity, f.price, f.fee, f.filled_at, o.version_id, o.instrument, "
-    "o.side, o.decision_id FROM fills f JOIN orders o ON o.id = f.order_id ORDER BY f.id"
+    "o.side, o.decision_id FROM fills f JOIN orders o ON o.id = f.order_id "
+    "WHERE o.account_id = :account ORDER BY f.id"
 )
 _UNAPPLIED = (
     "SELECT f.id, f.quantity, f.price, f.fee, f.filled_at, o.version_id, o.instrument, "
     "o.side, o.decision_id FROM fills f JOIN orders o ON o.id = f.order_id "
-    "WHERE NOT EXISTS (SELECT 1 FROM paper_account_snapshots s WHERE s.fill_id = f.id) "
-    "ORDER BY f.id LIMIT :n"
+    "WHERE o.account_id = :account AND NOT EXISTS ("
+    "SELECT 1 FROM paper_account_snapshots s WHERE s.fill_id = f.id) ORDER BY f.id LIMIT :n"
 )
 
 
@@ -261,6 +267,7 @@ async def _stop_distance(conn: AsyncConnection, decision_id: int | None) -> Deci
 
 async def _insert(
     conn: AsyncConnection,
+    account_id: str,
     principal: Principal,
     prev: AccountState,
     state: Applied,
@@ -277,7 +284,7 @@ async def _insert(
             "VALUES (:account, :q, :c, :e, :h, CAST(:p AS jsonb), :t, :s, :f, :n, :o)"
         ),
         {
-            "account": accounts.LEGACY,
+            "account": account_id,
             "q": prev.quote_currency,
             "c": state.cash,
             "e": state.equity,
@@ -292,20 +299,20 @@ async def _insert(
     )
 
 
-async def apply_fills(conn: AsyncConnection, *, limit: int = 100) -> int:
-    """Apply recorded fills not yet in the account, oldest first. Returns how many.
+async def apply_fills(conn: AsyncConnection, account_id: str, *, limit: int = 100) -> int:
+    """Apply the account's recorded fills not yet in its balance, oldest first. Returns how many.
     Run inside a transaction: on any error nothing of the batch is kept."""
-    await conn.execute(text(_LOCK))
+    await accounts.lock(conn, "paper_account", account_id)
     principal = await system_principal(conn)
     rows = (
         await conn.execute(
             text(_UNAPPLIED),
-            {"n": limit},
+            {"account": account_id, "n": limit},
         )
     ).all()
     for row in rows:
         fill = _ledger(row)
-        prev = await account_state(conn)
+        prev = await account_state(conn, account_id)
         rules = await instrument_rules(conn, fill.instrument, fill.filled_at)
         if rules is None:
             raise AccountingError(f"no venue rules for {fill.instrument} at the fill")
@@ -313,6 +320,7 @@ async def apply_fills(conn: AsyncConnection, *, limit: int = 100) -> int:
         state = apply_fill(prev, fill, stop_distance_pct=distance, tick=rules.price_increment)
         await _insert(
             conn,
+            account_id,
             principal,
             prev,
             state,
@@ -325,6 +333,7 @@ async def apply_fills(conn: AsyncConnection, *, limit: int = 100) -> int:
             actor=principal.name,
             action="execution.fill_applied",
             payload={
+                "account_id": account_id,
                 "fill_id": fill.fill_id,
                 "instrument": fill.instrument,
                 "side": fill.side,
@@ -337,12 +346,12 @@ async def apply_fills(conn: AsyncConnection, *, limit: int = 100) -> int:
     return len(rows)
 
 
-async def mark(conn: AsyncConnection, *, now: datetime) -> AccountState | None:
-    """Revalue every open position at the close of its newest closed M5 bar. Writes
+async def mark(conn: AsyncConnection, account_id: str, *, now: datetime) -> AccountState | None:
+    """Revalue every open position of the account at the close of its newest closed M5 bar. Writes
     nothing, and so lets the account go stale, unless every position has a bar newer than
     the snapshot's ``as_of``: a missing price is never filled in."""
-    await conn.execute(text(_LOCK))
-    prev = await account_state(conn)
+    await accounts.lock(conn, "paper_account", account_id)
+    prev = await account_state(conn, account_id)
     if not prev.positions:
         return None
     marked, times = [], []
@@ -367,21 +376,26 @@ async def mark(conn: AsyncConnection, *, now: datetime) -> AccountState | None:
     if as_of <= prev.as_of:
         return None
     state = _totals(prev, prev.cash, marked, as_of)
-    await _insert(conn, await system_principal(conn), prev, state, source="mark", note="mark")
-    return await account_state(conn)
+    principal = await system_principal(conn)
+    await _insert(conn, account_id, principal, prev, state, source="mark", note="mark")
+    return await account_state(conn, account_id)
 
 
-async def ledger(conn: AsyncConnection) -> list[LedgerFill]:
-    rows = await conn.execute(text(_LEDGER))
+async def ledger(conn: AsyncConnection, account_id: str) -> list[LedgerFill]:
+    rows = await conn.execute(text(_LEDGER), {"account": account_id})
     return [_ledger(r) for r in rows]
 
 
 async def pnl_by_version(conn: AsyncConnection) -> list[VersionPnl]:
-    """Attribution from every recorded fill, marked at the newest snapshot's marks."""
-    try:
-        state = await account_state(conn)
-    except RiskUnavailableError:
-        marks: dict[str, Decimal] = {}  # no readable account: open lots show no mark
-    else:
-        marks = {p.instrument: p.mark_price for p in state.positions}
-    return attribute(await ledger(conn), marks)
+    """Attribution from every recorded fill. Each account's fills are attributed on their
+    own, at the marks of that account's newest snapshot, and every row names its account."""
+    rows: list[VersionPnl] = []
+    for account in await accounts.registered(conn):
+        try:
+            state = await account_state(conn, account.account_id)
+        except RiskUnavailableError:
+            marks: dict[str, Decimal] = {}  # no readable account: open lots show no mark
+        else:
+            marks = {p.instrument: p.mark_price for p in state.positions}
+        rows += attribute(account, await ledger(conn, account.account_id), marks)
+    return sorted(rows, key=lambda r: (r.version_id, r.instrument))

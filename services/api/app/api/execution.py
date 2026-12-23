@@ -91,6 +91,8 @@ class ProtectionsOut(BaseModel):
 
 
 class PnlRowOut(BaseModel):
+    account_id: str
+    accounting_model: str
     version_id: int
     instrument: str
     bought: Decimal

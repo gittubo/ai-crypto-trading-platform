@@ -51,6 +51,7 @@ def _deposit_directly(
         lambda conn: account.deposit(
             conn,
             who,
+            account_id="legacy",
             amount=Decimal(amount),
             quote_currency=currency,
             note="set up by the test",
@@ -79,7 +80,7 @@ def _load(url: str, **kw: Any) -> account.AccountState:
     async def go() -> account.AccountState:
         engine = create_async_engine(url)
         try:
-            return await account.load_account_state(engine, **kw)
+            return await account.load_account_state(engine, "legacy", **kw)
         finally:
             await engine.dispose()
 

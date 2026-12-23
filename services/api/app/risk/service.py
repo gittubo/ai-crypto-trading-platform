@@ -51,6 +51,7 @@ class PolicyConflictError(Exception):
 @dataclass(frozen=True)
 class StoredPolicy:
     id: int
+    account_id: str
     environment: str
     version: int
     content_sha256: str
@@ -66,10 +67,10 @@ class StoredPolicy:
 
 
 _SELECT = """
-    SELECT r.id, r.environment, r.version, r.contract_version, r.body, r.content_sha256,
-           r.rationale, p.name AS created_by, r.created_at
+    SELECT r.id, r.account_id, r.environment, r.version, r.contract_version, r.body,
+           r.content_sha256, r.rationale, p.name AS created_by, r.created_at
     FROM risk_policies r JOIN principals p ON p.id = r.created_by
-    WHERE r.environment = :env
+    WHERE r.account_id = :account AND r.environment = :env
 """
 
 
@@ -90,6 +91,7 @@ def _verified(row: Any) -> RiskPolicy | None:
 def _stored(row: Any) -> StoredPolicy:
     return StoredPolicy(
         id=row.id,
+        account_id=row.account_id,
         environment=row.environment,
         version=row.version,
         content_sha256=row.content_sha256,
@@ -100,20 +102,27 @@ def _stored(row: Any) -> StoredPolicy:
     )
 
 
-async def list_policies(conn: AsyncConnection, environment: Environment) -> list[StoredPolicy]:
-    """Newest first, each marked verified or not."""
+async def list_policies(
+    conn: AsyncConnection, account_id: str, environment: Environment
+) -> list[StoredPolicy]:
+    """The account's policies, newest first, each marked verified or not."""
     rows = await conn.execute(
         text(_SELECT + " ORDER BY r.version DESC LIMIT :limit"),
-        {"env": environment, "limit": LIST_LIMIT},
+        {"account": account_id, "env": environment, "limit": LIST_LIMIT},
     )
     return [_stored(r) for r in rows]
 
 
-async def active_policy(conn: AsyncConnection, environment: Environment) -> StoredPolicy:
-    """The newest version, verified, or ``RiskUnavailableError``. An older version is never
-    used in its place: if the newest is broken, nothing is approved until it is fixed."""
+async def active_policy(
+    conn: AsyncConnection, account_id: str, environment: Environment
+) -> StoredPolicy:
+    """The account's newest version, verified, or ``RiskUnavailableError``. An older version is
+    never used in its place: if the newest is broken, nothing is approved until it is fixed."""
     row = (
-        await conn.execute(text(_SELECT + " ORDER BY r.version DESC LIMIT 1"), {"env": environment})
+        await conn.execute(
+            text(_SELECT + " ORDER BY r.version DESC LIMIT 1"),
+            {"account": account_id, "env": environment},
+        )
     ).one_or_none()
     if row is None:
         raise RiskUnavailableError("no_policy", f"the owner has published no {environment} policy")
@@ -126,12 +135,14 @@ async def active_policy(conn: AsyncConnection, environment: Environment) -> Stor
     return stored
 
 
-async def load_active_policy(engine: AsyncEngine, environment: Environment) -> StoredPolicy:
+async def load_active_policy(
+    engine: AsyncEngine, account_id: str, environment: Environment
+) -> StoredPolicy:
     """``active_policy`` on its own connection, with a database failure reported as
     ``RiskUnavailableError`` rather than as an error a caller might treat as something else."""
     try:
         async with engine.connect() as conn:
-            return await active_policy(conn, environment)
+            return await active_policy(conn, account_id, environment)
     except (DBAPIError, OSError) as exc:
         raise RiskUnavailableError("database_unavailable", type(exc).__name__) from exc
 
@@ -141,10 +152,11 @@ async def publish_policy(
     principal: Principal,
     policy: RiskPolicy,
     *,
+    account_id: str,
     rationale: str,
     expected_version: int | None,
 ) -> StoredPolicy:
-    """Append ``policy`` as the next version. The caller has already re-authenticated the
+    """Append ``policy`` as the account's next version. The caller has already re-authenticated the
     owner (the API does this); the owner check here and in the database is the backstop."""
     if not principal.is_owner:
         raise PermissionError("only the owner may publish a risk policy")
@@ -152,17 +164,23 @@ async def publish_policy(
     if not 1 <= len(rationale) <= MAX_RATIONALE:
         raise ValueError(f"a rationale of 1 to {MAX_RATIONALE} characters is required")
     environment = policy.environment
-    # Serialise publishes for this environment, so the version check below cannot race.
+    registered = await accounts.quote_currency(conn, account_id)
+    if registered is not None and registered != policy.quote_currency:
+        raise PolicyConflictError(
+            f"the policy is in {policy.quote_currency}, account {account_id} in {registered}"
+        )
+    # Serialise the account's publishes for this environment: the version check cannot race.
     await conn.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"risk_policies:{environment}"}
+        text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+        {"k": f"risk_policies:{account_id}:{environment}"},
     )
     current = (
         await conn.execute(
             text(
-                "SELECT version, content_sha256 FROM risk_policies WHERE environment = :env "
-                "ORDER BY version DESC LIMIT 1"
+                "SELECT version, content_sha256 FROM risk_policies "
+                "WHERE account_id = :account AND environment = :env ORDER BY version DESC LIMIT 1"
             ),
-            {"env": environment},
+            {"account": account_id, "env": environment},
         )
     ).one_or_none()
     newest = current.version if current else None
@@ -185,7 +203,7 @@ async def publish_policy(
                 """
             ),
             {
-                "account": accounts.LEGACY,
+                "account": account_id,
                 "env": environment,
                 "version": version,
                 "cv": policy.contract_version,
@@ -201,6 +219,7 @@ async def publish_policy(
         actor=principal.name,
         action="risk.policy_published",
         payload={
+            "account_id": account_id,
             "environment": environment,
             "version": version,
             "replaces": newest,
@@ -209,6 +228,9 @@ async def publish_policy(
         },
     )
     stored = (
-        await conn.execute(text(_SELECT + " AND r.id = :id"), {"env": environment, "id": row.id})
+        await conn.execute(
+            text(_SELECT + " AND r.id = :id"),
+            {"account": account_id, "env": environment, "id": row.id},
+        )
     ).one()
     return _stored(stored)

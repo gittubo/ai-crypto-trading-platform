@@ -397,7 +397,7 @@ async def _allocation_view(conn: Any, strategy_id: int, number: int) -> Allocati
     capital: CapitalOut | None = None
     unavailable: str | None = None
     try:
-        state = await account.account_state(conn)
+        state = await account.account_state(conn, version.account_id)
         c = await allocations.capital(conn, version.id, state.quote_currency)
         cash = c.cash
         capital = CapitalOut(

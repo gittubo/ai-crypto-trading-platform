@@ -68,7 +68,7 @@ from app.execution.paper import costs_from, costs_json
 from app.execution.types import OrderRequest, OrderState, VenueFill, VenueOrder
 from app.risk import alerts
 from app.risk.account import account_state, instrument_rules
-from app.risk.checks import RESERVATION_LOCK, get_check
+from app.risk.checks import get_check
 from app.risk.holds import HoldStateUnknownError, held_for_entry
 from app.risk.kill_switch import Action, TradingHaltedError, ensure_trading_allowed
 
@@ -107,9 +107,6 @@ def action_of(purpose: str, side: str) -> Action:
 # venue refused or rejected. Placing another every minute would only repeat the refusal.
 REJECTED_KEY: Final = "protection:rejected:{venue}:{instrument}"
 UNVERIFIED_KEY: Final = "protection:unverified:{venue}:{instrument}"
-# Migration 0025's trigger takes this lock for every new sell; recording protection takes it
-# first, so coverage is measured and the stop written with no other sell in between.
-SELL_LOCK: Final = "SELECT pg_advisory_xact_lock(hashtext('orders_sell'))"
 _ACKNOWLEDGED: Final = (OrderState.OPEN, OrderState.PARTIALLY_FILLED)
 
 
@@ -121,6 +118,7 @@ class StoredOrder:
     decision_id: int | None
     risk_check_id: int | None
     version_id: int
+    account_id: str
     request: OrderRequest
     costs: PaperCosts
     local: LocalOrder
@@ -146,6 +144,7 @@ def _stored(row: Any) -> StoredOrder:
         decision_id=row.decision_id,
         risk_check_id=row.risk_check_id,
         version_id=row.version_id,
+        account_id=row.account_id,
         request=OrderRequest(
             client_order_id=row.client_order_id,
             instrument=row.instrument,
@@ -313,17 +312,20 @@ async def _save(
 
 _HELD: Final = (
     "SELECT coalesce(sum(CASE WHEN o.side = 'buy' THEN f.quantity ELSE -f.quantity END), 0) "
-    "FROM fills f JOIN orders o ON o.id = f.order_id WHERE o.instrument = :i"
+    "FROM fills f JOIN orders o ON o.id = f.order_id WHERE o.instrument = :i "
+    "AND o.account_id = :a"
 )
 _OFFERED: Final = (
     "SELECT coalesce(sum(quantity - filled_quantity), 0) FROM orders WHERE instrument = :i "
-    "AND side = 'sell' AND state NOT IN ('filled', 'cancelled', 'rejected', 'expired')"
+    "AND account_id = :a AND side = 'sell' "
+    "AND state NOT IN ('filled', 'cancelled', 'rejected', 'expired')"
 )
 _PROTECTION: Final = (
     "SELECT * FROM orders WHERE parent_order_id = :p ORDER BY purpose = 'take_profit', id"
 )
 _WORKING_PROTECTION: Final = (
-    "SELECT * FROM orders WHERE instrument = :i AND purpose IN ('stop', 'take_profit') "
+    "SELECT * FROM orders WHERE instrument = :i AND account_id = :a "
+    "AND purpose IN ('stop', 'take_profit') "
     "AND state NOT IN ('filled', 'cancelled', 'rejected', 'expired') "
     "ORDER BY purpose = 'stop', id"
 )
@@ -385,7 +387,11 @@ class Executor:
                 raise NotExecutableError("the approval has expired")
             decision = (
                 await conn.execute(
-                    text("SELECT * FROM trade_decisions WHERE id = :d"), {"d": check.decision_id}
+                    text(
+                        "SELECT d.*, v.account_id FROM trade_decisions d "
+                        "JOIN strategy_versions v ON v.id = d.version_id WHERE d.id = :d"
+                    ),
+                    {"d": check.decision_id},
                 )
             ).one()
             intent = _intent(decision)
@@ -419,7 +425,7 @@ class Executor:
             # During a halt a working stop is never cancelled (ADR 0010 §10a): the exit
             # sells only what is confirmed held and no working order already offers.
             async with self.engine.connect() as conn:
-                held, offered = await _coverage(conn, intent.instrument)
+                held, offered = await _coverage(conn, decision.account_id, intent.instrument)
             await self._venue_holds(intent.instrument, held)
             quantity = min(quantity, held - offered)
             if quantity <= 0:
@@ -430,9 +436,9 @@ class Executor:
         elif intent.side == "sell":
             # The protective orders hold the position: they go first, and the exit sells
             # no more than is then held (a stop may have filled meanwhile).
-            await self._clear_protection(intent.instrument)
+            await self._clear_protection(decision.account_id, intent.instrument)
             async with self.engine.connect() as conn:
-                held = (await conn.execute(text(_HELD), {"i": intent.instrument})).scalar_one()
+                held, _ = await _coverage(conn, decision.account_id, intent.instrument)
             quantity = min(quantity, held)
             if quantity <= 0:
                 raise NotExecutableError(f"nothing is held in {intent.instrument}")
@@ -459,7 +465,7 @@ class Executor:
             # counted this approval as expired, and so free, must never see an order for it
             # appear after. Until the order is recorded the approval reserves until expiry;
             # once recorded it reserves until its fills are booked (ADR 0009 §8).
-            await conn.execute(text(RESERVATION_LOCK))
+            await accounts.lock(conn, "risk_checks", decision.account_id)
             recorded = (
                 await conn.execute(
                     text("SELECT * FROM orders WHERE risk_check_id = :c"), {"c": check_id}
@@ -552,7 +558,7 @@ class Executor:
                 raise NotExecutableError("only an entry is protected")
             instrument = entry.request.instrument
             existing = [_stored(r) for r in await conn.execute(text(_PROTECTION), {"p": entry.id})]
-            held, offered = await _coverage(conn, instrument)
+            held, offered = await _coverage(conn, entry.account_id, instrument)
             plan = None
             if entry.local.filled_quantity > 0 and held > offered:
                 plan = await self._protection_plan(conn, entry, held, existing, now)
@@ -597,7 +603,7 @@ class Executor:
         protection and the entry is done; None until the account has applied every fill
         (the position is not confirmed until then)."""
         instrument = entry.request.instrument
-        state = await account_state(conn)
+        state = await account_state(conn, entry.account_id)
         position = next((p for p in state.positions if p.instrument == instrument), None)
         if position is None or position.quantity != held:
             return None  # its fills are not all in the account yet, or it is sold
@@ -815,8 +821,10 @@ class Executor:
         instrument = entry.request.instrument
         recorded = []
         async with self.engine.begin() as conn:
-            await conn.execute(text(SELL_LOCK))
-            held, offered = await _coverage(conn, instrument)
+            # The sell guard takes this lock for every new sell of the account. Taken first,
+            # coverage is measured and the stop written with no other sell in between.
+            await accounts.lock(conn, "orders_sell", entry.account_id)
+            held, offered = await _coverage(conn, entry.account_id, instrument)
             quantity = held - offered
             if quantity <= 0:
                 return []  # covered meanwhile
@@ -896,13 +904,16 @@ class Executor:
                 recorded.append(order)
         return recorded
 
-    async def _clear_protection(self, instrument: str) -> None:
-        """Cancel every working stop and take profit in ``instrument``, take profits
-        first, and record what they filled. Fails closed if one cannot be confirmed
+    async def _clear_protection(self, account_id: str, instrument: str) -> None:
+        """Cancel the account's every working stop and take profit in ``instrument``, take
+        profits first, and record what they filled. Fails closed if one cannot be confirmed
         cancelled: an exit must not sell what a stop may still sell."""
         async with self.engine.connect() as conn:
             working = [
-                _stored(r) for r in await conn.execute(text(_WORKING_PROTECTION), {"i": instrument})
+                _stored(r)
+                for r in await conn.execute(
+                    text(_WORKING_PROTECTION), {"i": instrument, "a": account_id}
+                )
             ]
         for order in working:
             local = order.local
@@ -1145,11 +1156,13 @@ async def _require_entries(conn: AsyncConnection, version_id: int) -> None:
         raise NotExecutableError(closed)
 
 
-async def _coverage(conn: AsyncConnection, instrument: str) -> tuple[Decimal, Decimal]:
-    """What our fills hold in ``instrument``, and what working sells already offer of it:
-    the trigger of migration 0025 never lets the second exceed the first."""
-    held = (await conn.execute(text(_HELD), {"i": instrument})).scalar_one()
-    offered = (await conn.execute(text(_OFFERED), {"i": instrument})).scalar_one()
+async def _coverage(
+    conn: AsyncConnection, account_id: str, instrument: str
+) -> tuple[Decimal, Decimal]:
+    """What the account's fills hold in ``instrument``, and what its working sells already
+    offer of it: the guard on sells never lets the second exceed the first."""
+    held = (await conn.execute(text(_HELD), {"i": instrument, "a": account_id})).scalar_one()
+    offered = (await conn.execute(text(_OFFERED), {"i": instrument, "a": account_id})).scalar_one()
     return Decimal(held), Decimal(offered)
 
 

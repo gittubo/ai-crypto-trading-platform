@@ -80,7 +80,7 @@ def bar(low: Decimal, high: Decimal) -> Candle:
 
 def exit_approval(env: REnv) -> int:
     """An approved close_long at 10:21, once the 10:15 bar has marked the account fresh."""
-    assert _run(lambda c: mark(c, now=PLACED), env.url) is not None
+    assert _run(lambda c: mark(c, "legacy", now=PLACED), env.url) is not None
     result = check(env, close_intent(env, decide(env)), now=PLACED)
     assert result.outcome == "approved", result.failures
     return result.id
@@ -101,7 +101,7 @@ def test_an_entry_is_protected_once_its_fills_are_in_the_account(ready: REnv) ->
     apply(ready)
     stop, take = protect(ready, entry.client_order_id)
 
-    state = _run(lambda c: account.account_state(c), ready.url)
+    state = _run(lambda c: account.account_state(c, "legacy"), ready.url)
     (position,) = state.positions
     rules = _run(lambda c: account.instrument_rules(c, "BTC-USD", PLACED), ready.url)
     intent = decide(ready).decision
@@ -195,7 +195,7 @@ def test_the_stop_fills_and_cancels_the_take_profit(ready: REnv) -> None:
     assert take.state is OrderState.CANCELLED and take.local.reason == "one_cancels_other"
     assert apply(ready) == 1
     assert sold(ready) == entry.local.filled_quantity
-    assert not _run(lambda c: account.account_state(c), ready.url).positions
+    assert not _run(lambda c: account.account_state(c, "legacy"), ready.url).positions
 
 
 def test_the_take_profit_fills_and_cancels_the_stop(ready: REnv) -> None:

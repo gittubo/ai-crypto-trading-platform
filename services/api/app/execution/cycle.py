@@ -33,6 +33,7 @@ from typing import Final
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.core import accounts
 from app.core.logging import get_logger
 from app.execution.accounting import apply_fills, mark, system_principal
 from app.execution.adapter import require_paper
@@ -159,7 +160,7 @@ class ExecutionCycle:
         total = 0
         while True:
             async with self._engine.begin() as conn:
-                n = await apply_fills(conn, limit=APPLY_BATCH)
+                n = await apply_fills(conn, accounts.LEGACY, limit=APPLY_BATCH)
             total += n
             if n < APPLY_BATCH:
                 return total
@@ -202,7 +203,7 @@ class ExecutionCycle:
 
     async def _mark(self) -> bool:
         async with self._engine.begin() as conn:
-            return await mark(conn, now=self.executor.now()) is not None
+            return await mark(conn, accounts.LEGACY, now=self.executor.now()) is not None
 
 
 def minute_key(now: datetime) -> str:

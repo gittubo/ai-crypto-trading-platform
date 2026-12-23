@@ -119,7 +119,10 @@ PH-2 is not authorised.
 - **Before the new account may be enabled:** the pair rule sees the partner only if that order already exists. Today the refusal of every order on the inert account covers this; another rule must replace it.
 - **Older than PH-2A, for your decision:** on an account that is not paused, (1) an order recorded but never sent is not picked up by any later pass, and (2) a buy on its last send attempt can be closed as `not_placed` while an overlapping pass is placing it. A pause covers both for buys.
 
-PH-2B is not authorised.
+**Revision 1.45 (2026-12-23).** You approved **PH-2A** on 2026-12-23, as built at `8252c45`, and then authorised **PH-2B only**: per-account locks, balances, risk policy, venue book, reconciliation, order ids, the two new profiles, and evidence kept apart by account and profile, with resolutions M9 and M10. PH-3, a pull request, enabling the new account and accepting ADR 0012 are not authorised. As built, where the text above left it open:
+- **All three trading locks are per account** (`risk_checks`, `orders_sell`, `paper_account`), not only the balance lock (D-A8). The lock table in the design keeps its order; each name now means one account's lock. The kill switch stays global.
+- **The inert account still takes no balance**, but a risk policy can be recorded for it, because T112 and T113 require one before enablement. No API or command publishes one: you enter its values in the enablement action (A17-f).
+- **The legacy account has no registered currency.** A policy in the wrong currency is refused at publication for every other account; for the legacy account it is refused when an order is sized, as before.
 
 In preparing this plan, before PH-0 was authorised (2026-12-21):
 - no application code, migration, test, ADR, `CLAUDE.md` or design document was changed;

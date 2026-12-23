@@ -282,7 +282,9 @@ def test_no_agent_can_raise_a_versions_limits(ready: REnv) -> None:
     )
     with pytest.raises(PermissionError):
         _run(
-            lambda c: publish_policy(c, agent, looser, rationale="t", expected_version=1),
+            lambda c: publish_policy(
+                c, agent, looser, account_id="legacy", rationale="t", expected_version=1
+            ),
             ready.url,
         )
     # At the database as well: an allocation written in the agent's name is refused.

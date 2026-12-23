@@ -230,7 +230,7 @@ def test_a_failed_monitor_pass_executes_nothing_but_still_marks(
 
     marked: list[Any] = []
 
-    async def mark(conn: Any, **kw: Any) -> None:
+    async def mark(conn: Any, account_id: str, **kw: Any) -> None:
         marked.append(kw)
 
     monkeypatch.setattr("app.execution.cycle.run_monitor", broken)

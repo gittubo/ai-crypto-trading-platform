@@ -106,7 +106,7 @@ class _Deposit(_Model):
 
 _SELECT = """
     SELECT id, quote_currency, cash, equity, high_water_mark, positions, as_of
-    FROM paper_account_snapshots ORDER BY id DESC LIMIT 1
+    FROM paper_account_snapshots WHERE account_id = :account ORDER BY id DESC LIMIT 1
 """
 
 
@@ -129,12 +129,16 @@ def _parse(row: Any) -> AccountState:
 
 
 async def account_state(
-    conn: AsyncConnection, *, now: datetime | None = None, max_age_seconds: int | None = None
+    conn: AsyncConnection,
+    account_id: str,
+    *,
+    now: datetime | None = None,
+    max_age_seconds: int | None = None,
 ) -> AccountState:
-    """The newest snapshot, verified. With ``max_age_seconds`` (the policy's), a snapshot
+    """The account's newest snapshot, verified. With ``max_age_seconds`` (the policy's), a snapshot
     holding positions must be younger than that at ``now``. Cash alone needs no prices, so a
     cash-only account does not go stale."""
-    row = (await conn.execute(text(_SELECT))).one_or_none()
+    row = (await conn.execute(text(_SELECT), {"account": account_id})).one_or_none()
     if row is None:
         raise RiskUnavailableError("no_account", "the owner has not funded the paper account")
     state = _parse(row)
@@ -150,13 +154,17 @@ async def account_state(
 
 
 async def load_account_state(
-    engine: AsyncEngine, *, now: datetime | None = None, max_age_seconds: int | None = None
+    engine: AsyncEngine,
+    account_id: str,
+    *,
+    now: datetime | None = None,
+    max_age_seconds: int | None = None,
 ) -> AccountState:
     """``account_state`` on its own connection; a database failure is a
     ``RiskUnavailableError`` too."""
     try:
         async with engine.connect() as conn:
-            return await account_state(conn, now=now, max_age_seconds=max_age_seconds)
+            return await account_state(conn, account_id, now=now, max_age_seconds=max_age_seconds)
     except (DBAPIError, OSError) as exc:
         raise RiskUnavailableError("database_unavailable", type(exc).__name__) from exc
 
@@ -165,13 +173,15 @@ async def deposit(
     conn: AsyncConnection,
     principal: Principal,
     *,
+    account_id: str,
     amount: Decimal,
     quote_currency: str,
     note: str,
     now: datetime,
 ) -> AccountState:
-    """Add paper cash. The amount raises cash, equity and the high-water mark alike. Owner
-    only; the API re-authenticates first, and the trigger checks the owner and the sums."""
+    """Add paper cash to the account. The amount raises cash, equity and the high-water mark
+    alike. Owner only; the API re-authenticates first, and the trigger checks the owner and
+    the sums."""
     if not principal.is_owner:
         raise PermissionError("only the owner may fund the paper account")
     note = note.strip()
@@ -180,8 +190,13 @@ async def deposit(
     checked = _Deposit.model_validate({"amount": amount, "quote_currency": quote_currency})
     amount, quote_currency = checked.amount, checked.quote_currency
 
-    await conn.execute(text("SELECT pg_advisory_xact_lock(hashtext('paper_account'))"))
-    row = (await conn.execute(text(_SELECT))).one_or_none()
+    await accounts.lock(conn, "paper_account", account_id)
+    if await accounts.entries_state(conn, account_id) == accounts.INERT:
+        raise AccountConflictError(f"account {account_id} takes no balance until it is enabled")
+    registered = await accounts.quote_currency(conn, account_id)
+    if registered is not None and registered != quote_currency:
+        raise AccountConflictError(f"account {account_id} is in {registered}")
+    row = (await conn.execute(text(_SELECT), {"account": account_id})).one_or_none()
     if row is None:
         cash = equity = hwm = amount
     else:
@@ -201,7 +216,7 @@ async def deposit(
             "VALUES (:account, :q, :c, :e, :h, '[]'::jsonb, :t, 'deposit', :a, :n, :p)"
         ),
         {
-            "account": accounts.LEGACY,
+            "account": account_id,
             "q": quote_currency,
             "c": cash,
             "e": equity,
@@ -217,13 +232,14 @@ async def deposit(
         actor=principal.name,
         action="risk.account_deposit",
         payload={
+            "account_id": account_id,
             "amount": format(amount, "f"),
             "quote_currency": quote_currency,
             "cash": format(cash, "f"),
             "note": note,
         },
     )
-    return await account_state(conn)
+    return await account_state(conn, account_id)
 
 
 async def instrument_rules(
@@ -235,22 +251,24 @@ async def instrument_rules(
     return None if iid is None else await market_repo.rules_at(conn, iid, at)
 
 
-async def daily_baseline(conn: AsyncConnection, now: datetime) -> Decimal:
-    """Equity the day's loss is measured from: equity at 00:00 UTC, plus the money deposited
-    since then, so new money neither counts as a gain nor hides a loss."""
+async def daily_baseline(conn: AsyncConnection, account_id: str, now: datetime) -> Decimal:
+    """The equity the account's loss of the day is measured from: its equity at 00:00 UTC, plus
+    the money deposited since, so new money neither counts as a gain nor hides a loss."""
     day_start = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     row = (
         await conn.execute(
             text(
                 """
                 SELECT
-                  (SELECT equity FROM paper_account_snapshots WHERE as_of <= :start
+                  (SELECT equity FROM paper_account_snapshots
+                   WHERE account_id = :account AND as_of <= :start
                    ORDER BY as_of DESC, id DESC LIMIT 1) AS opening,
                   (SELECT coalesce(sum(amount), 0) FROM paper_account_snapshots
-                   WHERE source = 'deposit' AND as_of > :start AND as_of <= :now) AS deposited
+                   WHERE account_id = :account AND source = 'deposit'
+                     AND as_of > :start AND as_of <= :now) AS deposited
                 """
             ),
-            {"start": day_start, "now": now},
+            {"account": account_id, "start": day_start, "now": now},
         )
     ).one()
     return Decimal(row.opening or 0) + Decimal(row.deposited)

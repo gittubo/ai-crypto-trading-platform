@@ -14,6 +14,7 @@ from hypothesis import strategies as st
 from sqlalchemy.exc import DBAPIError
 
 from app.contracts.intents import TradeIntent
+from app.core.accounts import Account
 from app.execution.accounting import (
     AccountingError,
     LedgerFill,
@@ -41,6 +42,7 @@ from tests.research.conftest import REnv
 from tests.risk.test_checks import allocate, check, decide
 
 D = Decimal
+ACCOUNT = Account("legacy", "legacy")
 T = datetime(2026, 12, 11, 12, tzinfo=UTC)
 
 
@@ -157,7 +159,7 @@ def test_pnl_is_attributed_per_version_and_instrument() -> None:
         lf("sell", "1", "110", "0.5", fid=2),
         lf("buy", "1", "50", "0.2", fid=3, version=2, instrument="ETH-USD"),
     ]
-    one, two = attribute(fills, {"BTC-USD": D(120), "ETH-USD": D(40)})
+    one, two = attribute(ACCOUNT, fills, {"BTC-USD": D(120), "ETH-USD": D(40)})
     assert (one.version_id, one.realised, one.unrealised, one.fees) == (1, D(10), D(20), D("1.5"))
     assert one.net == D("28.5") and one.open_quantity == D(1) and one.average_cost == D(100)
     assert (two.version_id, two.unrealised, two.net) == (2, D(-10), D("-10.2"))
@@ -165,13 +167,13 @@ def test_pnl_is_attributed_per_version_and_instrument() -> None:
 
 
 def test_an_open_lot_without_a_mark_has_no_unrealised_figure() -> None:
-    (row,) = attribute([lf("buy", "1", "100")], {})
+    (row,) = attribute(ACCOUNT, [lf("buy", "1", "100")], {})
     assert row.unrealised is None and row.net is None
 
 
 def test_attribution_refuses_selling_what_a_version_never_bought() -> None:
     with pytest.raises(AccountingError):
-        attribute([lf("buy", "1", "100"), lf("sell", "1", "100", version=2)], {})
+        attribute(ACCOUNT, [lf("buy", "1", "100"), lf("sell", "1", "100", version=2)], {})
 
 
 @given(
@@ -187,7 +189,7 @@ def test_a_closed_round_trip_realises_proceeds_less_cost(
     fills = [lf("buy", str(quantity), str(price), fid=0)] + [
         lf("sell", str(q), str(p), fid=i + 1) for i, (q, p) in enumerate(sells)
     ]
-    (row,) = attribute(fills, {})
+    (row,) = attribute(ACCOUNT, fills, {})
     assert row.open_quantity == 0 and row.unrealised == 0
     assert row.realised == sum(q * p for q, p in sells) - quantity * price
 
@@ -211,7 +213,7 @@ def filled(env: REnv) -> StoredOrder:
 
 
 def apply(env: REnv) -> int:
-    count: int = _run(lambda c: apply_fills(c), env.url)
+    count: int = _run(lambda c: apply_fills(c, "legacy"), env.url)
     return count
 
 
@@ -227,7 +229,7 @@ def test_a_fill_becomes_a_checked_account_snapshot(ready: REnv) -> None:
     snap = latest(ready)
     assert snap.source == "fill" and snap.fill_id == fill.id
     assert snap.cash == D(10000) - fill.quantity * fill.price - fill.fee
-    state = _run(lambda c: account.account_state(c), ready.url)
+    state = _run(lambda c: account.account_state(c, "legacy"), ready.url)
     (p,) = state.positions
     intent = decide(ready).decision
     assert isinstance(intent, TradeIntent) and intent.exit_policy is not None
@@ -246,7 +248,7 @@ def test_the_account_then_blocks_a_second_entry_in_the_same_instrument(ready: RE
     filled(ready)
     apply(ready)
     at = FIRST_BAR + timedelta(minutes=6)
-    assert _run(lambda c: mark(c, now=at), ready.url) is not None  # fresh, so it is read
+    assert _run(lambda c: mark(c, "legacy", now=at), ready.url) is not None  # fresh, so it is read
     result = check(ready, decide(ready, strategy_id=2).id, now=at)
     assert result.outcome == "rejected"
     # The position does it: the entry's approval stopped reserving once applied.
@@ -259,17 +261,17 @@ def test_marks_follow_the_newest_closed_bar_and_never_invent_one(ready: REnv) ->
     apply(ready)
     before = latest(ready)
     # The fill's own bar (10:15) has closed by 10:21: its close is a newer price.
-    first = _run(lambda c: mark(c, now=FIRST_BAR + timedelta(minutes=6)), ready.url)
+    first = _run(lambda c: mark(c, "legacy", now=FIRST_BAR + timedelta(minutes=6)), ready.url)
     assert first is not None and first.as_of == FIRST_BAR + timedelta(minutes=5)
     assert first.positions[0].mark_price == D(101) and first.cash == before.cash
     at = FIRST_BAR + timedelta(minutes=12)
-    assert _run(lambda c: mark(c, now=at), ready.url) is None  # no newer closed bar
+    assert _run(lambda c: mark(c, "legacy", now=at), ready.url) is None  # no newer closed bar
     bars(ready, m5(FIRST_BAR + timedelta(minutes=5), price="104"))
-    marked = _run(lambda c: mark(c, now=at), ready.url)
+    marked = _run(lambda c: mark(c, "legacy", now=at), ready.url)
     assert marked is not None and marked.positions[0].mark_price == D(104)
     assert marked.as_of == FIRST_BAR + timedelta(minutes=10)
     assert marked.high_water_mark >= marked.equity
-    assert _run(lambda c: mark(c, now=at), ready.url) is None  # nothing newer
+    assert _run(lambda c: mark(c, "legacy", now=at), ready.url) is None  # nothing newer
 
     (row,) = _run(lambda c: pnl_by_version(c), ready.url)
     assert row.unrealised == row.open_quantity * D(104) - row.open_quantity * row.average_cost
@@ -281,7 +283,7 @@ def test_a_position_with_no_recent_bar_is_not_marked(ready: REnv) -> None:
     apply(ready)
     # Two days on, the only bars are older than the lookback: no price is carried forward.
     later = FIRST_BAR + timedelta(days=2)
-    assert _run(lambda c: mark(c, now=later), ready.url) is None
+    assert _run(lambda c: mark(c, "legacy", now=later), ready.url) is None
     assert latest(ready).source == "fill"
 
 

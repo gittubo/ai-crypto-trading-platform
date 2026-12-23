@@ -139,8 +139,8 @@ def test_open_positions_need_current_marks(ready: REnv) -> None:
     assert unbooked.valuation is not None and unbooked.valuation["status"] == "unavailable"
     assert criteria(unbooked)["net_after_fees"] == "unmeasured" and unbooked.net is None
 
-    _run(lambda c: apply_fills(c), ready.url)
-    assert _run(lambda c: mark(c, now=marked), ready.url) is not None
+    _run(lambda c: apply_fills(c, "legacy"), ready.url)
+    assert _run(lambda c: mark(c, "legacy", now=marked), ready.url) is not None
     fresh = verdict(ready, marked + timedelta(minutes=5))
     assert fresh.valuation is not None and fresh.valuation["status"] == "fresh"
     assert criteria(fresh)["net_after_fees"] != "unmeasured" and fresh.net is not None

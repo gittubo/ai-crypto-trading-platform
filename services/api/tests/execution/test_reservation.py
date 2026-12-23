@@ -23,6 +23,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from app.core import accounts
 from app.core.safety import TradingMode
 from app.execution.accounting import apply_fills
 from app.execution.executor import Executor, NotExecutableError
@@ -52,7 +53,7 @@ LATE = EXPIRES + timedelta(minutes=5)  # well after the approval and the intent 
 
 
 def pending(env: REnv, at: datetime) -> list[Any]:
-    found: list[Any] = _run(lambda c: checks._pending(c, at), env.url)
+    found: list[Any] = _run(lambda c: checks._pending(c, "legacy", at), env.url)
     return found
 
 
@@ -92,9 +93,9 @@ def test_a_fill_recorded_late_keeps_the_reservation_until_it_is_booked(ready: RE
     # money unspent, so the reservation must still hold it back.
     assert reserved_cash(ready, LATE) == held
 
-    assert _run(lambda c: apply_fills(c), ready.url) == 1
+    assert _run(lambda c: apply_fills(c, "legacy"), ready.url) == 1
     assert pending(ready, LATE) == []  # released only now ...
-    state = _run(lambda c: account_state(c), ready.url)
+    state = _run(lambda c: account_state(c, "legacy"), ready.url)
     fill = ready.sql("SELECT quantity, price, fee FROM fills").one()
     # ... and the account holds what the fill spent instead.
     assert state.cash == Decimal(10000) - fill.quantity * fill.price - fill.fee
@@ -115,7 +116,7 @@ def test_a_partly_filled_order_reserves_until_its_fills_are_booked(ready: REnv) 
     synced = match_and_sync(ready, order.client_order_id, Clock(LATE))
     assert synced.state is OrderState.EXPIRED and synced.local.filled_quantity > 0
     assert len(pending(ready, LATE)) == 1
-    _run(lambda c: apply_fills(c), ready.url)
+    _run(lambda c: apply_fills(c, "legacy"), ready.url)
     assert pending(ready, LATE) == []
 
 
@@ -170,7 +171,7 @@ def test_the_executor_records_an_order_only_under_the_reservation_lock(ready: RE
             )
             async with engine.connect() as gate, engine.connect() as probe:
                 await gate.begin()
-                await gate.execute(text(checks.RESERVATION_LOCK))  # a check in progress
+                await accounts.lock(gate, "risk_checks", "legacy")  # a check in progress
                 task = asyncio.create_task(ex.execute(check_id))
                 waiting = 0
                 for _ in range(100):

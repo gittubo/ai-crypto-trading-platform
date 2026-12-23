@@ -46,6 +46,7 @@ def _publish_directly(env: REnv, expected: int | None, **overrides: Any) -> Any:
             conn,
             _owner_principal(env),
             RiskPolicy.model_validate(example(**overrides)),
+            account_id="legacy",
             rationale="set up by the test",
             expected_version=expected,
         ),
@@ -163,6 +164,7 @@ def test_the_service_refuses_a_principal_that_is_not_the_owner(owner: REnv) -> N
                 conn,
                 agent,
                 RiskPolicy.model_validate(example()),
+                account_id="legacy",
                 rationale="x",
                 expected_version=None,
             ),
@@ -207,7 +209,7 @@ def test_an_unreachable_database_makes_risk_unavailable() -> None:
         engine = create_async_engine(UNREACHABLE_DATABASE_URL)
         try:
             with pytest.raises(RiskUnavailableError) as caught:
-                await load_active_policy(engine, "paper")
+                await load_active_policy(engine, "legacy", "paper")
             return caught.value
         finally:
             await engine.dispose()

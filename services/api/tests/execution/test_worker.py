@@ -68,6 +68,8 @@ def test_the_worker_refuses_any_mode_but_paper(
 
 def pnl(**over: Any) -> VersionPnl:
     values: dict[str, Any] = {
+        "account_id": "legacy",
+        "accounting_model": "legacy",
         "version_id": 7,
         "instrument": "BTC-USD",
         "bought": Decimal("2"),
@@ -86,6 +88,8 @@ def test_the_pnl_report_is_labelled_as_simulated() -> None:
     head, columns, first, second = table.splitlines()
     assert "simulated (paper)" in head and "Not live" in head
     assert columns.split() == [
+        "account_id",
+        "accounting_model",
         "version_id",
         "instrument",
         "open_quantity",
@@ -94,7 +98,7 @@ def test_the_pnl_report_is_labelled_as_simulated() -> None:
         "unrealised",
         "net",
     ]
-    assert first.split() == ["7", "BTC-USD", "1", "0.5", "3", "4", "6.5"]
+    assert first.split() == ["legacy", "legacy", "7", "BTC-USD", "1", "0.5", "3", "4", "6.5"]
     assert second.split()[-2:] == ["n/a", "n/a"]  # no mark: no guessed figure
     assert pnl_row(pnl())["basis"] == "simulated (paper)"
     assert "No paper fills yet." in pnl_table([])

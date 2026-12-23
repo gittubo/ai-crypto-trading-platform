@@ -48,6 +48,10 @@ def relabel_as_legacy(conn: Connection, table: str) -> None:
         return
     profile = ", venue_profile = 'legacy_paper'" if table == "strategy_versions" else ""
     conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER USER"))
+    if table == "risk_policies":  # numbered per account: make room beside the legacy ones
+        conn.execute(
+            text("UPDATE risk_policies SET version = 1000 + id WHERE account_id <> 'legacy'")
+        )
     conn.execute(text(f"UPDATE {table} SET account_id = 'legacy'{profile}"))  # noqa: S608
     conn.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER USER"))
 

@@ -35,7 +35,7 @@ from app.risk.service import RiskUnavailableError
 DECISION_WINDOW: Final = 1000
 
 _VERSIONS = """
-    SELECT v.id, v.strategy_id, v.number, v.state, v.state_changed_at,
+    SELECT v.id, v.account_id, v.strategy_id, v.number, v.state, v.state_changed_at,
            v.spec -> 'market' ->> 'timeframe' AS timeframe
     FROM strategy_versions v
     WHERE v.state = ANY(:states) OR EXISTS (SELECT 1 FROM orders o WHERE o.version_id = v.id)
@@ -63,7 +63,7 @@ _RELEASES = """
     ORDER BY version_id, id DESC
 """
 _MARKS_AT = """
-    SELECT positions FROM paper_account_snapshots WHERE as_of <= :t
+    SELECT positions FROM paper_account_snapshots WHERE account_id = :a AND as_of <= :t
     ORDER BY as_of DESC, id DESC LIMIT 1
 """
 # When each version first entered paper trading, and the newest successful backtest that
@@ -89,19 +89,21 @@ _DECISION_COUNTS = """
 """
 
 
-async def _marks(conn: AsyncConnection) -> tuple[dict[str, Decimal], datetime | None]:
-    """The newest account marks and the time they are as of."""
+async def _marks(
+    conn: AsyncConnection, account_id: str
+) -> tuple[dict[str, Decimal], datetime | None]:
+    """The account's newest marks and the time they are as of."""
     try:
-        state = await account_state(conn)
+        state = await account_state(conn, account_id)
     except RiskUnavailableError:
         return {}, None  # no readable account: open positions are left unmeasured
     return {p.instrument: p.mark_price for p in state.positions}, state.as_of
 
 
-async def _marks_at(conn: AsyncConnection, at: datetime) -> dict[str, Decimal]:
-    """The marks of the newest account snapshot at or before ``at``. An instrument missing
+async def _marks_at(conn: AsyncConnection, account_id: str, at: datetime) -> dict[str, Decimal]:
+    """The marks of the account's newest snapshot at or before ``at``. An instrument missing
     here leaves a drawdown since a release unmeasured."""
-    row = (await conn.execute(text(_MARKS_AT), {"t": at})).one_or_none()
+    row = (await conn.execute(text(_MARKS_AT), {"a": account_id, "t": at})).one_or_none()
     if row is None:
         return {}
     return {p["instrument"]: Decimal(str(p["mark_price"])) for p in row.positions}
@@ -158,12 +160,14 @@ async def version_health(
     counts = {
         r.version_id: int(r.n) for r in await conn.execute(text(_DECISION_COUNTS), {"ids": ids})
     }
-    marks, valued_at = await _marks(conn)
+    # A version is valued at its own account's marks only.
+    account_of = {v.id: v.account_id for v in versions}
+    valued = {a: await _marks(conn, a) for a in sorted(set(account_of.values()))}
     held = {h.version_id for h in await holds.active_holds(conn)}
     released = {
         r.version_id: r.created_at for r in await conn.execute(text(_RELEASES), {"ids": ids})
     }
-    marks_then = {vid: await _marks_at(conn, at) for vid, at in released.items()}
+    marks_then = {vid: await _marks_at(conn, account_of[vid], at) for vid, at in released.items()}
     entered: dict[int, datetime] = {}
     baselines: dict[int, tuple[Baseline | None, str | None]] = {}
     for r in await conn.execute(text(_BASELINES), {"ids": ids}):
@@ -181,7 +185,7 @@ async def version_health(
             fills=fills[v.id],
             decisions=decisions[v.id],
             decision_count=counts.get(v.id, 0),
-            marks=marks,
+            marks=valued[v.account_id][0],
             active_since=v.state_changed_at,
             now=now,
             since=released.get(v.id),
@@ -195,9 +199,13 @@ async def version_health(
     return [
         replace(
             h,
-            valued_at=valued_at if h.open_instruments else None,
+            valued_at=valued[account_of[h.version_id]][1] if h.open_instruments else None,
             valuation=valuation_status(
-                h.open_instruments, h.net, valued_at, now, max_valuation_age
+                h.open_instruments,
+                h.net,
+                valued[account_of[h.version_id]][1],
+                now,
+                max_valuation_age,
             ),
         )
         for h in found

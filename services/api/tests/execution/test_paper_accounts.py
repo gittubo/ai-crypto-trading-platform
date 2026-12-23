@@ -160,8 +160,6 @@ CROSSINGS = [
     ("order_events", {}),
     ("fills", {"venue_fill_id": "another"}),
     ("paper_venue_fills", {"venue_fill_id": "another"}),
-    ("risk_policies", {"version": 2}),
-    ("paper_account_snapshots", {}),
     ("orders", {"client_order_id": other(1)}),
 ]
 

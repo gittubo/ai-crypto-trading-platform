@@ -148,11 +148,6 @@ async def list_checks(conn: AsyncConnection, limit: int = LIST_LIMIT) -> list[Ri
     return [_check(r, created=False) for r in rows]
 
 
-RESERVATION_LOCK: Final = "SELECT pg_advisory_xact_lock(hashtext('risk_checks'))"
-"""Held by every check, allocation change and order recording for an approval. Taken
-before the account lock whenever both are held."""
-
-
 @dataclass(frozen=True)
 class _Pending:
     """An approved check that can still spend: capacity it will use. See `_pending`."""
@@ -165,12 +160,12 @@ class _Pending:
     version_id: int
 
 
-async def _pending(conn: AsyncConnection, now: datetime) -> list[_Pending]:
+async def _pending(conn: AsyncConnection, account_id: str, now: datetime) -> list[_Pending]:
     rows = await conn.execute(
         text(
             "SELECT rc.instrument, rc.action, rc.notional, rc.risk_amount, rc.cash_required, "
             "d.version_id FROM risk_checks rc JOIN trade_decisions d ON d.id = rc.decision_id "
-            "WHERE outcome = 'approved' AND ("
+            "WHERE rc.account_id = :account AND outcome = 'approved' AND ("
             # No order yet: it reserves until it expires, because the executor records an
             # order only under this same lock and only before expiry (ADR 0009 §8).
             "(expires_at > :now AND NOT EXISTS ("
@@ -183,7 +178,7 @@ async def _pending(conn: AsyncConnection, now: datetime) -> list[_Pending]:
             "SELECT 1 FROM fills f WHERE f.order_id = o.id AND NOT EXISTS ("
             "SELECT 1 FROM paper_account_snapshots s WHERE s.fill_id = f.id))))) ORDER BY rc.id"
         ),
-        {"now": now},
+        {"account": account_id, "now": now},
     )
     return [
         _Pending(r.instrument, r.action, r.notional, r.risk_amount, r.cash_required, r.version_id)
@@ -372,7 +367,18 @@ async def evaluate(
     ``LookupError`` for an unknown decision and ``NotATradeIntentError`` for a no-trade."""
     if principal.kind not in (PrincipalKind.OWNER, PrincipalKind.SYSTEM):
         raise PermissionError("only the owner or the system may run risk checks")
-    await conn.execute(text(RESERVATION_LOCK))
+    paper_account = await conn.scalar(
+        text(
+            "SELECT v.account_id FROM trade_decisions d "
+            "JOIN strategy_versions v ON v.id = d.version_id WHERE d.id = :d"
+        ),
+        {"d": decision_id},
+    )
+    if paper_account is None:
+        raise LookupError(f"decision {decision_id} not found")
+    # The account's reservation lock: held by every check, allocation change and order
+    # recording for an approval of this account, and taken before its balance lock.
+    await accounts.lock(conn, "risk_checks", paper_account)
     existing = (
         await conn.execute(text(_SELECT + " WHERE c.decision_id = :d"), {"d": decision_id})
     ).one_or_none()
@@ -381,14 +387,12 @@ async def evaluate(
     row = (
         await conn.execute(
             text(
-                "SELECT d.*, v.state AS version_state, v.account_id FROM trade_decisions d "
+                "SELECT d.*, v.state AS version_state FROM trade_decisions d "
                 "JOIN strategy_versions v ON v.id = d.version_id WHERE d.id = :id"
             ),
             {"id": decision_id},
         )
-    ).one_or_none()
-    if row is None:
-        raise LookupError(f"decision {decision_id} not found")
+    ).one()
     if row.kind != "trade_intent":
         raise NotATradeIntentError(f"decision {decision_id} is a no-trade")
 
@@ -425,15 +429,10 @@ async def evaluate(
     stored_policy: StoredPolicy | None = None
     policy: RiskPolicy | None = None
     account: AccountState | None = None
-    # The policy and the balance read below are the legacy account's: no other account has
-    # either yet (migration 0039), and none is ever judged by them.
-    own = row.account_id == accounts.LEGACY
-    if not own:
-        v.fail("account", f"account {row.account_id} has no balance and no risk policy")
+    # The policy, the balance, the reservations and the day's baseline are all the version's
+    # own account's (D-A12): no limit counts across accounts.
     try:
-        if not own:
-            raise RiskUnavailableError("no_policy", f"account {row.account_id} has none")
-        stored_policy = await active_policy(conn, "paper")
+        stored_policy = await active_policy(conn, paper_account, "paper")
         policy = stored_policy.policy
         if policy is None:  # active_policy only returns verified policies; fail closed
             raise RiskUnavailableError("invalid_policy", "the active policy did not verify")
@@ -443,9 +442,8 @@ async def evaluate(
         v.fail("policy", f"{exc.reason}: {exc.detail}")
     try:
         max_age = policy.max_state_age_seconds if policy is not None else None
-        if own:
-            account = await account_state(conn, now=now, max_age_seconds=max_age)
-            v.inputs["account_snapshot_id"] = account.snapshot_id
+        account = await account_state(conn, paper_account, now=now, max_age_seconds=max_age)
+        v.inputs["account_snapshot_id"] = account.snapshot_id
     except RiskUnavailableError as exc:
         v.fail("account", f"{exc.reason}: {exc.detail}")
 
@@ -462,7 +460,7 @@ async def evaluate(
             "min_notional": None if rules.min_notional is None else _dec(rules.min_notional),
         }
 
-    pending = await _pending(conn, now)
+    pending = await _pending(conn, paper_account, now)
     same = [p for p in pending if p.instrument == instrument]
     held: Position | None = None
     if account is not None:
@@ -491,7 +489,7 @@ async def evaluate(
                     "concurrent_positions",
                     f"{opens} open or pending, limit {policy.max_concurrent_positions}",
                 )
-            _breakers(v, policy, account, await daily_baseline(conn, now))
+            _breakers(v, policy, account, await daily_baseline(conn, paper_account, now))
             room: Decimal | None = None
             book: VersionBook | None = None
             capital: allocations.VersionCapital | None = None
@@ -544,7 +542,7 @@ async def evaluate(
             ),
             {
                 "d": decision_id,
-                "account": row.account_id,
+                "account": paper_account,
                 "i": instrument,
                 "a": action,
                 "x": None if intent is None else intent.expires_at,

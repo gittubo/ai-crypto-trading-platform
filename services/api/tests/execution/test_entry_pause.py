@@ -956,11 +956,14 @@ ENABLEMENT: dict[str, Any] = {
 @pytest.mark.parametrize("missing", [None, *ENABLEMENT])
 def test_the_new_account_cannot_be_enabled(ready: REnv, missing: str | None) -> None:
     """Complete, or without its policy, balance, watchdog, attestation or re-authentication;
-    and the same record again (T113). The conditions themselves come with PH-4 to PH-13."""
+    and the same record again (T113). Without a policy of its own that is said first (T112);
+    the other conditions come with PH-4 to PH-13."""
+    unguarded(ready, "risk_policies", f"UPDATE risk_policies SET account_id = '{NEW}'")  # noqa: S608
     values = {k: None if k == missing else v for k, v in ENABLEMENT.items()}
+    match = "needs a risk policy" if missing == "risk_policy_id" else "no account can be enabled"
     names = ", ".join(values)
     for _ in range(2):
-        with pytest.raises(DBAPIError, match="no account can be enabled yet"):
+        with pytest.raises(DBAPIError, match=match):
             ready.sql(
                 f"INSERT INTO paper_account_enablements (account_id, principal_id, {names}) "  # noqa: S608
                 f"VALUES ('{NEW}', :p, {', '.join(f':{k}' for k in values)})",

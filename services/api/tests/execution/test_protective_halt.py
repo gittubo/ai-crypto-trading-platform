@@ -150,7 +150,7 @@ def fully_covered(env: REnv) -> bool:
 
 
 def position(env: REnv) -> Any:
-    (found,) = _run(lambda c: account.account_state(c), env.url).positions
+    (found,) = _run(lambda c: account.account_state(c, "legacy"), env.url).positions
     return found
 
 

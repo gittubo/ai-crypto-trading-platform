@@ -40,6 +40,8 @@ from app.jobs.worker import Handler, Worker
 
 LEASE: Final = timedelta(minutes=5)
 PNL_COLUMNS: Final = (
+    "account_id",
+    "accounting_model",
     "version_id",
     "instrument",
     "open_quantity",
@@ -90,6 +92,8 @@ def pnl_row(p: VersionPnl) -> dict[str, Any]:
 
     return {
         "basis": p.basis,
+        "account_id": p.account_id,
+        "accounting_model": p.accounting_model,
         "version_id": p.version_id,
         "instrument": p.instrument,
         "bought": s(p.bought),

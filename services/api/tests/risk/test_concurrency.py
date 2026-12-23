@@ -21,6 +21,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from app.contracts.intents import TradeIntent
+from app.core import accounts
 from app.decisions.service import make_decision
 from app.market_data.ingest import PROVIDER
 from app.research import registry
@@ -65,8 +66,8 @@ def slow_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     """Widen the window between reading pending approvals and recording the verdict."""
     original = checks._pending
 
-    async def slow(conn: AsyncConnection, now: Any) -> Any:
-        found = await original(conn, now)
+    async def slow(conn: AsyncConnection, account_id: str, now: Any) -> Any:
+        found = await original(conn, account_id, now)
         await asyncio.sleep(0.3)
         return found
 
@@ -102,7 +103,7 @@ def race(env: REnv, *jobs: Job, ordered: bool = False) -> tuple[list[Any], int]:
         try:
             async with engine.connect() as gate, engine.connect() as probe:
                 await gate.begin()
-                await gate.execute(text(checks.RESERVATION_LOCK))
+                await accounts.lock(gate, "risk_checks", "legacy")
                 tasks: list[asyncio.Task[Any]] = []
                 queued = 0
                 batches = [[j] for j in jobs] if ordered else [list(jobs)]

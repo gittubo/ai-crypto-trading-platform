@@ -44,7 +44,7 @@ MARKED = FIRST_BAR + timedelta(minutes=5)  # the close time of the fill's own ba
 
 def marked_at(env: REnv, now: datetime) -> AccountState | None:
     async def go(conn: AsyncConnection) -> AccountState | None:
-        return await mark(conn, now=now)
+        return await mark(conn, "legacy", now=now)
 
     result: AccountState | None = _run(go, env.url)
     return result

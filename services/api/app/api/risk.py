@@ -95,7 +95,7 @@ def _out(s: StoredPolicy) -> PolicyOut:
 async def active(_: OwnerPrincipal, engine: Engine, environment: EnvironmentQ = "paper") -> Any:
     """The policy the risk gateway would use now, or why there is none."""
     try:
-        stored = await load_active_policy(engine, environment)
+        stored = await load_active_policy(engine, accounts.LEGACY, environment)
     except RiskUnavailableError as exc:
         return ActivePolicyOut(
             environment=environment,
@@ -117,7 +117,7 @@ async def active(_: OwnerPrincipal, engine: Engine, environment: EnvironmentQ = 
 async def history(_: OwnerPrincipal, engine: Engine, environment: EnvironmentQ = "paper") -> Any:
     """Every published version, newest first."""
     async with engine.connect() as conn:
-        return [_out(s) for s in await list_policies(conn, environment)]
+        return [_out(s) for s in await list_policies(conn, accounts.LEGACY, environment)]
 
 
 Keys = Annotated[AuthKeys, Depends(get_auth_keys)]
@@ -165,6 +165,7 @@ async def publish(
                 conn,
                 principal,
                 body.policy,
+                account_id=accounts.LEGACY,
                 rationale=body.rationale,
                 expected_version=body.expected_version,
             )
@@ -555,7 +556,7 @@ async def account_view(_: OwnerPrincipal, engine: Engine) -> Any:
     """The newest paper account snapshot, or why there is none. Staleness is judged when a
     trade is checked, against the policy then active."""
     try:
-        return _account_view(await account.load_account_state(engine))
+        return _account_view(await account.load_account_state(engine, accounts.LEGACY))
     except RiskUnavailableError as exc:
         return AccountView(
             available=False, unavailable_reason=exc.reason, detail=exc.detail, account=None
@@ -578,6 +579,7 @@ async def account_deposit(
             state = await account.deposit(
                 conn,
                 principal,
+                account_id=accounts.LEGACY,
                 amount=body.amount,
                 quote_currency=body.quote_currency,
                 note=body.note,

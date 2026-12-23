@@ -11,8 +11,9 @@ here let callers refuse in good order; the database refuses on its own account.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Final
+from typing import Final, Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -27,6 +28,41 @@ OPEN: Final = "open"
 INERT: Final = "inert"
 # The steps of an entry pause (A17-a), in order.
 PAUSED: Final = ("engaged", "draining", "in_force")
+
+
+@dataclass(frozen=True)
+class Account:
+    """What every report on an account's trading names (D-A11)."""
+
+    account_id: str
+    accounting_model: str
+
+
+async def registered(conn: AsyncConnection) -> list[Account]:
+    """Every registered account, in the order of its id."""
+    rows = await conn.execute(
+        text("SELECT account_id, accounting_model FROM paper_accounts ORDER BY account_id")
+    )
+    return [Account(r.account_id, r.accounting_model) for r in rows]
+
+
+# The locks each account holds on its own, in the order they are taken (D-A8).
+Lock = Literal["risk_checks", "orders_sell", "paper_account"]
+
+
+async def lock(conn: AsyncConnection, name: Lock, account_id: str) -> None:
+    """Take the account's ``name`` lock until this transaction ends. The database function is
+    the one the triggers use, so both sides always mean the same lock."""
+    await conn.execute(text("SELECT paper_lock(:n, :a)"), {"n": name, "a": account_id})
+
+
+async def quote_currency(conn: AsyncConnection, account_id: str) -> str | None:
+    """The currency the account is registered in; None for the legacy account, whose
+    currency is that of its first deposit."""
+    currency: str | None = await conn.scalar(
+        text("SELECT quote_currency FROM paper_accounts WHERE account_id = :a"), {"a": account_id}
+    )
+    return currency
 
 
 async def entries_state(conn: AsyncConnection, account_id: str) -> str:
