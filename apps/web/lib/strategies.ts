@@ -61,6 +61,8 @@ export type PaperEvidenceView = {
   policy_version: string;
   basis: string;
   account_id?: string | null;
+  venue_profile?: string | null;
+  profile_note?: string | null;
   entries_paused?: string | null;
 };
 
@@ -135,10 +137,12 @@ export function accountLine(
 
 /** One line on whether the paper record counts as evidence, and if not, why. */
 export function paperEvidenceLine(p: PaperEvidenceView): string {
-  const account = p.account_id ? `, account ${p.account_id}` : "";
+  const venue = p.venue_profile ? ` under ${p.venue_profile}` : "";
+  const account = p.account_id ? `, account ${p.account_id}${venue}` : "";
+  const note = p.profile_note ? ` Note: ${p.profile_note}.` : "";
   const paused = p.entries_paused ? ` [${p.entries_paused}]` : "";
   const head = `Paper evidence (policy ${p.policy_version}, ${p.basis}, not live${account})${paused}`;
-  return p.met ? `${head}: met.` : `${head}: not met. ${p.reasons.join("; ")}`;
+  return p.met ? `${head}: met.${note}` : `${head}: not met. ${p.reasons.join("; ")}${note}`;
 }
 
 function costLine(sf: PaperShortfall): string {

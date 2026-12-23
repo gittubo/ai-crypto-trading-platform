@@ -56,6 +56,8 @@ class LedgerFill:
     price: Decimal
     fee: Decimal
     filled_at: datetime
+    account_id: str
+    venue_profile: str
 
 
 @dataclass(frozen=True)
@@ -137,6 +139,7 @@ class VersionPnl:
 
     account_id: str
     accounting_model: str
+    venue_profile: str
     version_id: int
     instrument: str
     bought: Decimal
@@ -159,9 +162,17 @@ def attribute(
 ) -> list[VersionPnl]:
     """Average-cost attribution of one account's fills, per (version, instrument), taken in
     the order given. Realised PnL is the sale price less the average cost, before fees; fees
-    are reported on their own and subtracted in ``net``."""
+    are reported on their own and subtracted in ``net``. Fills of another account, or of one
+    version under two venue profiles, are refused."""
     books: dict[tuple[int, str], dict[str, Decimal]] = {}
+    profiles: dict[int, str] = {}
     for f in fills:
+        profile = profiles.setdefault(f.version_id, f.venue_profile)
+        if (f.account_id, f.venue_profile) != (account.account_id, profile):
+            raise accounts.MixedRecordsError(
+                f"fill {f.fill_id} is of account {f.account_id} under {f.venue_profile}; it is "
+                f"not combined with account {account.account_id} under {profile}"
+            )
         b = books.setdefault(
             (f.version_id, f.instrument),
             {k: Decimal(0) for k in ("bought", "sold", "open", "cost", "fees", "realised")},
@@ -193,6 +204,7 @@ def attribute(
             VersionPnl(
                 account_id=account.account_id,
                 accounting_model=account.accounting_model,
+                venue_profile=profiles[version_id],
                 version_id=version_id,
                 instrument=instrument,
                 bought=b["bought"],
@@ -235,17 +247,21 @@ def _ledger(row: Any) -> LedgerFill:
         price=row.price,
         fee=row.fee,
         filled_at=row.filled_at,
+        account_id=row.account_id,
+        venue_profile=row.venue_profile,
     )
 
 
 _LEDGER = (
     "SELECT f.id, f.quantity, f.price, f.fee, f.filled_at, o.version_id, o.instrument, "
-    "o.side, o.decision_id FROM fills f JOIN orders o ON o.id = f.order_id "
+    "o.side, o.decision_id, f.account_id, f.venue_profile "
+    "FROM fills f JOIN orders o ON o.id = f.order_id "
     "WHERE o.account_id = :account ORDER BY f.id"
 )
 _UNAPPLIED = (
     "SELECT f.id, f.quantity, f.price, f.fee, f.filled_at, o.version_id, o.instrument, "
-    "o.side, o.decision_id FROM fills f JOIN orders o ON o.id = f.order_id "
+    "o.side, o.decision_id, f.account_id, f.venue_profile "
+    "FROM fills f JOIN orders o ON o.id = f.order_id "
     "WHERE o.account_id = :account AND NOT EXISTS ("
     "SELECT 1 FROM paper_account_snapshots s WHERE s.fill_id = f.id) ORDER BY f.id LIMIT :n"
 )

@@ -11,6 +11,7 @@ here let callers refuse in good order; the database refuses on its own account.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, Literal
@@ -68,6 +69,31 @@ def about(account_id: str, subject: str) -> str:
     return subject if account_id == LEGACY else f"account {account_id}: {subject}"
 
 
+class MixedRecordsError(ValueError):
+    """Results of different accounts or venue profiles, which are never combined."""
+
+
+@dataclass(frozen=True, order=True)
+class Label:
+    """What a paper record was made under."""
+
+    account_id: str
+    venue_profile: str
+    profile_version: int
+
+    def __str__(self) -> str:
+        return f"account {self.account_id}, {self.venue_profile} version {self.profile_version}"
+
+
+def only(labels: Iterable[Label]) -> Label | None:
+    """The one label all of a result's records have; None without records. Records that
+    differ are refused, not combined (D-A11, T70)."""
+    found = sorted(set(labels))
+    if len(found) > 1:
+        raise MixedRecordsError(f"not combined: {'; '.join(map(str, found))}")
+    return found[0] if found else None
+
+
 # The locks each account holds on its own, in the order they are taken (D-A8).
 Lock = Literal["risk_checks", "orders_sell", "paper_account", "paper_venue"]
 
@@ -76,6 +102,16 @@ async def lock(conn: AsyncConnection, name: Lock, account_id: str) -> None:
     """Take the account's ``name`` lock until this transaction ends. The database function is
     the one the triggers use, so both sides always mean the same lock."""
     await conn.execute(text("SELECT paper_lock(:n, :a)"), {"n": name, "a": account_id})
+
+
+def profile_note(venue_profile: str) -> str | None:
+    """What a report on results under the profile must say of them (design §11)."""
+    if venue_profile == ATOMIC_OCO_PROFILE:
+        return (
+            "atomic_oco is a research profile that represents no particular exchange: these "
+            "results are not evidence about the venue live trading will use"
+        )
+    return None
 
 
 def default_profile(accounting_model: str) -> str:

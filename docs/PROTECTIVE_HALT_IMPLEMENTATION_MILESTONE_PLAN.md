@@ -129,6 +129,9 @@ PH-2 is not authorised.
 - **Labels are derived by the database**, not trusted from the caller. A deposit or a mark belongs to no order, so it carries its account's default profile. Existing rows are labelled `legacy_paper` version 2: versions 1 and 2 differ only while an account is paused, and none was.
 - **M10 as built.** `paper_venue_cash` accepts money labelled `fixture` only, and none for an inert account. PH-4 adds the real source.
 - **A stop is accepted when the venue has no closed bar at all**, because it then cannot say the market has passed it.
+- **How mixed records are refused.** The database lets no fill differ from its version's account and profile. If one did, the version's verdict is not met, nothing of it is measured, and the reason names what was found; other versions' verdicts are unaffected. PnL refuses outright. Fills made under two versions of one profile are refused as evidence too, so publishing a new profile version ends the evidence of a version already trading under the old one.
+- **`atomic_oco` results carry a note** in every verdict and report: they are not evidence about the venue live trading will use. The note does not change a criterion: policy v3 is as it was.
+- **Holds still use all of a version's fills.** Refusing to measure there would leave a losing version without its hold.
 
 In preparing this plan, before PH-0 was authorised (2026-12-21):
 - no application code, migration, test, ADR, `CLAUDE.md` or design document was changed;

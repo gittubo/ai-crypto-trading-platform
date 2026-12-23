@@ -27,6 +27,8 @@ DEFAULT_LIMIT: Final = 100
 
 class OrderOut(BaseModel):
     id: int
+    account_id: str
+    venue_profile: str
     client_order_id: str
     purpose: str
     version_id: int
@@ -66,6 +68,7 @@ class FillOut(BaseModel):
     liquidity: str
     filled_at: datetime
     account_id: str
+    venue_profile: str
     label: str | None  # "pre-pause commitment": a buy's fill booked after the pause
 
 
@@ -93,6 +96,7 @@ class ProtectionsOut(BaseModel):
 class PnlRowOut(BaseModel):
     account_id: str
     accounting_model: str
+    venue_profile: str
     version_id: int
     instrument: str
     bought: Decimal
@@ -114,6 +118,8 @@ def _order_out(o: StoredOrder) -> OrderOut:
     r = o.request
     return OrderOut(
         id=o.id,
+        account_id=o.account_id,
+        venue_profile=o.venue_profile,
         client_order_id=o.client_order_id,
         purpose=o.purpose,
         version_id=o.version_id,

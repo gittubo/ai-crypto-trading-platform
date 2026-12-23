@@ -117,6 +117,10 @@ export type PaperEvidence = {
   account_id?: string | null;
   accounting_model?: string | null;
   entries_paused?: string | null;
+  /** The venue profile its fills were made under, and what they are not evidence of. */
+  venue_profile?: string | null;
+  profile_version?: number | null;
+  profile_note?: string | null;
 };
 
 /** Only "met" counts: an unmeasured criterion never qualifies a version. */
@@ -552,6 +556,8 @@ export type AccountView = {
     positions: Position[];
     as_of: string;
   } | null;
+  account_id: string;
+  accounting_model: string;
 };
 
 export type RiskCheck = {
@@ -607,6 +613,8 @@ export type AlertsView = { halted: boolean; open: number; alerts: Alert[] };
 
 export type PaperOrder = {
   id: number;
+  account_id: string;
+  venue_profile: string;
   client_order_id: string;
   purpose: "decision" | "stop" | "take_profit";
   version_id: number;
@@ -641,6 +649,7 @@ export type PaperFill = {
   liquidity: string;
   filled_at: string;
   account_id: string;
+  venue_profile: string;
   /** "pre-pause commitment": the venue took the buy before its account was paused, and this
    * fill was booked after. */
   label: string | null;
@@ -665,6 +674,9 @@ export type Protection = {
 };
 
 export type PnlRow = {
+  account_id: string;
+  accounting_model: string;
+  venue_profile: string;
   version_id: number;
   instrument: string;
   bought: string;
@@ -742,6 +754,9 @@ export type ActiveMonitoringPolicy = {
 export type Breach = { condition: string; measured: string; threshold: string; detail: string };
 
 export type VersionHealth = {
+  account_id: string;
+  accounting_model: string;
+  venue_profile: string;
   version_id: number;
   strategy_id: number;
   version_number: number;

@@ -35,9 +35,10 @@ from app.risk.service import RiskUnavailableError
 DECISION_WINDOW: Final = 1000
 
 _VERSIONS = """
-    SELECT v.id, v.account_id, v.strategy_id, v.number, v.state, v.state_changed_at,
+    SELECT v.id, v.account_id, a.accounting_model, v.venue_profile, v.strategy_id,
+           v.number, v.state, v.state_changed_at,
            v.spec -> 'market' ->> 'timeframe' AS timeframe
-    FROM strategy_versions v
+    FROM strategy_versions v JOIN paper_accounts a USING (account_id)
     WHERE v.state = ANY(:states) OR EXISTS (SELECT 1 FROM orders o WHERE o.version_id = v.id)
     ORDER BY v.id
 """
@@ -162,6 +163,7 @@ async def version_health(
     }
     # A version is valued at its own account's marks only.
     account_of = {v.id: v.account_id for v in versions}
+    row_of = {v.id: v for v in versions}
     valued = {a: await _marks(conn, a) for a in sorted(set(account_of.values()))}
     held = {h.version_id for h in await holds.active_holds(conn)}
     released = {
@@ -207,6 +209,9 @@ async def version_health(
                 now,
                 max_valuation_age,
             ),
+            account_id=account_of[h.version_id],
+            accounting_model=row_of[h.version_id].accounting_model,
+            venue_profile=row_of[h.version_id].venue_profile,
         )
         for h in found
     ]

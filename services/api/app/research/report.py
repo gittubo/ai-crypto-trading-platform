@@ -395,8 +395,10 @@ def render_markdown(report: dict[str, Any]) -> str:
             met = "met" if paper["met"] else "not met"
             out.append(
                 f"- Paper evidence, policy {paper['policy_version']} (paper results are "
-                f"simulated, not live), account {paper['account_id']}: {met}"
+                f"simulated, not live), account {paper['account_id']} "
+                f"({paper['accounting_model']} accounting, {paper['venue_profile']} venue): {met}"
                 + (f"; {paper['entries_paused']}" if paper["entries_paused"] else "")
+                + (f"; {paper['profile_note']}" if paper["profile_note"] else "")
             )
             out += [f"  - {_line(r)}" for r in paper["reasons"]]
         if v["next_steps"]:

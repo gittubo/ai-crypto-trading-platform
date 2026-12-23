@@ -43,6 +43,7 @@ LEASE: Final = timedelta(minutes=5)
 PNL_COLUMNS: Final = (
     "account_id",
     "accounting_model",
+    "venue_profile",
     "version_id",
     "instrument",
     "open_quantity",
@@ -102,6 +103,7 @@ def pnl_row(p: VersionPnl) -> dict[str, Any]:
         "basis": p.basis,
         "account_id": p.account_id,
         "accounting_model": p.accounting_model,
+        "venue_profile": p.venue_profile,
         "version_id": p.version_id,
         "instrument": p.instrument,
         "bought": s(p.bought),

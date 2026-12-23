@@ -80,7 +80,8 @@ def lf(
     instrument: str = "BTC-USD",
     at: datetime = T + timedelta(minutes=5),
 ) -> LedgerFill:
-    return LedgerFill(fid, version, instrument, side, D(quantity), D(price), D(fee), at)  # type: ignore[arg-type]
+    values = (fid, version, instrument, side, D(quantity), D(price), D(fee), at)
+    return LedgerFill(*values, "legacy", "legacy_paper")  # type: ignore[arg-type]
 
 
 # -- applying one fill (pure) ------------------------------------------------------------------

@@ -31,7 +31,7 @@ import {
   taskLine,
   THRESHOLD_FIELDS,
 } from "@/lib/monitoring";
-import { figure, requirePaper, SIMULATED } from "@/lib/paper";
+import { figure, recordLabel, requirePaper, SIMULATED } from "@/lib/paper";
 import { MARKET_DATA_NOTICE } from "@/lib/strategies";
 import { parseTotp } from "@/lib/risk";
 import type {
@@ -443,7 +443,7 @@ export default function MonitoringPage() {
                     <Link href={`/strategies/${h.strategy_id}`}>
                       Strategy {h.strategy_id} v{h.version_number}
                     </Link>{" "}
-                    ({h.version_id}, {h.timeframe})
+                    ({h.version_id}, {h.timeframe}; {recordLabel(h)})
                   </td>
                   <td>{h.state}</td>
                   <td>{h.held ? "HELD" : "no"}</td>

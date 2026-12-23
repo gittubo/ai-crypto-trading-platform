@@ -126,6 +126,7 @@ class StoredOrder:
     risk_check_id: int | None
     version_id: int
     account_id: str
+    venue_profile: str
     request: OrderRequest
     costs: PaperCosts
     local: LocalOrder
@@ -152,6 +153,7 @@ def _stored(row: Any) -> StoredOrder:
         risk_check_id=row.risk_check_id,
         version_id=row.version_id,
         account_id=row.account_id,
+        venue_profile=row.venue_profile,
         request=OrderRequest(
             client_order_id=row.client_order_id,
             instrument=row.instrument,
@@ -213,6 +215,7 @@ class RecordedFill:
     liquidity: str
     filled_at: datetime
     account_id: str
+    venue_profile: str
     label: str | None  # PRE_PAUSE, for a buy's fill booked after its account was paused
 
 
@@ -222,7 +225,7 @@ async def list_fills(conn: AsyncConnection, limit: int = 100) -> list[RecordedFi
         text(
             "SELECT f.id, f.order_id, o.client_order_id, o.purpose, o.version_id, o.instrument, "
             "o.side, f.quantity, f.price, f.fee, f.fee_currency, f.liquidity, f.filled_at, "
-            "o.account_id, CASE WHEN o.side = 'buy' AND EXISTS (SELECT 1 "
+            "o.account_id, f.venue_profile, CASE WHEN o.side = 'buy' AND EXISTS (SELECT 1 "
             "FROM paper_account_events e WHERE e.account_id = o.account_id "
             "AND e.to_state = 'engaged' AND f.recorded_at >= e.created_at) "
             "THEN CAST(:label AS text) END AS label "

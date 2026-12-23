@@ -74,6 +74,7 @@ def pnl(**over: Any) -> VersionPnl:
         "instrument": "BTC-USD",
         "bought": Decimal("2"),
         "sold": Decimal("1"),
+        "venue_profile": "legacy_paper",
         "open_quantity": Decimal("1"),
         "average_cost": Decimal("100"),
         "fees": Decimal("0.5"),
@@ -90,6 +91,7 @@ def test_the_pnl_report_is_labelled_as_simulated() -> None:
     assert columns.split() == [
         "account_id",
         "accounting_model",
+        "venue_profile",
         "version_id",
         "instrument",
         "open_quantity",
@@ -98,7 +100,18 @@ def test_the_pnl_report_is_labelled_as_simulated() -> None:
         "unrealised",
         "net",
     ]
-    assert first.split() == ["legacy", "legacy", "7", "BTC-USD", "1", "0.5", "3", "4", "6.5"]
+    assert first.split() == [
+        "legacy",
+        "legacy",
+        "legacy_paper",
+        "7",
+        "BTC-USD",
+        "1",
+        "0.5",
+        "3",
+        "4",
+        "6.5",
+    ]
     assert second.split()[-2:] == ["n/a", "n/a"]  # no mark: no guessed figure
     assert pnl_row(pnl())["basis"] == "simulated (paper)"
     assert "No paper fills yet." in pnl_table([])

@@ -12,6 +12,7 @@ import {
   PAPER_BASIS,
   parseNote,
   protectionLabel,
+  recordLabel,
   requirePaper,
   SIMULATED,
   sortAlerts,
@@ -116,4 +117,8 @@ test("a buy that filled after the pause carries its label", () => {
   const fill = { purpose: "decision", side: "buy" } as const;
   assert.equal(fillRole({ ...fill, label: "pre-pause commitment" }), "Entry (pre-pause commitment)");
   assert.equal(fillRole({ ...fill, label: null }), "Entry");
+});
+
+test("a record names its account and the venue profile it was made under", () => {
+  assert.equal(recordLabel({ account_id: "legacy", venue_profile: "legacy_paper" }), "legacy (legacy_paper)");
 });

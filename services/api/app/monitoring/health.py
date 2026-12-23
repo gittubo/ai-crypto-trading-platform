@@ -155,6 +155,10 @@ class VersionHealth:
     valued_at: datetime | None = None  # the account marks' as_of; None without marks
     valuation: Valuation = "not_needed"
     valuation_source: str = VALUATION_SOURCE
+    # The version's own, filled in by ``version_health``.
+    account_id: str | None = None
+    accounting_model: str | None = None
+    venue_profile: str | None = None
 
 
 @dataclass(frozen=True)

@@ -55,6 +55,7 @@ ADDED = {
     "entries_paused": None,
     "venue_profile": "legacy_paper",
     "profile_version": 2,
+    "profile_note": None,
 }
 
 # Rows are compared whole, less the columns the database stamps with its own clock.
@@ -323,7 +324,13 @@ def verdicts() -> dict[str, Any]:
         "out_of_scope": inputs(scope_problem=evidence.OUT_OF_SCOPE, observed=OBSERVED),
     }
     # The account is named by the service, not by the policy; named here as it names it.
-    named = partial(replace, account_id="legacy", accounting_model="legacy")
+    named = partial(
+        replace,
+        account_id="legacy",
+        accounting_model="legacy",
+        venue_profile="legacy_paper",
+        profile_version=2,
+    )
     return {
         name: plain(judged(named(evidence.assess(case, now=NOW))))
         for name, case in sorted(cases.items())

@@ -193,6 +193,9 @@ class PaperVerdict:
     account_id: str | None = None
     accounting_model: str | None = None
     entries_paused: str | None = None  # the label of a paused account (A17-c b)
+    venue_profile: str | None = None
+    profile_version: int | None = None  # of the fills in the window; else the current one
+    profile_note: str | None = None  # what the profile's results are not evidence of
 
 
 def _jsonable(value: Any) -> Any:
@@ -439,13 +442,15 @@ _ALLOCATIONS = """
 """
 _FILLS = """
     SELECT o.version_id, o.instrument, o.side, o.order_type, o.stop_price, o.limit_price,
-           f.quantity, f.price, f.fee, f.filled_at
+           f.quantity, f.price, f.fee, f.filled_at, f.account_id, f.venue_profile,
+           f.profile_version
     FROM fills f JOIN orders o ON o.id = f.order_id
     WHERE o.version_id = ANY(:ids) ORDER BY f.id
 """
 _SPECS = "SELECT id, spec FROM strategy_versions WHERE id = ANY(:ids)"
 _ACCOUNTS = """
-    SELECT v.id, a.account_id, a.accounting_model
+    SELECT v.id, a.account_id, a.accounting_model, v.venue_profile,
+           paper_profile_version(v.venue_profile) AS profile_version
     FROM strategy_versions v JOIN paper_accounts a USING (account_id) WHERE v.id = ANY(:ids)
 """
 
@@ -557,6 +562,20 @@ async def _measure(
     return dd, shortfall([_reference(f, opens) for f in rows], modelled), out_of_scope
 
 
+def _made_under(bound: Any, rows: list[Any]) -> accounts.Label:
+    """What the version's fills were all made under: its own account and profile, and one
+    version of that profile. Anything else is refused, never combined."""
+    own = accounts.Label(bound.account_id, bound.venue_profile, bound.profile_version)
+    made = accounts.only(
+        accounts.Label(f.account_id, f.venue_profile, f.profile_version) for f in rows
+    )
+    if made is None:
+        return own
+    if (made.account_id, made.venue_profile) != (own.account_id, own.venue_profile):
+        raise accounts.MixedRecordsError(f"not combined: {made}; the version is of {own}")
+    return made
+
+
 async def paper_evidence_all(
     conn: AsyncConnection,
     version_ids: list[int],
@@ -591,7 +610,7 @@ async def paper_evidence_all(
     end = floor_to_interval(now, Interval.M5)
     out: dict[int, PaperVerdict] = {}
     for v in version_ids:
-        since, spec = entered.get(v), specs.get(v)
+        since, spec, account = entered.get(v), specs.get(v), bound.get(v)
         promo = await _promotion(conn, v, since, recorded)
         scope = None
         if spec is not None and (spec.market.market_type != "spot" or spec.side != "long"):
@@ -599,7 +618,14 @@ async def paper_evidence_all(
         closed: int | None = None
         dd: NavDrawdown | None = None
         sf: Shortfall | None = None
-        if since is not None:
+        made: accounts.Label | None = None
+        mixed = False
+        if account is not None:
+            try:
+                made = _made_under(account, fills[v])
+            except accounts.MixedRecordsError as exc:
+                scope, mixed = f"the version's paper record is not one result: {exc}", True
+        if since is not None and not mixed:
             # Every fill in the window counts, those of open trades included.
             rows = [f for f in fills[v] if f.filled_at >= since]
             as_rows = [
@@ -616,7 +642,8 @@ async def paper_evidence_all(
                 scope = OUT_OF_SCOPE
         verdict = assess(
             Inputs(
-                health=by_id.get(v),
+                # Its figures would be the refused combination too.
+                health=None if mixed else by_id.get(v),
                 halting_alert=halting,
                 since=since,
                 closed_trades=closed,
@@ -632,13 +659,15 @@ async def paper_evidence_all(
             now=now,
             policy=policy,
         )
-        account = bound.get(v)
         if account is not None:
             verdict = replace(
                 verdict,
                 account_id=account.account_id,
                 accounting_model=account.accounting_model,
                 entries_paused=accounts.pause_label(paused.get(account.account_id)),
+                venue_profile=account.venue_profile,
+                profile_version=None if made is None else made.profile_version,
+                profile_note=accounts.profile_note(account.venue_profile),
             )
         out[v] = verdict
     return out
@@ -665,8 +694,13 @@ def as_dict(verdict: PaperVerdict) -> dict[str, Any]:
 
 def audit_summary(verdict: PaperVerdict) -> dict[str, Any]:
     """What a lifecycle move records of the verdict it was judged on: the policy version,
-    the outcome and every criterion's status, so each decision names the policy it used."""
+    the outcome and every criterion's status, so each decision names the policy it used, and
+    the account and venue profile the record is of."""
     return {
+        "account_id": verdict.account_id,
+        "accounting_model": verdict.accounting_model,
+        "venue_profile": verdict.venue_profile,
+        "profile_version": verdict.profile_version,
         "policy_version": verdict.policy_version,
         "met": verdict.met,
         "criteria": {c["name"]: c["status"] for c in verdict.criteria},

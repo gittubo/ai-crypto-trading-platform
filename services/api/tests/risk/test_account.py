@@ -98,6 +98,8 @@ def test_without_a_deposit_there_is_no_account(owner: REnv) -> None:
         "unavailable_reason": "no_account",
         "detail": "the owner has not funded the paper account",
         "account": None,
+        "account_id": "legacy",
+        "accounting_model": "legacy",
     }
 
 

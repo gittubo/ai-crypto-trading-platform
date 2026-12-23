@@ -147,6 +147,9 @@ class VersionHealthOut(BaseModel):
     # Conditions that need current prices and could not be judged on these: not met, not
     # passed (ADR 0011 §5a).
     unmeasured: list[str]
+    account_id: str
+    accounting_model: str
+    venue_profile: str
 
 
 class HealthOut(BaseModel):

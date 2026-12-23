@@ -39,6 +39,11 @@ export function fillRole(f: Pick<PaperFill, "purpose" | "side" | "label">): stri
   return f.label ? `${orderRole(f)} (${f.label})` : orderRole(f);
 }
 
+/** The account a paper record or result belongs to, and the venue profile it was made under. */
+export function recordLabel(r: { account_id: string; venue_profile: string }): string {
+  return `${r.account_id} (${r.venue_profile})`;
+}
+
 /** What the page says of a position's stops. A legacy position is never called protected or
  *  covered, whatever its stops: protective halt does not manage it (D-A10). */
 export function protectionLabel(p: Pick<Protection, "account_id" | "status">): string {

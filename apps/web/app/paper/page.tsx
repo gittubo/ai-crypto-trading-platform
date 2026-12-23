@@ -20,6 +20,7 @@ import {
   orderRole,
   parseNote,
   protectionLabel,
+  recordLabel,
   requirePaper,
   SIMULATED,
   sortAlerts,
@@ -284,7 +285,8 @@ export default function PaperPage() {
         {acct && (
           <>
             <p>
-              Cash {acct.cash} {acct.quote_currency} · equity {acct.equity} · as of{" "}
+              Account {view?.account?.account_id} ({view?.account?.accounting_model} accounting,
+              simulated). Cash {acct.cash} {acct.quote_currency} · equity {acct.equity} · as of{" "}
               {utc(acct.as_of)}
             </p>
             {acct.positions.length === 0 ? (
@@ -333,8 +335,9 @@ export default function PaperPage() {
         {view?.pnl && view.pnl.rows.length === 0 && <p>No paper fills yet.</p>}
         {view?.pnl && view.pnl.rows.length > 0 && (
           <Table
-            head={["Version", "Instrument", "Open", "Avg cost", "Fees", "Realised", "Unrealised", "Net"]}
+            head={["Account", "Version", "Instrument", "Open", "Avg cost", "Fees", "Realised", "Unrealised", "Net"]}
             rows={view.pnl.rows.map((r) => [
+              recordLabel(r),
               r.version_id,
               r.instrument,
               r.open_quantity,
@@ -347,7 +350,7 @@ export default function PaperPage() {
           />
         )}
         <p>
-          Average cost per version and instrument. Realised is before fees; net is realised plus
+          Average cost per version and instrument. Accounts are never added together. Realised is before fees; net is realised plus
           unrealised, less fees. An open lot with no mark shows n/a, not a guess.
         </p>
       </section>
@@ -357,9 +360,10 @@ export default function PaperPage() {
         {view?.orders && view.orders.orders.length === 0 && <p>No paper orders yet.</p>}
         {view?.orders && view.orders.orders.length > 0 && (
           <Table
-            head={["#", "Role", "Instrument", "Side", "Quantity", "Filled", "Price", "State", "Updated"]}
+            head={["#", "Account", "Role", "Instrument", "Side", "Quantity", "Filled", "Price", "State", "Updated"]}
             rows={view.orders.orders.map((o) => [
               o.id,
+              recordLabel(o),
               orderRole(o),
               o.instrument,
               o.side,
@@ -378,9 +382,10 @@ export default function PaperPage() {
         {view?.fills && view.fills.fills.length === 0 && <p>No paper fills yet.</p>}
         {view?.fills && view.fills.fills.length > 0 && (
           <Table
-            head={["Order", "Role", "Instrument", "Side", "Quantity", "Price", "Fee", "At"]}
+            head={["Order", "Account", "Role", "Instrument", "Side", "Quantity", "Price", "Fee", "At"]}
             rows={view.fills.fills.map((f) => [
               f.order_id,
+              recordLabel(f),
               fillRole(f),
               f.instrument,
               f.side,

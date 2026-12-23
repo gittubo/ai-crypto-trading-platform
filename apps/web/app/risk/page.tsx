@@ -433,7 +433,9 @@ export default function RiskPage() {
       </section>
 
       <section style={box}>
-        <h2>Paper account</h2>
+        <h2>
+          Paper account{acct ? ` ${acct.account_id} (${acct.accounting_model} accounting)` : ""}
+        </h2>
         {acct && !acct.available && (
           <p role="status">
             <strong>{unavailableLabel(acct.unavailable_reason)}</strong>

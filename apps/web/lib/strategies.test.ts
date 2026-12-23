@@ -256,6 +256,11 @@ test("a verdict and a version name their account and its pause", () => {
   const verdict = { ...V2, account_id: "legacy", accounting_model: "legacy", entries_paused: paused };
   assert.match(paperEvidenceLine(verdict), /account legacy\) \[entries paused \(A17\) since 2026-12-23\]: not met/);
   assert.doesNotMatch(paperEvidenceLine({ ...verdict, entries_paused: null }), /paused/);
+  const note = "not evidence about the venue live trading will use";
+  const research = { ...verdict, venue_profile: "atomic_oco", profile_note: note };
+  assert.match(paperEvidenceLine(research), /account legacy under atomic_oco\)/);
+  assert.match(paperEvidenceLine(research), /Note: not evidence about the venue live trading will use\.$/);
+  assert.doesNotMatch(paperEvidenceLine(verdict), /Note/);
   const version = { account_id: "legacy", accounting_model: "legacy", venue_profile: "basic" };
   assert.equal(
     accountLine({ ...version, entries_paused: paused }),

@@ -529,6 +529,8 @@ class AccountView(BaseModel):
     unavailable_reason: str | None
     detail: str | None
     account: dict[str, Any] | None  # AccountState, with decimals as strings
+    account_id: str = accounts.LEGACY  # the one account these views and deposits are about
+    accounting_model: str = "legacy"
 
 
 class DepositIn(BaseModel):
