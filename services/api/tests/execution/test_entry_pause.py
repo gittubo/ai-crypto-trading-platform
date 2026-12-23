@@ -23,7 +23,12 @@ from sqlalchemy.exc import DBAPIError
 from app.auth.service import Scope
 from app.core import accounts
 from app.execution.executor import Executor, NotExecutableError, StoredOrder, get_order
-from app.execution.orders import IllegalTransitionError, LocalOrder, never_placed
+from app.execution.orders import (
+    MAX_SUBMIT_ATTEMPTS,
+    IllegalTransitionError,
+    LocalOrder,
+    never_placed,
+)
 from app.execution.paper import PaperVenue
 from app.execution.types import OrderRequest, OrderState, VenueOrder
 from app.monitoring import evidence
@@ -487,14 +492,17 @@ def test_a_buy_the_venue_took_before_the_pause_is_adopted(ready: REnv) -> None:
     assert sync(ready, order.client_order_id).state is OrderState.OPEN
 
 
-@pytest.mark.parametrize("before", ["the lookup", "the resend"])
+@pytest.mark.parametrize(
+    ("before", "attempts"),
+    [("the lookup", 1), ("the resend", 1), ("the lookup", MAX_SUBMIT_ATTEMPTS)],
+)
 def test_a_buy_accepted_between_the_lookup_and_the_pause_is_adopted(
-    ready: REnv, monkeypatch: pytest.MonkeyPatch, before: str
+    ready: REnv, monkeypatch: pytest.MonkeyPatch, before: str, attempts: int
 ) -> None:
     """Two passes overlap. This one looks for the buy too early, the other sends it, and the
     owner engages the pause. Giving the order up here would leave a holding without a stop."""
     cid = unsent(ready)
-    ready.sql("UPDATE orders SET submit_attempts = 1")
+    ready.sql("UPDATE orders SET submit_attempts = :n", n=attempts)
     done = False
 
     async def accepted_then_paused(engine: Any, venue: Any) -> None:
@@ -934,10 +942,13 @@ def test_the_new_account_cannot_be_enabled(ready: REnv, missing: str | None) -> 
     assert state(ready, NEW) == "inert"
 
 
-@pytest.mark.parametrize("missing", ENABLEMENT)
-def test_an_enablement_record_is_never_incomplete(ready: REnv, missing: str) -> None:
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [*((f, None) for f in ENABLEMENT), ("opening_balance", 0), ("silence_alert_received", False)],
+)
+def test_an_enablement_record_is_never_incomplete(ready: REnv, field: str, value: Any) -> None:
     """Under the refusal of every record, each field is mandatory in its own right."""
-    values = {k: None if k == missing else v for k, v in ENABLEMENT.items()}
+    values = ENABLEMENT | {field: value}
     names = ", ".join(values)
     with pytest.raises(DBAPIError, match=r"null value|ck_paper_account_enablements"):
         unguarded(

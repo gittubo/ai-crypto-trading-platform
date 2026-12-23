@@ -942,6 +942,13 @@ class Executor:
         if venue is None:
             # Raises a mismatch for an order the venue had accepted.
             retry = not_at_venue(local)
+            if (
+                retry.state.terminal
+                and order.request.side == "buy"
+                and await self._entries_paused(order)
+                and (placed := await self._placed_since(order)) is not None
+            ):
+                return placed
             async with self.engine.begin() as conn:
                 order = await _save(conn, order, retry, event="not_at_venue", at=self.now())
             if retry.state is OrderState.PENDING_SUBMIT:
@@ -1018,13 +1025,10 @@ class Executor:
                     )
             if stop.state is not OrderState.OPEN:
                 return order  # sent once the stop is open (protect or sync again)
-        if order.request.side == "buy":
-            # Before the trading gate: a paused buy is closed even during a halt, and must
-            # never stop the pass that places stops (plan M3).
-            async with self.engine.begin() as conn:
-                paused = await accounts.entries_closed(conn, order.version_id) is not None
-            if paused:
-                return await self._close_paused(order)
+        # Before the trading gate: a paused buy is closed even during a halt, and must never
+        # stop the pass that places stops (plan M3).
+        if order.request.side == "buy" and await self._entries_paused(order):
+            return await self._close_paused(order)
         action = action_of(order.purpose, order.request.side)
         try:
             gate = await ensure_trading_allowed(self.engine, action)
@@ -1070,18 +1074,23 @@ class Executor:
                 )
         return await self._adopt(order, venue, [])
 
-    async def _close_paused(self, order: StoredOrder) -> StoredOrder:
-        """End a buy that may not be sent, its account's entries having been seen closed.
+    async def _entries_paused(self, order: StoredOrder) -> bool:
+        async with self.engine.begin() as conn:
+            return await accounts.entries_closed(conn, order.version_id) is not None
 
-        One that was sent is looked up again first: another pass may have placed it after the
-        caller's lookup and before the pause. Now that the pause is committed the venue takes
-        no new buy of the account, so what this lookup finds is final."""
+    async def _placed_since(self, order: StoredOrder) -> StoredOrder | None:
+        """Look a sent buy up once more after its account was seen paused: another pass may
+        have placed it after the last lookup and before the pause. The pause is committed, so
+        the venue takes no new buy of the account and what this finds is final."""
+        reported = await self.adapter.fills(order.client_order_id)
+        venue = await self.adapter.lookup(order.client_order_id)
+        return None if venue is None else await self._adopt(order, venue, reported)
+
+    async def _close_paused(self, order: StoredOrder) -> StoredOrder:
+        """End a buy that may not be sent, its account's entries having been seen closed."""
         unsent = order.local.submit_attempts == 0
-        if not unsent:
-            reported = await self.adapter.fills(order.client_order_id)
-            venue = await self.adapter.lookup(order.client_order_id)
-            if venue is not None:
-                return await self._adopt(order, venue, reported)
+        if not unsent and (placed := await self._placed_since(order)) is not None:
+            return placed
         async with self.engine.begin() as conn:
             return await _save(
                 conn,

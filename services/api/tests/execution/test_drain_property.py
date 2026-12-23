@@ -27,6 +27,7 @@ from decimal import Decimal
 from functools import partial
 from typing import Any
 
+import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
@@ -208,21 +209,28 @@ class Sequence:
                 return order
 
             ex._send = keep  # type: ignore[method-assign]
-        with suppress(NotExecutableError, TradingHaltedError, CrashError):
-            await ex.execute(check_id)
+        with suppress(TradingHaltedError, CrashError):
+            try:
+                await ex.execute(check_id)
+            except NotExecutableError as exc:
+                self.log.append("buy_paused" if "are paused (A17" in str(exc) else "buy_refused")
 
     async def pause(self) -> None:
         _, changed = await entry_pause.engage(self.conn, self.desk.owner, reason="A17")
         assert changed
 
     async def beginning(self, *, paused: bool = True) -> None:
-        """Entries over a bad link, the pause at any point among them, then the drain."""
+        """Entries over a bad link, the pause at any point among them, then the drain. Not
+        ``paused``: one entry, then all of it booked, so only a new buy can add anything."""
         ways = ["sent"] * 5 + ["lost", "late", "dies", "unsent"]
         steps: list[Callable[[], Awaitable[None]]] = [
             partial(self.execute, c, self.rng.choice(ways)) for c in self.desk.entries
         ]
         if paused:
             steps.insert(self.rng.choice([1, 2, 2, 2]), self.pause)
+        else:
+            # Sent at once: without a pause no pass picks up a buy that never was.
+            steps = [partial(self.execute, self.desk.entries[0], "sent")]
         for step in steps:
             await step()
         for _ in range(12):
@@ -230,7 +238,9 @@ class Sequence:
             await self.cycle(**self.rng.choice(LINKS))
             await self.acknowledge()
             if not paused:
-                return
+                if (await entry_pause.drain(self.conn)).done:
+                    return
+                continue
             try:
                 async with self.conn.begin_nested():
                     await entry_pause.declare_in_force(self.conn, self.desk.owner, reason="d")
@@ -361,6 +371,17 @@ def play(env: REnv, desk: Desk, sequences: int, *, paused: bool = True) -> tuple
     return asyncio.run(go())
 
 
+@pytest.fixture(autouse=True)
+def nothing_is_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Engaging also holds every version, and a hold refuses entries on its own. It is left out
+    here, so that the pause alone has to keep the property."""
+
+    async def not_held(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr("app.execution.executor.held_for_entry", not_held)
+
+
 def test_no_legacy_holding_grows_once_the_pause_is_in_force(desk: REnv) -> None:
     failed, seen = play(desk, two_entries(desk), SEQUENCES)
     print(f"{SEQUENCES} sequences from seed {SEED}: {dict(seen.most_common())}")
@@ -373,12 +394,12 @@ def test_no_legacy_holding_grows_once_the_pause_is_in_force(desk: REnv) -> None:
         "buy not_placed",
         "crashed",
         "refuse_stops",
-        "buy",
+        "buy_paused",  # an approval still good, refused for the pause and nothing else
     ):
         assert seen[what] > 0, (what, dict(seen))
 
 
 def test_the_property_can_fail(desk: REnv) -> None:
-    """The control: without the pause, the same events do add to a holding."""
+    """The control: without the pause, the same events do buy more."""
     failed, _ = play(desk, two_entries(desk), 60, paused=False)
     assert failed != {}

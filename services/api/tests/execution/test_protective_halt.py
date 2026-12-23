@@ -521,7 +521,8 @@ def test_a_stop_a_halt_withdrew_unsent_is_replaced_once_trading_resumes(
         ("take_profit", OrderState.CANCELLED, "one_cancels_other"),
     }
     monkeypatch.undo()
-    assert report(ready)[INSTRUMENT].covered == 0
+    bare = report(ready)[INSTRUMENT]
+    assert (bare.covered, bare.pending, bare.doubt) == (0, 0, None)
 
     _run(lambda c: kill_switch.release(c, owner_of(ready), reason="y"), ready.url)
     placed = protect(ready, entry.client_order_id)
@@ -607,7 +608,8 @@ def test_the_protection_report_is_owner_only_and_labelled(ready: REnv) -> None:
     assert body["basis"] == "simulated (paper)"
     (row,) = body["positions"]
     assert (row["account_id"], row["status"], row["covered"]) == ("legacy", "legacy_managed", "0")
+    assert (row["pending"], row["doubt"]) == ("0", None)
     protect(ready, entry.client_order_id)
     (row,) = owner.get("/execution/protection").json()["positions"]
     assert row["status"] == "legacy_managed" and row["covered"] == row["held"]
-    assert row["confirmed_at"] is not None
+    assert row["doubt"] is None and row["confirmed_at"] is not None

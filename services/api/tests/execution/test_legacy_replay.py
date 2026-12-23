@@ -46,8 +46,9 @@ from tests.research.conftest import REnv
 from tests.risk.test_checks import CHECK_AT, check, close_intent, decide
 
 RECORD = Path(__file__).with_name("legacy_replay.json")
-# What later milestones add beside the legacy record. Nothing else may appear.
-ADDED = frozenset({"account_id", "accounting_model", "entries_paused"})
+# What later milestones add beside the legacy record, and its one value on an account that is
+# not paused. Nothing else may appear.
+ADDED = {"account_id": "legacy", "accounting_model": "legacy", "entries_paused": None}
 
 # Rows are compared whole, less the columns the database stamps with its own clock.
 TABLES = {
@@ -238,7 +239,12 @@ def replay(env: REnv, name: str) -> dict[str, Any]:
 
 def differences(before: Any, after: Any, path: str = "") -> list[str]:
     if isinstance(before, dict) and isinstance(after, dict):
-        found = [f"{path}.{k} is new" for k in sorted(set(after) - set(before) - ADDED)]
+        found = [f"{path}.{k} is new" for k in sorted(set(after) - set(before) - set(ADDED))]
+        found += [
+            f"{path}.{k} is {after[k]!r}, not {v!r}"
+            for k, v in ADDED.items()
+            if k in after and k not in before and after[k] != v
+        ]
         found += [f"{path}.{k} is gone" for k in sorted(set(before) - set(after))]
         for k in sorted(set(before) & set(after)):
             found += differences(before[k], after[k], f"{path}.{k}")
@@ -309,8 +315,11 @@ def verdicts() -> dict[str, Any]:
         ),
         "out_of_scope": inputs(scope_problem=evidence.OUT_OF_SCOPE, observed=OBSERVED),
     }
+    # The account is named by the service, not by the policy; named here as it names it.
+    named = {"account_id": "legacy", "accounting_model": "legacy"}
     return {
-        name: plain(judged(evidence.assess(case, now=NOW))) for name, case in sorted(cases.items())
+        name: plain(judged(replace(evidence.assess(case, now=NOW), **named)))
+        for name, case in sorted(cases.items())
     }
 
 
