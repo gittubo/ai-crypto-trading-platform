@@ -111,6 +111,16 @@ PH-2 is not authorised.
 - **M10 (PH-2B).** The venue book gets a cash record that starts empty, so the new account's buys are refused until PH-4.
 - **M11.** `GET /protection` reports `legacy_managed` for a legacy position and still shows what is held, covered and pending, and any doubt.
 
+**Revision 1.44 (2026-12-23).** PH-2A is built and reviewed; it awaits your approval. Two fresh reviews (code; migrations) found two high and four medium problems; a third reviewed the fixes and found one more medium; a fourth audited the test changes and found three medium. All are fixed. The fixes that came out of the third and fourth have tests but no further review. What they changed or left for later:
+- **M3 as built.** Once the pause is seen, a buy that was sent is looked up a second time before it is closed as `not_placed`, on its last attempt too. Without that, another pass could place it between the lookup and the pause, and its holding would have no stop.
+- **M8 as built, stricter.** The inert account takes no order at all, sells included. The database guard on sells still counts both accounts together, so a sell there could take the room of a legacy stop.
+- **Stricter than planned.** What the paper venue was asked can never change by update, a pair of orders never spans accounts, and a promotion recorded before the pause cannot be applied after it.
+- **For PH-2B:** the guard on sells must count per account, and per-version PnL must name its account (D-A11).
+- **Before the new account may be enabled:** the pair rule sees the partner only if that order already exists. Today the refusal of every order on the inert account covers this; another rule must replace it.
+- **Older than PH-2A, for your decision:** on an account that is not paused, (1) an order recorded but never sent is not picked up by any later pass, and (2) a buy on its last send attempt can be closed as `not_placed` while an overlapping pass is placing it. A pause covers both for buys.
+
+PH-2B is not authorised.
+
 In preparing this plan, before PH-0 was authorised (2026-12-21):
 - no application code, migration, test, ADR, `CLAUDE.md` or design document was changed;
 - no test or project check was run;
