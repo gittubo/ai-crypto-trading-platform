@@ -420,6 +420,22 @@ def test_a_take_profit_is_never_attached_to_a_working_stop(atomic: Atomic) -> No
     assert refused(env, lambda v: v.place(target), FILLED_AT) == code
 
 
+def test_a_pair_is_a_stop_and_the_take_profit_that_names_it(atomic: Atomic) -> None:
+    """Otherwise both could fill, or a take profit reach an older stop."""
+    env, stop, target = atomic
+    older = stop_for(stop.quantity / 2, 11)
+    accepted(env, lambda v: v.place(older), FILLED_AT)
+    for first, second in (
+        (stop, target_for(stop, one_cancels_other=None)),
+        (stop, target_for(older, 13)),
+        (target, stop),
+        (stop, stop_for(stop.quantity, 14)),
+    ):
+        code = refused(env, lambda v, a=first, b=second: v.place_pair(a, b), FILLED_AT)  # type: ignore[misc]
+        assert code == "pair_not_possible"
+    assert placed_at_venue(env) == 2  # the entry and the older stop
+
+
 @pytest.mark.parametrize("leg", ["stop", "take_profit"])
 def test_a_partial_fill_of_one_leg_cancels_the_other(atomic: Atomic, leg: str) -> None:
     env, stop, target = atomic
@@ -599,7 +615,7 @@ def test_the_migration_labels_existing_rows_and_is_reversible(ready: REnv) -> No
         assert all(before.values())
         command.downgrade(cfg, "0041")
         assert rows() == before
-        command.upgrade(cfg, "0042")
+        command.upgrade(cfg, "head")
         assert rows() == before and schema(engine) == found
         for table in LABELLED:
             labels = ready.sql(
@@ -615,14 +631,58 @@ def test_the_migration_restores_the_schema_it_found() -> None:
     cfg, engine = alembic_config(TEST_DATABASE_URL), create_engine(TEST_DATABASE_URL)
     try:
         migrate_to_empty(TEST_DATABASE_URL)
-        command.upgrade(cfg, "0041")
-        before = schema(engine)
-        command.upgrade(cfg, "0042")
-        command.downgrade(cfg, "0041")
-        assert schema(engine) == before
+        for revision, previous in (("0042", "0041"), ("0043", "0042")):
+            command.upgrade(cfg, previous)
+            before = schema(engine)
+            command.upgrade(cfg, revision)
+            command.downgrade(cfg, previous)
+            assert schema(engine) == before, revision
     finally:
         engine.dispose()
         migrate_to_empty(TEST_DATABASE_URL)
+
+
+@pytest.mark.parametrize("table", LABELLED)
+def test_the_downgrade_refuses_to_lose_any_tables_label(ready: REnv, table: str) -> None:
+    traded(ready)
+    unguarded(ready, table, f"UPDATE {table} SET profile_version = 1")  # noqa: S608
+    with pytest.raises(RuntimeError, match=f"{table} holds . row"):
+        command.downgrade(alembic_config(ready.url), "0041")
+
+
+def test_an_order_the_venue_has_under_another_profile_is_not_recorded(two: REnv) -> None:
+    """The venue labels an order it alone knows by the account; the platform's may not differ."""
+    bind(two, 2, profile="atomic_oco")
+    stop = stop_for(enter(two))
+    accepted(two, lambda v: v.place(stop), FILLED_AT)
+    with pytest.raises(DBAPIError, match="under another profile"):
+        record(two, stop)
+    record(two, stop_for(stop.quantity, 5))  # the control
+
+
+def test_an_order_belongs_to_its_entrys_version(atomic: Atomic) -> None:
+    env, stop, _ = atomic
+    entry = env.sql("SELECT version_id FROM orders WHERE purpose = 'decision'").scalar_one()
+    another = env.sql(
+        "SELECT v.id FROM strategy_versions v JOIN strategy_versions e ON e.id = :e "
+        "WHERE v.id <> e.id AND v.account_id = e.account_id LIMIT 1",
+        e=entry,
+    ).scalar()
+    assert another is not None
+    with pytest.raises(DBAPIError, match="another strategy version"):
+        env.sql(
+            LEG.replace(
+                "version_id, account_id, instrument, 'sell'", ":v, account_id, instrument, 'sell'"
+            ),
+            v=another,
+            c=other(6),
+            p="stop",
+            oco=None,
+            t="stop",
+            q=stop.quantity,
+            l=None,
+            sp=stop.stop_price,
+        )
 
 
 @pytest.mark.parametrize("kept", ["paper_venue_cash", "paper_venue_orders"])

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import random
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
@@ -37,7 +38,7 @@ from tests.execution.test_entry_pause import move
 from tests.execution.test_executor import FIRST_BAR, Clock, bars, m5
 from tests.execution.test_paper_accounts import copy_row, other
 from tests.execution.test_paper_venue import request
-from tests.execution.test_reconcile import FILLED_AT, LATER, Lying, open_alerts
+from tests.execution.test_reconcile import FILLED_AT, LATER, Lying, lying, open_alerts, stranger
 from tests.research.conftest import REnv
 from tests.risk.test_checks import (
     CHECK_AT,
@@ -312,6 +313,18 @@ def test_an_order_unknown_to_us_is_found_on_its_own_account(two: REnv) -> None:
         return found
 
     assert on_engine(two, go) == [0, 1]
+
+
+def test_another_accounts_order_is_unknown_to_this_one(holding: REnv) -> None:
+    """The venue working, for one account, an id the platform recorded for the other."""
+    theirs = min(cids(holding, "orders", LEGACY))
+    liar = lying(extra_open=[replace(stranger(1), client_order_id=theirs)])
+
+    async def go(engine: AsyncEngine) -> Any:
+        return await Reconciler(desk(engine, SECOND, LATER, liar).executor).run()
+
+    kinds = {f.kind: f.subject for f in on_engine(holding, go).findings}
+    assert theirs in kinds["unknown_venue_order"]
 
 
 def test_an_executor_refuses_another_accounts_work(holding: REnv) -> None:

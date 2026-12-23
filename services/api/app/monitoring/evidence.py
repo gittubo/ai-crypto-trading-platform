@@ -194,7 +194,7 @@ class PaperVerdict:
     accounting_model: str | None = None
     entries_paused: str | None = None  # the label of a paused account (A17-c b)
     venue_profile: str | None = None
-    profile_version: int | None = None  # of the fills in the window; else the current one
+    profile_version: int | None = None  # of its fills; else the current one
     profile_note: str | None = None  # what the profile's results are not evidence of
 
 

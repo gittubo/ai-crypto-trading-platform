@@ -216,6 +216,15 @@ class PaperVenue:
         """Place a stop and its take profit in one step: both, or neither. Only
         ``atomic_oco`` has this."""
         self._reach("place_before")
+        if (
+            stop.order_type != "stop"
+            or take_profit.order_type != "limit"
+            or take_profit.one_cancels_other != stop.client_order_id
+        ):
+            raise OrderRefusedError(
+                "a pair is a stop and the take profit that names it",
+                code=PaperRefusal.PAIR_NOT_POSSIBLE,
+            )
         placed_stop, placed_take = await self._place(stop, take_profit)
         self._reach("place_after")
         return placed_stop, placed_take
@@ -266,7 +275,7 @@ class PaperVenue:
             await conn.execute(
                 text(
                     "SELECT a.accounting_model, (SELECT venue_profile FROM orders "
-                    "WHERE client_order_id = :c) AS profile "
+                    "WHERE client_order_id = :c AND account_id = :a) AS profile "
                     "FROM paper_accounts a WHERE a.account_id = :a"
                 ),
                 {"c": client_order_id, "a": self._account_id},

@@ -128,7 +128,10 @@ PH-2 is not authorised.
 - **The profile is chosen per version** when it is created (`venue_profile`, `conservative` by default, never `legacy_paper`). A later version does not take over its parent's choice.
 - **Labels are derived by the database**, not trusted from the caller. A deposit or a mark belongs to no order, so it carries its account's default profile. Existing rows are labelled `legacy_paper` version 2: versions 1 and 2 differ only while an account is paused, and none was.
 - **M10 as built.** `paper_venue_cash` accepts money labelled `fixture` only, and none for an inert account. PH-4 adds the real source.
-- **A stop is accepted when the venue has no closed bar at all**, because it then cannot say the market has passed it.
+- **A stop is accepted when the venue has no closed bar at all**, because it then cannot say the market has passed it. The last closed bar has no age limit: a refusal would leave the position with no stop at all, and stale prices already stop new exposure.
+- **The monitor runs when either account's pass got through its first steps.** A failed legacy pass therefore no longer skips it: it judges the legacy versions on what is booked, and can only hold them.
+- **Migration 0043** refuses an order whose label would differ from the venue's order of the same id, or which belongs to an entry of another version. Labels cannot be corrected later.
+- **No old process may run beside the new release** from migration 0041 on: the locks have new names, so the two do not exclude each other. The runbook says to stop everything first.
 - **How mixed records are refused.** The database lets no fill differ from its version's account and profile. If one did, the version's verdict is not met, nothing of it is measured, and the reason names what was found; other versions' verdicts are unaffected. PnL refuses outright. Fills made under two versions of one profile are refused as evidence too, so publishing a new profile version ends the evidence of a version already trading under the old one.
 - **`atomic_oco` results carry a note** in every verdict and report: they are not evidence about the venue live trading will use. The note does not change a criterion: policy v3 is as it was.
 - **Holds still use all of a version's fills.** Refusing to measure there would leave a losing version without its hold.

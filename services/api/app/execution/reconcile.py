@@ -172,10 +172,11 @@ class Reconciler:
                 for r in await conn.execute(
                     text(
                         "SELECT client_order_id FROM orders WHERE venue = :venue "
-                        "AND client_order_id = ANY(:ids)"
+                        "AND account_id = :account AND client_order_id = ANY(:ids)"
                     ),
                     {
                         "venue": self._venue,
+                        "account": self._account,
                         "ids": [v.client_order_id for v in working],
                     },
                 )
