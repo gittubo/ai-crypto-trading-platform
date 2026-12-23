@@ -27,6 +27,7 @@ from typing import Any, Final
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.core import accounts
 from app.execution.adapter import OrderRefusedError
 from app.execution.fill_model import (
     COST_FLOOR,
@@ -203,14 +204,16 @@ class PaperVenue:
             costs = await self._costs(conn, cid)
             await conn.execute(
                 text(
-                    "INSERT INTO paper_venue_orders (client_order_id, venue_order_id, "
+                    "INSERT INTO paper_venue_orders (account_id, client_order_id, venue_order_id, "
                     "instrument, side, order_type, quantity, limit_price, stop_price, "
                     "not_before, expires_at, costs, status, filled_quantity, created_at, "
-                    "updated_at, one_cancels_other) VALUES (:c, :v, :i, :s, :t, :q, :l, :sp, "
-                    ":nb, :ex, CAST(:costs AS jsonb), 'open', 0, :now, :now, :oco) "
+                    "updated_at, one_cancels_other) VALUES (:account, :c, :v, :i, :s, :t, :q, :l, "
+                    ":sp, :nb, :ex, CAST(:costs AS jsonb), 'open', 0, :now, :now, :oco) "
                     "ON CONFLICT (client_order_id) DO NOTHING"
                 ),
                 {
+                    # The venue has one account until its book is kept per account (PH-2B).
+                    "account": accounts.LEGACY,
                     "c": cid,
                     "v": f"paper-{cid}",
                     "i": request.instrument,
@@ -503,13 +506,14 @@ class PaperVenue:
         at = fill.bar_open_time if row.order_type == "market" else bar_close
         await conn.execute(
             text(
-                "INSERT INTO paper_venue_fills (venue_fill_id, client_order_id, quantity, "
-                "price, fee, liquidity, bar_open_time, filled_at) "
-                "VALUES (:id, :c, :q, :p, :fee, :liq, :bar, :at)"
+                "INSERT INTO paper_venue_fills (venue_fill_id, client_order_id, account_id, "
+                "quantity, price, fee, liquidity, bar_open_time, filled_at) "
+                "VALUES (:id, :c, :account, :q, :p, :fee, :liq, :bar, :at)"
             ),
             {
                 "id": f"{row.venue_order_id}:{fill.bar_open_time:%Y%m%dT%H%M%SZ}",
                 "c": row.client_order_id,
+                "account": row.account_id,
                 "q": fill.quantity,
                 "p": fill.price,
                 "fee": fill.fee,

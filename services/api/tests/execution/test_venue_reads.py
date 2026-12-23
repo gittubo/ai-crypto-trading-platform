@@ -146,18 +146,19 @@ def test_two_instruments_of_one_asset_are_one_balance(held: REnv) -> None:
         async with venue.engine.begin() as conn:
             await conn.execute(
                 text(
-                    "INSERT INTO paper_venue_orders (client_order_id, venue_order_id, instrument, "
-                    "side, order_type, quantity, not_before, costs, status, filled_quantity, "
-                    "created_at, updated_at) VALUES ('eur', 'paper-eur', 'BTC-EUR', 'buy', "
-                    "'market', 2, :t, '{}', 'filled', 2, :t, :t)"
+                    "INSERT INTO paper_venue_orders (account_id, client_order_id, venue_order_id, "
+                    "instrument, side, order_type, quantity, not_before, costs, status, "
+                    "filled_quantity, "
+                    "created_at, updated_at) VALUES ('legacy', 'eur', 'paper-eur', 'BTC-EUR', "
+                    "'buy', 'market', 2, :t, '{}', 'filled', 2, :t, :t)"
                 ),
                 {"t": T0},
             )
             await conn.execute(
                 text(
-                    "INSERT INTO paper_venue_fills (venue_fill_id, client_order_id, quantity, "
-                    "price, fee, liquidity, bar_open_time, filled_at) "
-                    "VALUES ('eur:1', 'eur', 2, 90, 1, 'taker', :t, :t)"
+                    "INSERT INTO paper_venue_fills (account_id, venue_fill_id, client_order_id, "
+                    "quantity, price, fee, liquidity, bar_open_time, filled_at) "
+                    "VALUES ('legacy', 'eur:1', 'eur', 2, 90, 1, 'taker', :t, :t)"
                 ),
                 {"t": T0},
             )

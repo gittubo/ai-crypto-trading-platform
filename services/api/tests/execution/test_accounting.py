@@ -288,9 +288,9 @@ def test_a_position_with_no_recent_bar_is_not_marked(ready: REnv) -> None:
 # -- the database's own checks -----------------------------------------------------------------
 
 COPY = (
-    "INSERT INTO paper_account_snapshots (quote_currency, cash, equity, high_water_mark, "
-    "positions, as_of, source, fill_id, note, principal_id) "
-    "SELECT quote_currency, cash + :dc, equity + :de, high_water_mark + :dh, "
+    "INSERT INTO paper_account_snapshots (account_id, quote_currency, cash, equity, "
+    "high_water_mark, positions, as_of, source, fill_id, note, principal_id) "
+    "SELECT account_id, quote_currency, cash + :dc, equity + :de, high_water_mark + :dh, "
     "CAST(:p AS jsonb), as_of, :s, :f, 'test', "
     "(SELECT p.id FROM principals p WHERE p.kind = :k ORDER BY p.id LIMIT 1) "
     "FROM paper_account_snapshots s ORDER BY s.id DESC LIMIT 1"

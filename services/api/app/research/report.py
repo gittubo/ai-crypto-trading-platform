@@ -25,7 +25,7 @@ from app.auth.service import Principal, PrincipalKind, Scope
 from app.research import backtests, drafting, ledger, registry, tasks
 from app.research.lifecycle import EXPLANATIONS, RULES, Refusal, Requirement, decide
 
-REPORT_VERSION: Final = "3"
+REPORT_VERSION: Final = "4"
 NO_RESULTS: Final = (
     "No backtest, paper-trading or live result exists for this strategy. Paper trading "
     "arrives with M7. Nothing in this report is evidence that the strategy works."
@@ -129,11 +129,26 @@ async def build_report(
 
     version_out = []
     for v in versions:
+        source = v.derived_from
+        derived = None
+        if source is not None:
+            # How often the same idea was tried before, beside this strategy's backtests.
+            # Only the count: nothing the source version achieved is shown as evidence here.
+            tried = await ledger.ledger_summary(conn, source.strategy_id)
+            derived = {
+                "strategy_id": source.strategy_id,
+                "number": source.number,
+                "trials_total": tried.trials_total,
+            }
         transitions = await registry.list_transitions(conn, strategy_id, v.number)
         version_out.append(
             {
                 "number": v.number,
                 "parent_number": v.parent_number,
+                "derived_from": derived,
+                "account_id": v.account_id,
+                "accounting_model": v.accounting_model,
+                "venue_profile": v.venue_profile,
                 "state": v.state.value,
                 "state_changed_at": v.state_changed_at,
                 "executable": v.spec.is_executable,
@@ -332,10 +347,19 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"- Market: {', '.join(v['market']['instruments'])}, {v['market']['timeframe']}, "
             f"{v['market']['market_type']}",
             f"- Parent: {v['parent_number'] or 'none'}; spec hash `{v['spec_hash'][:16]}`",
+            f"- Paper account: {v['account_id']} ({v['accounting_model']} accounting), "
+            f"venue profile {v['venue_profile']}",
             f"- Created by {v['created_by']} on {_when(v['created_at'])}"
             + (f", AI draft run {v['ai_draft_run']}" if v["ai_draft_run"] else ""),
             f"- Rationale: {_line(v['rationale'])}",
         ]
+        if v["derived_from"]:
+            source = v["derived_from"]
+            out.append(
+                f"- Copied from strategy {source['strategy_id']} version {source['number']}, "
+                f"which had {source['trials_total']} recorded trials. Its results are not "
+                "evidence for this version."
+            )
         if v["summary"]:
             out.append(f"- Summary: {_line(v['summary'])}")
         if v["open_questions"]:

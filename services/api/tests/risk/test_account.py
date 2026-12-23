@@ -199,9 +199,9 @@ def _with_position(env: REnv, as_of: datetime) -> None:
     env.sql("ALTER TABLE paper_account_snapshots DISABLE TRIGGER USER")
     try:
         env.sql(
-            "INSERT INTO paper_account_snapshots (quote_currency, cash, equity, "
+            "INSERT INTO paper_account_snapshots (account_id, quote_currency, cash, equity, "
             "high_water_mark, positions, as_of, source, note, principal_id) "
-            "VALUES ('USDT', 900, 1000, 1000, CAST(:p AS jsonb), :t, 'mark', 'test', :o)",
+            "VALUES ('legacy', 'USDT', 900, 1000, 1000, CAST(:p AS jsonb), :t, 'mark', 'test', :o)",
             p=position,
             t=as_of,
             o=_principal(env, "owner").id,
@@ -252,9 +252,9 @@ def test_instrument_rules_are_read_as_of_a_time(renv: REnv) -> None:  # noqa: F8
 
 
 INSERT = (
-    "INSERT INTO paper_account_snapshots (quote_currency, cash, equity, high_water_mark, "
-    "as_of, source, amount, note, principal_id) SELECT :q, :c, :e, :h, :t, 'deposit', :a, "
-    "'test', id FROM principals WHERE kind = :k ORDER BY id LIMIT 1"
+    "INSERT INTO paper_account_snapshots (account_id, quote_currency, cash, equity, "
+    "high_water_mark, as_of, source, amount, note, principal_id) SELECT 'legacy', :q, :c, :e, "
+    ":h, :t, 'deposit', :a, 'test', id FROM principals WHERE kind = :k ORDER BY id LIMIT 1"
 )
 
 

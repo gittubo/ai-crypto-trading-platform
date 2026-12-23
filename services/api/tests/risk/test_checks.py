@@ -76,6 +76,18 @@ def unguarded(env: REnv, table: str, statement: str, **params: Any) -> None:
         env.sql(f"ALTER TABLE {table} ENABLE TRIGGER USER")
 
 
+def make_legacy(env: REnv) -> None:
+    """Every version bound to the legacy account and paper trading, as the ones that existed
+    before migration 0039 are. The registry can no longer make one (T117), and real promotion
+    needs backtest evidence (M4); neither is tested by the callers."""
+    unguarded(
+        env,
+        "strategy_versions",
+        "UPDATE strategy_versions SET state = 'paper_trading', account_id = 'legacy', "
+        "venue_profile = 'legacy_paper'",
+    )
+
+
 def count(env: REnv) -> int:
     return int(env.sql("SELECT count(*) FROM risk_checks").scalar())
 
@@ -100,8 +112,7 @@ def desk(renv: REnv) -> REnv:  # noqa: F811
             await repo.record_rules(conn, iid, RULES, observed_at=T0, raw={})
 
     _run(setup, renv.url)
-    # Real promotion needs backtest evidence (M4); not what is tested here.
-    unguarded(renv, "strategy_versions", "UPDATE strategy_versions SET state = 'paper_trading'")
+    make_legacy(renv)
     return renv
 
 
@@ -209,9 +220,9 @@ def hold(
     unguarded(
         env,
         "paper_account_snapshots",
-        "INSERT INTO paper_account_snapshots (quote_currency, cash, equity, high_water_mark, "
-        "positions, as_of, source, note, principal_id) VALUES ('USD', :c, :e, :h, "
-        "CAST(:p AS jsonb), :t, 'mark', 'test', :o)",
+        "INSERT INTO paper_account_snapshots (account_id, quote_currency, cash, equity, "
+        "high_water_mark, positions, as_of, source, note, principal_id) VALUES ('legacy', 'USD', "
+        ":c, :e, :h, CAST(:p AS jsonb), :t, 'mark', 'test', :o)",
         c=Decimal(cash),
         e=equity,
         h=Decimal(hwm) if hwm else max(equity, Decimal(10000)),
@@ -669,11 +680,11 @@ def test_agents_cannot_use_the_check_api(ready: REnv) -> None:
 # -- the table ---------------------------------------------------------------------------------
 
 INSERT = (
-    "INSERT INTO risk_checks (decision_id, instrument, action, outcome, quantity, notional, "
-    "risk_amount, cash_required, failures, inputs, evaluated_at, principal_id, expires_at, "
-    "policy_id, account_snapshot_id) "
-    "SELECT :d, 'BTC-USD', 'open_long', :o, :q, :q, :q, :q, CAST(:f AS jsonb), '{}'::jsonb, now(), "
-    "p.id, now(), (SELECT max(id) FROM risk_policies), "
+    "INSERT INTO risk_checks (decision_id, account_id, instrument, action, outcome, quantity, "
+    "notional, risk_amount, cash_required, failures, inputs, evaluated_at, principal_id, "
+    "expires_at, policy_id, account_snapshot_id) "
+    "SELECT :d, 'legacy', 'BTC-USD', 'open_long', :o, :q, :q, :q, :q, CAST(:f AS jsonb), "
+    "'{}'::jsonb, now(), p.id, now(), (SELECT max(id) FROM risk_policies), "
     "(SELECT max(id) FROM paper_account_snapshots) "
     "FROM principals p WHERE p.kind = :k ORDER BY p.id LIMIT 1"
 )

@@ -240,8 +240,9 @@ async def _event(
 ) -> None:
     await conn.execute(
         text(
-            "INSERT INTO order_events (order_id, state, filled_quantity, submit_attempts, "
-            "event, reason, at) VALUES (:o, :s, :f, :a, :e, :r, :at)"
+            "INSERT INTO order_events (order_id, account_id, state, filled_quantity, "
+            "submit_attempts, event, reason, at) VALUES (:o, "
+            "(SELECT account_id FROM orders WHERE id = :o), :s, :f, :a, :e, :r, :at)"
         ),
         {
             "o": order_id,
@@ -314,9 +315,10 @@ _WORKING_PROTECTION: Final = (
 )
 _INSERT_PROTECTION: Final = (
     "INSERT INTO orders (client_order_id, venue, purpose, parent_order_id, "
-    "one_cancels_other, version_id, instrument, side, order_type, quantity, limit_price, "
-    "stop_price, not_before, expires_at, costs, state, filled_quantity, submit_attempts, "
-    "created_at, updated_at) VALUES (:c, :venue, :purpose, :parent, :oco, :v, :i, 'sell', "
+    "one_cancels_other, version_id, account_id, instrument, side, order_type, quantity, "
+    "limit_price, stop_price, not_before, expires_at, costs, state, filled_quantity, "
+    "submit_attempts, created_at, updated_at) VALUES (:c, :venue, :purpose, :parent, :oco, :v, "
+    "(SELECT account_id FROM strategy_versions WHERE id = :v), :i, 'sell', "
     ":t, :q, :l, :sp, :nb, NULL, CAST(:costs AS jsonb), 'pending_submit', 0, 0, :now, :now) "
     "ON CONFLICT DO NOTHING RETURNING *"
 )
@@ -454,10 +456,11 @@ class Executor:
                 await conn.execute(
                     text(
                         "INSERT INTO orders (client_order_id, venue, purpose, decision_id, "
-                        "risk_check_id, version_id, instrument, side, order_type, quantity, "
-                        "limit_price, stop_price, not_before, expires_at, costs, state, "
-                        "filled_quantity, submit_attempts, created_at, updated_at) "
-                        "VALUES (:c, :venue, 'decision', :d, :k, :v, :i, :s, 'market', :q, "
+                        "risk_check_id, version_id, account_id, instrument, side, order_type, "
+                        "quantity, limit_price, stop_price, not_before, expires_at, costs, "
+                        "state, filled_quantity, submit_attempts, created_at, updated_at) "
+                        "VALUES (:c, :venue, 'decision', :d, :k, :v, (SELECT account_id "
+                        "FROM strategy_versions WHERE id = :v), :i, :s, 'market', :q, "
                         ":l, NULL, :nb, :ex, CAST(:costs AS jsonb), 'pending_submit', 0, 0, "
                         ":now, :now) ON CONFLICT DO NOTHING RETURNING *"
                     ),
@@ -951,8 +954,9 @@ class Executor:
                 await self._gapped(conn, order, fill)
                 await conn.execute(
                     text(
-                        "INSERT INTO fills (order_id, venue_fill_id, quantity, price, fee, "
-                        "fee_currency, liquidity, filled_at) VALUES (:o, :id, :q, :p, :fee, "
+                        "INSERT INTO fills (order_id, account_id, venue_fill_id, quantity, price, "
+                        "fee, fee_currency, liquidity, filled_at) VALUES (:o, (SELECT "
+                        "account_id FROM orders WHERE id = :o), :id, :q, :p, :fee, "
                         ":cur, :liq, :at) ON CONFLICT (order_id, venue_fill_id) DO NOTHING"
                     ),
                     {

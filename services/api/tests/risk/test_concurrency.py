@@ -38,11 +38,11 @@ from tests.risk.test_checks import (
     decide,
     fund,
     hold,
+    make_legacy,
     owner_of,
     position,
     publish,
     spec_for,
-    unguarded,
     version_of,
 )
 
@@ -206,7 +206,7 @@ def test_concurrent_entries_of_one_version_stay_within_its_allocation(desk: REnv
         lambda c: registry.create_strategy(c, owner, name="pair", spec=pair, rationale="t"),
         desk.url,
     )
-    unguarded(desk, "strategy_versions", "UPDATE strategy_versions SET state = 'paper_trading'")
+    make_legacy(desk)
     sid = int(created.id)
     publish(desk, **LOOSE)
     fund(desk, "10000")

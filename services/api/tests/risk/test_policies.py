@@ -223,21 +223,21 @@ def test_an_unreachable_database_makes_risk_unavailable() -> None:
         ("DELETE FROM risk_policies", "append-only"),
         ("TRUNCATE risk_policies CASCADE", "append-only"),
         (
-            "INSERT INTO risk_policies (environment, version, contract_version, body, "
-            "content_sha256, rationale, created_by) SELECT 'paper', 3, '1', body, "
+            "INSERT INTO risk_policies (account_id, environment, version, contract_version, body, "
+            "content_sha256, rationale, created_by) SELECT account_id, 'paper', 3, '1', body, "
             "content_sha256, 'skip', created_by FROM risk_policies",
             "not the next version",
         ),
         (
-            "INSERT INTO risk_policies (environment, version, contract_version, body, "
-            "content_sha256, rationale, created_by) SELECT 'paper', 2, '1', body, "
+            "INSERT INTO risk_policies (account_id, environment, version, contract_version, body, "
+            "content_sha256, rationale, created_by) SELECT account_id, 'paper', 2, '1', body, "
             "content_sha256, 'agent', (SELECT id FROM principals WHERE kind = 'agent') "
             "FROM risk_policies",
             "only the owner",
         ),
         (
-            "INSERT INTO risk_policies (environment, version, contract_version, body, "
-            "content_sha256, rationale, created_by) SELECT 'live', 1, '1', body, "
+            "INSERT INTO risk_policies (account_id, environment, version, contract_version, body, "
+            "content_sha256, rationale, created_by) SELECT account_id, 'live', 1, '1', body, "
             "content_sha256, 'live', created_by FROM risk_policies",
             "ck_risk_policies_environment",
         ),

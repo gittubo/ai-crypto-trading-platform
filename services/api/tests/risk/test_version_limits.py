@@ -34,12 +34,12 @@ from tests.risk.test_checks import (
     failed,
     fund,
     hold,
+    make_legacy,
     owner_of,
     position,
     principal_of,
     publish,
     spec_for,
-    unguarded,
     version_of,
 )
 from tests.risk.test_concurrency import evaluate, race, set_allocation
@@ -66,7 +66,7 @@ def pair(env: REnv) -> int:
         lambda c: registry.create_strategy(c, owner, name="pair", spec=spec, rationale="t"),
         env.url,
     )
-    unguarded(env, "strategy_versions", "UPDATE strategy_versions SET state = 'paper_trading'")
+    make_legacy(env)
     return int(created.id)
 
 
@@ -233,10 +233,10 @@ def _insert_approved(env: REnv, decision_id: int, *, risk: str, notional: str, c
     snapshot = env.sql("SELECT max(id) FROM paper_account_snapshots").scalar_one()
     policy = env.sql("SELECT max(id) FROM risk_policies").scalar_one()
     env.sql(
-        "INSERT INTO risk_checks (decision_id, instrument, action, expires_at, outcome, "
-        "quantity, notional, risk_amount, cash_required, binding_limit, failures, inputs, "
-        "policy_id, account_snapshot_id, evaluated_at, principal_id) VALUES (:d, 'BTC-USD', "
-        "'open_long', now() + interval '1 hour', 'approved', 1, :n, :r, :c, 'cash', "
+        "INSERT INTO risk_checks (decision_id, account_id, instrument, action, expires_at, "
+        "outcome, quantity, notional, risk_amount, cash_required, binding_limit, failures, inputs, "
+        "policy_id, account_snapshot_id, evaluated_at, principal_id) VALUES (:d, 'legacy', "
+        "'BTC-USD', 'open_long', now() + interval '1 hour', 'approved', 1, :n, :r, :c, 'cash', "
         "'[]'::jsonb, '{}'::jsonb, :pol, :acct, now(), :p)",
         d=decision_id,
         n=D(notional),
@@ -288,8 +288,9 @@ def test_no_agent_can_raise_a_versions_limits(ready: REnv) -> None:
     # At the database as well: an allocation written in the agent's name is refused.
     with pytest.raises(DBAPIError):
         ready.sql(
-            "INSERT INTO strategy_allocations (version_id, environment, quote_currency, "
-            "amount, note, principal_id) VALUES (:v, 'paper', 'USD', 20000, 't', :p)",
+            "INSERT INTO strategy_allocations (version_id, account_id, environment, "
+            "quote_currency, amount, note, principal_id) VALUES (:v, 'legacy', 'paper', 'USD', "
+            "20000, 't', :p)",
             v=vid,
             p=agent.id,
         )

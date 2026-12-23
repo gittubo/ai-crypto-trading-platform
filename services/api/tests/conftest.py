@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, text
+from sqlalchemy import Connection, create_engine, text
 
 from app.core.config import Settings, get_settings
 
@@ -28,9 +28,34 @@ def alembic_config(url: str) -> Config:
     return cfg
 
 
+ACCOUNT_TABLES = (
+    "strategy_versions",
+    "risk_policies",
+    "paper_account_snapshots",
+    "strategy_allocations",
+    "risk_checks",
+    "orders",
+    "order_events",
+    "fills",
+    "paper_venue_orders",
+    "paper_venue_fills",
+)
+
+
+def relabel_as_legacy(conn: Connection, table: str) -> None:
+    """Test shortcut around the guards: put every row of ``table`` in the legacy account."""
+    if not conn.scalar(text(f"SELECT EXISTS (SELECT 1 FROM {table} WHERE account_id <> 'legacy')")):  # noqa: S608
+        return
+    profile = ", venue_profile = 'legacy_paper'" if table == "strategy_versions" else ""
+    conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER USER"))
+    conn.execute(text(f"UPDATE {table} SET account_id = 'legacy'{profile}"))  # noqa: S608
+    conn.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER USER"))
+
+
 def migrate_to_empty(url: str) -> None:
     """Migrate a disposable database back to nothing. Migration 0038 refuses to drop its
-    rows, so whatever a test (or a killed run) left there is cleared first, as the owner."""
+    rows, and 0039 to drop the account of a row outside ``legacy``, so whatever a test (or a
+    killed run) left there is cleared or relabelled first, as the owner."""
     engine = create_engine(url)
     try:
         with engine.begin() as conn:
@@ -38,6 +63,9 @@ def migrate_to_empty(url: str) -> None:
                 conn.execute(text("ALTER TABLE venue_capabilities DISABLE TRIGGER USER"))
                 conn.execute(text("DELETE FROM venue_capabilities"))
                 conn.execute(text("ALTER TABLE venue_capabilities ENABLE TRIGGER USER"))
+            if conn.scalar(text("SELECT to_regclass('public.paper_accounts')")) is not None:
+                for table in ACCOUNT_TABLES:
+                    relabel_as_legacy(conn, table)
     finally:
         engine.dispose()
     command.downgrade(alembic_config(url), "base")

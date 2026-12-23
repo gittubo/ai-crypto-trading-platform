@@ -215,9 +215,10 @@ async def set_allocation(
     new_id = (
         await conn.execute(
             text(
-                "INSERT INTO strategy_allocations (version_id, environment, quote_currency, "
-                "amount, note, principal_id, created_at) "
-                "VALUES (:v, :e, :q, :a, :n, :p, :t) RETURNING id"
+                "INSERT INTO strategy_allocations (version_id, account_id, environment, "
+                "quote_currency, amount, note, principal_id, created_at) "
+                "VALUES (:v, (SELECT account_id FROM strategy_versions WHERE id = :v), "
+                ":e, :q, :a, :n, :p, :t) RETURNING id"
             ),
             {
                 "v": version_id,

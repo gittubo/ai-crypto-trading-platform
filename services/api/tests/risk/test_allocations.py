@@ -135,10 +135,10 @@ def _fill(
         env,
         "orders",
         "INSERT INTO orders (client_order_id, venue, purpose, decision_id, risk_check_id, "
-        "version_id, instrument, side, order_type, quantity, not_before, costs, state, "
+        "version_id, account_id, instrument, side, order_type, quantity, not_before, costs, state, "
         "filled_quantity, submit_attempts) "
-        "VALUES (:c, 'paper', 'decision', :d, :r, :v, 'BTC-USD', :side, 'market', :q, :t, "
-        "'{}'::jsonb, 'filled', :q, 1)",
+        "VALUES (:c, 'paper', 'decision', :d, :r, :v, 'legacy', 'BTC-USD', :side, 'market', :q, "
+        ":t, '{}'::jsonb, 'filled', :q, 1)",
         c=order,
         d=stored.id,
         r=verdict.id,
@@ -150,9 +150,10 @@ def _fill(
     unguarded(
         env,
         "fills",
-        "INSERT INTO fills (order_id, venue_fill_id, quantity, price, fee, fee_currency, "
-        "liquidity, filled_at) SELECT id, :f, :q, :p, :fee, :cur, 'taker', :t FROM orders "
-        "WHERE client_order_id = :c",
+        "INSERT INTO fills (order_id, account_id, venue_fill_id, quantity, price, fee, "
+        "fee_currency, "
+        "liquidity, filled_at) SELECT id, account_id, :f, :q, :p, :fee, :cur, 'taker', :t FROM "
+        "orders WHERE client_order_id = :c",
         c=order,
         f=f"fill-{n}",
         q=Decimal(qty),
@@ -260,9 +261,9 @@ def test_the_account_must_be_funded_first(desk: REnv) -> None:
 # -- the database guard -------------------------------------------------------------------------
 
 INSERT = (
-    "INSERT INTO strategy_allocations (version_id, environment, quote_currency, amount, note, "
-    "principal_id) SELECT :v, 'paper', :q, :a, 't', id FROM principals WHERE kind = :k "
-    "ORDER BY id LIMIT 1"
+    "INSERT INTO strategy_allocations (version_id, account_id, environment, quote_currency, "
+    "amount, note, principal_id) SELECT :v, 'legacy', 'paper', :q, :a, 't', id FROM principals "
+    "WHERE kind = :k ORDER BY id LIMIT 1"
 )
 
 

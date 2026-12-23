@@ -291,10 +291,10 @@ def test_protection_is_not_recorded_while_the_kill_switch_is_engaged(ready: REnv
 
 SELL = (
     "INSERT INTO orders (client_order_id, venue, purpose, parent_order_id, one_cancels_other, "
-    "version_id, instrument, side, order_type, quantity, limit_price, stop_price, not_before, "
-    "costs, state, filled_quantity, submit_attempts) SELECT :c, 'paper', :p, id, :oco, "
-    "version_id, instrument, 'sell', :t, :q, :l, :sp, not_before, costs, 'pending_submit', 0, "
-    "0 FROM orders WHERE purpose = 'decision'"
+    "version_id, account_id, instrument, side, order_type, quantity, limit_price, stop_price, "
+    "not_before, costs, state, filled_quantity, submit_attempts) SELECT :c, 'paper', :p, id, :oco, "
+    "version_id, account_id, instrument, 'sell', :t, :q, :l, :sp, not_before, costs, "
+    "'pending_submit', 0, 0 FROM orders WHERE purpose = 'decision'"
 )
 
 

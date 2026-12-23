@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.auth.service import Principal, PrincipalKind, audit
+from app.core import accounts
 from app.core.safety import LIVE_TRADING_SUPPORTED
 from app.quant.validation import DEFAULT_POLICY
 from app.research.lifecycle import Decision, Requirement, State, decide
@@ -75,6 +76,12 @@ class CorruptVersionError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class VersionRef:
+    strategy_id: int
+    number: int
+
+
+@dataclass(frozen=True, slots=True)
 class Version:
     id: int
     strategy_id: int
@@ -88,6 +95,10 @@ class Version:
     state_changed_at: datetime
     created_by: str
     created_at: datetime
+    account_id: str
+    accounting_model: str
+    venue_profile: str
+    derived_from: VersionRef | None  # display and audit only: no query follows it
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,10 +203,13 @@ async def backtest_evidence(conn: AsyncConnection, version_id: int) -> frozenset
 _VERSION_SELECT: Final = """
     SELECT v.id, v.strategy_id, v.number, p.number AS parent_number, v.spec, v.spec_hash,
            v.rationale, v.diff, v.state, v.state_changed_at, pr.name AS created_by,
-           v.created_at
+           v.created_at, v.account_id, a.accounting_model, v.venue_profile,
+           src.strategy_id AS derived_strategy, src.number AS derived_number
     FROM strategy_versions v
+    JOIN paper_accounts a ON a.account_id = v.account_id
     JOIN principals pr ON pr.id = v.created_by
     LEFT JOIN strategy_versions p ON p.id = v.parent_id
+    LEFT JOIN strategy_versions src ON src.id = v.derived_from_version_id
 """
 
 
@@ -216,6 +230,14 @@ def _version(row: Any) -> Version:
         state_changed_at=row.state_changed_at,
         created_by=row.created_by,
         created_at=row.created_at,
+        account_id=row.account_id,
+        accounting_model=row.accounting_model,
+        venue_profile=row.venue_profile,
+        derived_from=(
+            None
+            if row.derived_strategy is None
+            else VersionRef(row.derived_strategy, row.derived_number)
+        ),
     )
 
 
@@ -227,8 +249,16 @@ def _text(value: str, field: str, limit: int) -> str:
 
 
 async def create_strategy(
-    conn: AsyncConnection, principal: Principal, *, name: str, spec: StrategySpec, rationale: str
+    conn: AsyncConnection,
+    principal: Principal,
+    *,
+    name: str,
+    spec: StrategySpec,
+    rationale: str,
+    derived_from: VersionRef | None = None,
 ) -> Version:
+    """A new strategy and its first version, a draft. ``derived_from`` records which version
+    of another strategy it was copied from; nothing of that version's record is inherited."""
     name = _text(name, "name", 120)
     strategy_id = (
         await conn.execute(
@@ -248,7 +278,12 @@ async def create_strategy(
         payload={"strategy_id": strategy_id, "name": name},
     )
     return await create_version(
-        conn, principal, strategy_id=strategy_id, spec=spec, rationale=rationale
+        conn,
+        principal,
+        strategy_id=strategy_id,
+        spec=spec,
+        rationale=rationale,
+        derived_from=derived_from,
     )
 
 
@@ -260,6 +295,7 @@ async def create_version(
     spec: StrategySpec,
     rationale: str,
     parent_number: int | None = None,
+    derived_from: VersionRef | None = None,
 ) -> Version:
     rationale = _text(rationale, "rationale", MAX_RATIONALE)
     # Lock the strategy so concurrent creators get consecutive numbers.
@@ -301,6 +337,11 @@ async def create_version(
             raise NotFoundError(f"parent version {wanted} not found")
     elif parent_number is not None:
         raise NotFoundError(f"parent version {parent_number} not found")
+    source_id: int | None = None
+    if derived_from is not None:
+        if parent is not None:
+            raise ConflictError("only the first version of a strategy is derived from another")
+        source_id = (await get_version(conn, derived_from.strategy_id, derived_from.number)).id
 
     check_limit_authority(principal, parent.spec if parent is not None else None, spec)
     dumped = spec.model_dump(mode="json")
@@ -311,9 +352,10 @@ async def create_version(
                 """
                 INSERT INTO strategy_versions
                     (strategy_id, number, parent_id, spec_version, spec, spec_hash,
-                     rationale, diff, created_by)
+                     rationale, diff, created_by, account_id, venue_profile,
+                     derived_from_version_id)
                 VALUES (:s, :n, :parent, :sv, CAST(:spec AS jsonb), :h, :r,
-                        CAST(:diff AS jsonb), :p)
+                        CAST(:diff AS jsonb), :p, :account, :profile, :source)
                 RETURNING id
                 """
             ),
@@ -327,6 +369,10 @@ async def create_version(
                 "r": rationale,
                 "diff": json.dumps(diff),
                 "p": principal.id,
+                # Every new version: the legacy account takes none (migration 0039).
+                "account": accounts.PROTECTIVE_HALT,
+                "profile": accounts.CONSERVATIVE_PROFILE,
+                "source": source_id,
             },
         )
     ).scalar_one()
@@ -342,6 +388,9 @@ async def create_version(
             "spec_hash": spec.content_hash(),
             "executable": spec.is_executable,
             "changed_paths": [d["path"] for d in diff],
+            "account_id": accounts.PROTECTIVE_HALT,
+            "venue_profile": accounts.CONSERVATIVE_PROFILE,
+            "derived_from_version_id": source_id,
         },
     )
     return await get_version(conn, strategy_id, (latest or 0) + 1)

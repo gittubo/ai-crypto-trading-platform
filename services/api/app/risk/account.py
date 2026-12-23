@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.auth.service import Principal, audit
 from app.contracts.intents import Dec, Instrument, UtcTime, _Model
+from app.core import accounts
 from app.market_data import repository as market_repo
 from app.market_data.ingest import PROVIDER
 from app.market_data.types import InstrumentRules
@@ -195,11 +196,12 @@ async def deposit(
 
     await conn.execute(
         text(
-            "INSERT INTO paper_account_snapshots (quote_currency, cash, equity, "
+            "INSERT INTO paper_account_snapshots (account_id, quote_currency, cash, equity, "
             "high_water_mark, positions, as_of, source, amount, note, principal_id) "
-            "VALUES (:q, :c, :e, :h, '[]'::jsonb, :t, 'deposit', :a, :n, :p)"
+            "VALUES (:account, :q, :c, :e, :h, '[]'::jsonb, :t, 'deposit', :a, :n, :p)"
         ),
         {
+            "account": accounts.LEGACY,
             "q": quote_currency,
             "c": cash,
             "e": equity,

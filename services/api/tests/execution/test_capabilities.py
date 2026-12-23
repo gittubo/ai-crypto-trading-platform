@@ -277,11 +277,13 @@ def test_the_record_is_append_only(db_url: str, statement: str) -> None:
 
 # -- migration 0038 (T98) -----------------------------------------------------------------
 
+# Columns are numbered by their order: PostgreSQL never reuses the number of a dropped one.
 SCHEMA = """
 SELECT 'column', table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable
        || ' ' || coalesce(column_default, '') || ' ' || coalesce(identity_generation, '')
        || ' ' || coalesce(character_maximum_length::text, '')
-       || ' ' || ordinal_position || ' ' || udt_name || ' ' || coalesce(numeric_precision::text, '')
+       || ' ' || row_number() OVER (PARTITION BY table_name ORDER BY ordinal_position)
+       || ' ' || udt_name || ' ' || coalesce(numeric_precision::text, '')
        || ' ' || coalesce(numeric_scale::text, '')
   FROM information_schema.columns WHERE table_schema = 'public'
 UNION ALL

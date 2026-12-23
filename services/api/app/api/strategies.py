@@ -34,10 +34,16 @@ Engine = Annotated[AsyncEngine, Depends(get_engine)]
 Rationale = Annotated[str, Field(min_length=1, max_length=registry.MAX_RATIONALE)]
 
 
+class VersionRef(BaseModel):
+    strategy_id: Annotated[int, Field(ge=1)]
+    number: Annotated[int, Field(ge=1)]
+
+
 class StrategyIn(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=120)]
     spec: StrategySpec
     rationale: Rationale
+    derived_from: VersionRef | None = None  # provenance only; nothing is inherited
 
 
 class VersionIn(BaseModel):
@@ -78,6 +84,10 @@ class VersionOut(BaseModel):
     diff: list[dict[str, Any]]
     created_by: str
     created_at: datetime
+    account_id: str
+    accounting_model: str
+    venue_profile: str
+    derived_from: VersionRef | None
 
 
 class TransitionOut(BaseModel):
@@ -111,6 +121,14 @@ def _out(v: registry.Version) -> VersionOut:
         diff=v.diff,
         created_by=v.created_by,
         created_at=v.created_at,
+        account_id=v.account_id,
+        accounting_model=v.accounting_model,
+        venue_profile=v.venue_profile,
+        derived_from=(
+            None
+            if v.derived_from is None
+            else VersionRef(strategy_id=v.derived_from.strategy_id, number=v.derived_from.number)
+        ),
     )
 
 
@@ -155,7 +173,16 @@ async def create_strategy(body: StrategyIn, principal: Writer, engine: Engine) -
     try:
         async with engine.begin() as conn:
             version = await registry.create_strategy(
-                conn, principal, name=body.name, spec=body.spec, rationale=body.rationale
+                conn,
+                principal,
+                name=body.name,
+                spec=body.spec,
+                rationale=body.rationale,
+                derived_from=(
+                    None
+                    if body.derived_from is None
+                    else registry.VersionRef(**body.derived_from.model_dump())
+                ),
             )
     except (registry.RegistryError, ValueError) as exc:
         raise _http(exc) from exc

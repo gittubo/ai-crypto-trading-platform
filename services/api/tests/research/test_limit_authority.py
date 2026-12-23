@@ -86,8 +86,9 @@ def _insert(
     ).scalar_one()
     env.sql(
         "INSERT INTO strategy_versions (strategy_id, number, parent_id, spec_version, spec, "
-        "spec_hash, rationale, diff, created_by) VALUES (1, :n, :parent, :sv, "
-        "CAST(:spec AS jsonb), :h, 'direct', '[]'::jsonb, :p)",
+        "spec_hash, rationale, diff, created_by, account_id, venue_profile) VALUES (1, :n, "
+        ":parent, :sv, CAST(:spec AS jsonb), :h, 'direct', '[]'::jsonb, :p, 'protective_halt', "
+        "'conservative')",
         n=number,
         parent=parent,
         sv=spec_version or spec["spec_version"],

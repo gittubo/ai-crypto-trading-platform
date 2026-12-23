@@ -201,3 +201,54 @@ def test_the_injection_check_is_not_vacuous(path: str, source: str) -> None:
 )
 def test_other_modules_may_not_even_name_the_hook(source: str) -> None:
     assert _fault_wiring("execution/worker.py", source)
+
+
+# -- paper accounts: nothing moves between them (D-A6, T106; PH-2A) ----------------------------
+
+APP = Path(__file__).resolve().parents[1] / "app"
+MIGRATIONS = APP.parent / "migrations" / "versions"
+ACCOUNT_TABLES = (
+    "strategy_versions|risk_policies|paper_account_snapshots|strategy_allocations|risk_checks|"
+    "orders|order_events|fills|paper_venue_orders|paper_venue_fills"
+)
+INSERTS = re.compile(rf"INSERT\s+INTO\s+({ACCOUNT_TABLES})\s*\(([^)]*)\)\s*(\w+)", re.I)
+MOVES = re.compile(r"\bSET\b[^;]*\b(account_id|venue_profile|derived_from_version_id)\s*=", re.I)
+BYPASS = re.compile(
+    r"(DISABLE|ENABLE)\s+(REPLICA\s+|ALWAYS\s+)?(TRIGGER|RULE)|session_replication_role|"
+    r"DROP\s+(TRIGGER|FUNCTION)|\bALTER\s+TABLE\b",
+    re.I,
+)
+
+
+def _strings(folder: Path) -> list[tuple[str, str]]:
+    """Every string in the code under ``folder``, adjacent and formatted parts joined."""
+    found = []
+    for path in sorted(folder.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.JoinedStr):
+                parts = [str(p.value) if isinstance(p, ast.Constant) else "{}" for p in node.values]
+                found.append((path.name, "".join(parts)))
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                found.append((path.name, node.value))
+    return found
+
+
+def test_no_code_moves_a_record_to_another_account() -> None:
+    assert MOVES.search("UPDATE orders SET state = 'x', account_id = 'y'")  # not vacuous
+    assert not [(name, s) for name, s in _strings(APP) if MOVES.search(s)]
+
+
+def test_every_insert_names_its_account_and_copies_no_rows() -> None:
+    """An INSERT ... SELECT could copy one account's rows into another's."""
+    inserts = [(name, m) for name, s in _strings(APP) for m in INSERTS.finditer(s)]
+    assert {m[1].lower() for _, m in inserts} == set(ACCOUNT_TABLES.split("|"))
+    for name, m in inserts:
+        assert re.search(r"\baccount_id\b", m[2]), f"{name}: {m[0]}"
+        assert m[3].upper() == "VALUES", f"{name}: {m[0]}"
+
+
+def test_application_code_never_switches_a_guard_off() -> None:
+    assert BYPASS.search("ALTER TABLE orders DISABLE TRIGGER USER")  # not vacuous
+    assert not [(name, s) for name, s in _strings(APP) if BYPASS.search(s)]
+    off = re.compile(r"DISABLE\s+(TRIGGER|RULE)|session_replication_role", re.I)
+    assert not [(name, s) for name, s in _strings(MIGRATIONS) if off.search(s)]

@@ -18,6 +18,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.auth.service import Principal, audit
+from app.core import accounts
 from app.risk.policy import RiskPolicy
 
 Environment = Literal["paper"]
@@ -177,13 +178,14 @@ async def publish_policy(
         await conn.execute(
             text(
                 """
-                INSERT INTO risk_policies (environment, version, contract_version, body,
-                                           content_sha256, rationale, created_by)
-                VALUES (:env, :version, :cv, CAST(:body AS jsonb), :sha, :rationale, :by)
+                INSERT INTO risk_policies (account_id, environment, version, contract_version,
+                                           body, content_sha256, rationale, created_by)
+                VALUES (:account, :env, :version, :cv, CAST(:body AS jsonb), :sha, :rationale, :by)
                 RETURNING id
                 """
             ),
             {
+                "account": accounts.LEGACY,
                 "env": environment,
                 "version": version,
                 "cv": policy.contract_version,

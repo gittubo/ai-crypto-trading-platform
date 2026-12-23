@@ -99,7 +99,9 @@ async def env(migrated_db_url: str) -> AsyncIterator[Env]:
         e = Env(engine)
         # Real promotion needs backtest evidence and an owner (M4); not what is tested here.
         await e.unguarded(
-            "strategy_versions", "UPDATE strategy_versions SET state = 'paper_trading'"
+            "strategy_versions",
+            "UPDATE strategy_versions SET state = 'paper_trading', account_id = 'legacy', "
+            "venue_profile = 'legacy_paper'",
         )
         yield e
     finally:

@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.auth.service import Principal, PrincipalKind, audit
 from app.contracts.intents import TradeIntent, parse_decision
+from app.core import accounts
 from app.execution.fill_model import ceil_to, floor_to
 from app.market_data import repository as repo
 from app.market_data.ingest import PROVIDER
@@ -271,11 +272,12 @@ async def _insert(
     positions = [p.model_dump(mode="json") for p in state.positions]
     await conn.execute(
         text(
-            "INSERT INTO paper_account_snapshots (quote_currency, cash, equity, "
+            "INSERT INTO paper_account_snapshots (account_id, quote_currency, cash, equity, "
             "high_water_mark, positions, as_of, source, fill_id, note, principal_id) "
-            "VALUES (:q, :c, :e, :h, CAST(:p AS jsonb), :t, :s, :f, :n, :o)"
+            "VALUES (:account, :q, :c, :e, :h, CAST(:p AS jsonb), :t, :s, :f, :n, :o)"
         ),
         {
+            "account": accounts.LEGACY,
             "q": prev.quote_currency,
             "c": state.cash,
             "e": state.equity,

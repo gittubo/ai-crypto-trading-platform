@@ -462,9 +462,9 @@ def test_a_terminal_order_cannot_change(ready: REnv) -> None:
 
 STOP_ORDER = (
     "INSERT INTO orders (client_order_id, venue, purpose, parent_order_id, version_id, "
-    "instrument, side, order_type, quantity, stop_price, not_before, costs, state, "
-    "filled_quantity, submit_attempts) SELECT :c, :v, 'stop', id, version_id, instrument, "
-    "'sell', 'stop', quantity / 2, 95, not_before, costs, 'pending_submit', 0, 0 "
+    "account_id, instrument, side, order_type, quantity, stop_price, not_before, costs, state, "
+    "filled_quantity, submit_attempts) SELECT :c, :v, 'stop', id, version_id, account_id, "
+    "instrument, 'sell', 'stop', quantity / 2, 95, not_before, costs, 'pending_submit', 0, 0 "
     "FROM orders WHERE purpose = 'decision'"
 )
 

@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.auth.service import Principal, PrincipalKind, audit
 from app.contracts.intents import TradeIntent, parse_decision
+from app.core import accounts
 from app.market_data.types import InstrumentRules
 from app.risk import allocations, holds, kill_switch
 from app.risk.account import (
@@ -380,7 +381,7 @@ async def evaluate(
     row = (
         await conn.execute(
             text(
-                "SELECT d.*, v.state AS version_state FROM trade_decisions d "
+                "SELECT d.*, v.state AS version_state, v.account_id FROM trade_decisions d "
                 "JOIN strategy_versions v ON v.id = d.version_id WHERE d.id = :id"
             ),
             {"id": decision_id},
@@ -423,7 +424,15 @@ async def evaluate(
         v.fail("kill_switch", f"engaged by {by}: {reason}")
     stored_policy: StoredPolicy | None = None
     policy: RiskPolicy | None = None
+    account: AccountState | None = None
+    # The policy and the balance read below are the legacy account's: no other account has
+    # either yet (migration 0039), and none is ever judged by them.
+    own = row.account_id == accounts.LEGACY
+    if not own:
+        v.fail("account", f"account {row.account_id} has no balance and no risk policy")
     try:
+        if not own:
+            raise RiskUnavailableError("no_policy", f"account {row.account_id} has none")
         stored_policy = await active_policy(conn, "paper")
         policy = stored_policy.policy
         if policy is None:  # active_policy only returns verified policies; fail closed
@@ -432,11 +441,11 @@ async def evaluate(
     except RiskUnavailableError as exc:
         stored_policy, policy = None, None
         v.fail("policy", f"{exc.reason}: {exc.detail}")
-    account: AccountState | None = None
     try:
         max_age = policy.max_state_age_seconds if policy is not None else None
-        account = await account_state(conn, now=now, max_age_seconds=max_age)
-        v.inputs["account_snapshot_id"] = account.snapshot_id
+        if own:
+            account = await account_state(conn, now=now, max_age_seconds=max_age)
+            v.inputs["account_snapshot_id"] = account.snapshot_id
     except RiskUnavailableError as exc:
         v.fail("account", f"{exc.reason}: {exc.detail}")
 
@@ -525,16 +534,17 @@ async def evaluate(
         await conn.execute(
             text(
                 """
-                INSERT INTO risk_checks (decision_id, instrument, action, expires_at, outcome,
-                  quantity, notional, risk_amount, cash_required, binding_limit, failures,
+                INSERT INTO risk_checks (decision_id, account_id, instrument, action, expires_at,
+                  outcome, quantity, notional, risk_amount, cash_required, binding_limit, failures,
                   inputs, policy_id, account_snapshot_id, evaluated_at, principal_id)
-                VALUES (:d, :i, :a, :x, :o, :q, :n, :r, :c, :b, CAST(:f AS jsonb),
-                  CAST(:inputs AS jsonb), :pol, :acct, :t, :p)
+                VALUES (:d, :account, :i, :a, :x, :o, :q, :n, :r, :c, :b,
+                  CAST(:f AS jsonb), CAST(:inputs AS jsonb), :pol, :acct, :t, :p)
                 RETURNING id
                 """
             ),
             {
                 "d": decision_id,
+                "account": row.account_id,
                 "i": instrument,
                 "a": action,
                 "x": None if intent is None else intent.expires_at,
