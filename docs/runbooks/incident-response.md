@@ -13,7 +13,8 @@ the venue chosen under D1b before live trading.
 Use the [kill switch](kill-switch.md): the API, else the CLI, else SQL, else (live) revoke
 the exchange key at the venue. To stop only one strategy version, hold it instead:
 `POST /risk/holds` with `version_id` and `reason` (owner). A hold blocks that version's
-entries and leaves everything else running.
+entries and leaves everything else running. To stop the legacy account's entries for good, use
+the [entry pause](entry-pause.md); it has no release.
 
 Engaging the switch never closes positions or cancels orders. **Live (M9):** decide
 separately whether to cancel working orders at the venue.

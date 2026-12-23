@@ -22,10 +22,18 @@ from typing import Any, Final
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.auth.service import Principal, PrincipalKind, Scope
+from app.core import accounts
 from app.research import backtests, drafting, ledger, registry, tasks
-from app.research.lifecycle import EXPLANATIONS, RULES, Refusal, Requirement, decide
+from app.research.lifecycle import (
+    EXPLANATIONS,
+    RULES,
+    Refusal,
+    Requirement,
+    decide,
+    needs_open_entries,
+)
 
-REPORT_VERSION: Final = "4"
+REPORT_VERSION: Final = "5"  # 5: paper accounts and the entry pause
 NO_RESULTS: Final = (
     "No backtest, paper-trading or live result exists for this strategy. Paper trading "
     "arrives with M7. Nothing in this report is evidence that the strategy works."
@@ -42,6 +50,7 @@ def _next_steps(
     principal: Principal,
     evidence: frozenset[Requirement],
     paper_met: bool = False,
+    entries: str = accounts.OPEN,
 ) -> list[dict[str, Any]]:
     """Every move this reader may make from the version's state, and what each still needs.
     A step whose only unmet requirement is the owner's re-authentication is marked
@@ -56,18 +65,29 @@ def _next_steps(
         decision = decide(version.state, rule.target, principal.kind, have)
         if decision.refusal is Refusal.ACTOR_NOT_ALLOWED:
             continue
+        unmet = [{"requirement": r.value, "explanation": EXPLANATIONS[r]} for r in decision.unmet]
+        # The account is no requirement of the lifecycle: nothing the reader does meets it.
+        closed = entries != accounts.OPEN and needs_open_entries(
+            rule.source, rule.target, paused=entries in accounts.PAUSED
+        )
+        if closed:
+            unmet.append(
+                {
+                    "requirement": "account_entries",
+                    "explanation": f"account {version.account_id} opens no positions ({entries})",
+                }
+            )
         steps.append(
             {
                 "to_state": rule.target.value,
-                "allowed": decision.allowed,
+                "allowed": decision.allowed and not closed,
                 "reauthenticate": (
                     principal.kind is PrincipalKind.OWNER
+                    and not closed
                     and set(decision.unmet) == {Requirement.OWNER_REAUTHENTICATION}
                 ),
                 "reduces_exposure": rule.reduces_exposure,
-                "unmet": [
-                    {"requirement": r.value, "explanation": EXPLANATIONS[r]} for r in decision.unmet
-                ],
+                "unmet": unmet,
             }
         )
     return steps
@@ -127,6 +147,8 @@ async def build_report(
     experiments = await ledger.list_experiments(conn, strategy_id)
     runs = await backtests.list_runs(conn, strategy_id)
 
+    paused = await accounts.paused_since(conn)
+    states = await accounts.entries_states(conn)
     version_out = []
     for v in versions:
         source = v.derived_from
@@ -149,6 +171,7 @@ async def build_report(
                 "account_id": v.account_id,
                 "accounting_model": v.accounting_model,
                 "venue_profile": v.venue_profile,
+                "entries_paused": accounts.pause_label(paused.get(v.account_id)),
                 "state": v.state.value,
                 "state_changed_at": v.state_changed_at,
                 "executable": v.spec.is_executable,
@@ -169,6 +192,7 @@ async def build_report(
                     principal,
                     await registry.backtest_evidence(conn, v.id),
                     bool(paper.get(v.id, {}).get("met")),
+                    states[v.account_id],
                 ),
                 "paper_evidence": paper.get(v.id),
                 "spec": v.spec.model_dump(mode="json"),
@@ -348,7 +372,8 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"{v['market']['market_type']}",
             f"- Parent: {v['parent_number'] or 'none'}; spec hash `{v['spec_hash'][:16]}`",
             f"- Paper account: {v['account_id']} ({v['accounting_model']} accounting), "
-            f"venue profile {v['venue_profile']}",
+            f"venue profile {v['venue_profile']}"
+            + (f"; {v['entries_paused']}" if v["entries_paused"] else ""),
             f"- Created by {v['created_by']} on {_when(v['created_at'])}"
             + (f", AI draft run {v['ai_draft_run']}" if v["ai_draft_run"] else ""),
             f"- Rationale: {_line(v['rationale'])}",
@@ -370,7 +395,8 @@ def render_markdown(report: dict[str, Any]) -> str:
             met = "met" if paper["met"] else "not met"
             out.append(
                 f"- Paper evidence, policy {paper['policy_version']} (paper results are "
-                f"simulated, not live): {met}"
+                f"simulated, not live), account {paper['account_id']}: {met}"
+                + (f"; {paper['entries_paused']}" if paper["entries_paused"] else "")
             )
             out += [f"  - {_line(r)}" for r in paper["reasons"]]
         if v["next_steps"]:

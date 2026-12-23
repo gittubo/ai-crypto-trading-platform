@@ -5,7 +5,7 @@
 // No limit has a default. The values are the owner's to choose (blueprint §15.6), so an
 // empty field is an error, never a filled-in suggestion.
 
-import type { RiskCheck, RiskPolicy } from "./types.ts";
+import type { EntryPause, RiskCheck, RiskPolicy } from "./types.ts";
 
 type DecimalField = { kind: "decimal"; max: string; places: number };
 type IntField = { kind: "int"; min: number; max: number };
@@ -215,4 +215,17 @@ export function isActionable(check: RiskCheck, now: Date): boolean {
     check.expires_at !== null &&
     Date.parse(check.expires_at) > now.getTime()
   );
+}
+
+/** The legacy account's entry pause in one line, with what is left before it is in force. */
+export function pauseLine(p: EntryPause): string {
+  if (p.label === null) return `Account ${p.account_id}: entries open.`;
+  if (p.entries_state === "in_force") return `Account ${p.account_id}: ${p.label}; in force.`;
+  const left = `${p.buys_working} buys open or of unknown outcome, ${p.fills_unbooked} fills not booked`;
+  return `Account ${p.account_id}: ${p.label}; not yet in force (${left}).`;
+}
+
+/** Whether the owner may declare the pause in force now. The API checks again. */
+export function canDeclare(p: EntryPause): boolean {
+  return p.entries_state === "draining" && p.buys_working === 0 && p.fills_unbooked === 0;
 }

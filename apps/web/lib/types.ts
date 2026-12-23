@@ -113,6 +113,10 @@ export type PaperEvidence = {
   valuation?: PaperValuation | null;
   market_data?: string;
   live_readiness?: string;
+  /** Absent from verdicts recorded before paper accounts existed. */
+  account_id?: string | null;
+  accounting_model?: string | null;
+  entries_paused?: string | null;
 };
 
 /** Only "met" counts: an unmeasured criterion never qualifies a version. */
@@ -195,6 +199,11 @@ export type ReportVersion = {
   }[];
   next_steps: NextStep[];
   paper_evidence: PaperEvidence | null;
+  account_id: string;
+  accounting_model: string;
+  venue_profile: string;
+  /** "entries paused (A17) since <date>", or null while its account is open. */
+  entries_paused: string | null;
 };
 
 export type Evidence = {
@@ -510,6 +519,18 @@ export type KillSwitch = {
   history: KillSwitchEvent[];
 };
 
+/** The pause of the legacy account's entries (A17). */
+export type EntryPause = {
+  changed: boolean | null;
+  account_id: string;
+  entries_state: "open" | "engaged" | "draining" | "in_force";
+  label: string | null;
+  since: string | null;
+  in_force_since: string | null;
+  buys_working: number;
+  fills_unbooked: number;
+};
+
 export type Position = {
   instrument: string;
   quantity: string;
@@ -619,6 +640,27 @@ export type PaperFill = {
   fee_currency: string;
   liquidity: string;
   filled_at: string;
+  account_id: string;
+  /** "pre-pause commitment": a buy the venue took before its account was paused. */
+  label: string | null;
+};
+
+export type ProtectionStatus =
+  | "protected"
+  | "pending"
+  | "unprotected"
+  | "unverified"
+  | "legacy_managed";
+
+export type Protection = {
+  account_id: string;
+  instrument: string;
+  held: string;
+  covered: string;
+  pending: string;
+  status: ProtectionStatus;
+  confirmed_at: string | null;
+  doubt: string | null;
 };
 
 export type PnlRow = {
@@ -638,6 +680,7 @@ export type PnlRow = {
 export type OrdersReport = { basis: string; orders: PaperOrder[] };
 export type FillsReport = { basis: string; fills: PaperFill[] };
 export type PnlReport = { basis: string; rows: PnlRow[] };
+export type ProtectionReport = { basis: string; positions: Protection[] };
 
 // -- monitoring (ADR 0011) ---------------------------------------------------------------
 

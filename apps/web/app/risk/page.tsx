@@ -12,22 +12,32 @@ import { ApiError, api, getSession } from "@/lib/client";
 import { utc } from "@/lib/decisions";
 import {
   buildPolicy,
+  canDeclare,
   CHECK_LABELS,
   isActionable,
   parseDecimal,
   parseDecisionId,
   parseTotp,
+  pauseLine,
   POLICY_FIELDS,
   type PolicyForm,
   policyForm,
   unavailableLabel,
   verdictLine,
 } from "@/lib/risk";
-import type { AccountView, ActivePolicy, KillSwitch, RiskCheck, StoredPolicy } from "@/lib/types";
+import type {
+  AccountView,
+  ActivePolicy,
+  EntryPause,
+  KillSwitch,
+  RiskCheck,
+  StoredPolicy,
+} from "@/lib/types";
 
 type View = {
   signedIn: boolean;
   killSwitch: KillSwitch | null;
+  pause: EntryPause | null;
   policy: ActivePolicy | null;
   history: StoredPolicy[];
   account: AccountView | null;
@@ -37,6 +47,7 @@ type View = {
 const SIGNED_OUT: View = {
   signedIn: false,
   killSwitch: null,
+  pause: null,
   policy: null,
   history: [],
   account: null,
@@ -79,6 +90,35 @@ function Reauth() {
   );
 }
 
+/** The request for a step of the entry pause, or what the form still needs. */
+function pauseStep(step: "engage" | "declare") {
+  return (form: FormData): Request | string => {
+    const reason = String(form.get("reason") ?? "").trim();
+    const creds = credentials(form);
+    if (!reason) return "Give a reason.";
+    if (!creds) return NEED_CREDENTIALS;
+    return { path: `/risk/entry-pause/${step}`, body: { reason, ...creds } };
+  };
+}
+
+function PauseForm({
+  label,
+  onSubmit,
+}: {
+  label: string;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  return (
+    <form style={grid} onSubmit={onSubmit}>
+      <input name="reason" placeholder="Reason" maxLength={2000} required />
+      <Reauth />
+      <span>
+        <button type="submit">{label}</button>
+      </span>
+    </form>
+  );
+}
+
 export default function RiskPage() {
   const [view, setView] = useState<View | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -86,14 +126,15 @@ export default function RiskPage() {
 
   const fetchView = useCallback(async (): Promise<View> => {
     if ((await getSession()) === null) return SIGNED_OUT;
-    const [killSwitch, policy, history, account, checks] = await Promise.all([
+    const [killSwitch, pause, policy, history, account, checks] = await Promise.all([
       api<KillSwitch>("/risk/kill-switch"),
+      api<EntryPause>("/risk/entry-pause"),
       api<ActivePolicy>("/risk/policy"),
       api<StoredPolicy[]>("/risk/policies"),
       api<AccountView>("/risk/account"),
       api<RiskCheck[]>("/risk/checks"),
     ]);
-    return { signedIn: true, killSwitch, policy, history, account, checks };
+    return { signedIn: true, killSwitch, pause, policy, history, account, checks };
   }, []);
 
   useEffect(() => {
@@ -152,6 +193,7 @@ export default function RiskPage() {
   }
 
   const ks = view?.killSwitch ?? null;
+  const pause = view?.pause ?? null;
   const active = view?.policy?.active ?? null;
   const latestVersion = view?.history[0]?.version ?? null;
   const acct = view?.account ?? null;
@@ -243,6 +285,32 @@ export default function RiskPage() {
               ))}
             </ul>
           </details>
+        )}
+      </section>
+
+      <section style={box}>
+        <h2>Pause of the legacy account</h2>
+        {pause && (
+          <p>
+            <strong>{pauseLine(pause)}</strong>
+          </p>
+        )}
+        <p>
+          Pausing refuses every new buy of the legacy account and holds its versions that trade.
+          Stops, exits and take-profits go on, and a buy the venue already accepted is left to
+          finish. It cannot be undone here. Declare it in force once nothing is left to finish.
+        </p>
+        {pause?.entries_state === "open" && (
+          <PauseForm
+            label="Pause legacy entries"
+            onSubmit={(e) => send(e, pauseStep("engage"), "Legacy entries paused.")}
+          />
+        )}
+        {pause && canDeclare(pause) && (
+          <PauseForm
+            label="Declare in force"
+            onSubmit={(e) => send(e, pauseStep("declare"), "The pause is in force.")}
+          />
         )}
       </section>
 

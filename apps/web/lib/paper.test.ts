@@ -6,15 +6,17 @@ import {
   alertLine,
   BasisError,
   figure,
+  fillRole,
   orderPrice,
   orderRole,
   PAPER_BASIS,
   parseNote,
+  protectionLabel,
   requirePaper,
   SIMULATED,
   sortAlerts,
 } from "./paper.ts";
-import type { Alert } from "./types.ts";
+import type { Alert, ProtectionStatus } from "./types.ts";
 
 test("only a report that says it is paper is shown", () => {
   const ok = { basis: "simulated (paper)", rows: [] };
@@ -83,4 +85,35 @@ test("an acknowledgement needs a note", () => {
   assert.equal(parseNote("   "), null);
   assert.equal(parseNote("x".repeat(2001)), null);
   assert.equal(parseNote("x".repeat(2000))?.length, 2000);
+});
+
+const STATUSES: ProtectionStatus[] = [
+  "protected",
+  "pending",
+  "unprotected",
+  "unverified",
+  "legacy_managed",
+];
+
+test("a legacy position is never called protected or covered", () => {
+  for (const status of STATUSES) {
+    const label = protectionLabel({ account_id: "legacy", status });
+    assert.equal(label, "Legacy: outside protective halt", status);
+    assert.doesNotMatch(label, /protected|covered/i);
+  }
+  assert.doesNotMatch(protectionLabel({ account_id: "x", status: "legacy_managed" }), /protected|covered/i);
+});
+
+test("only an acknowledged status reads as protected", () => {
+  const label = (status: ProtectionStatus) => protectionLabel({ account_id: "protective_halt", status });
+  assert.match(label("protected"), /^Protected/);
+  for (const status of STATUSES.filter((s) => s !== "protected")) {
+    assert.doesNotMatch(label(status), /^Protected/, status);
+  }
+});
+
+test("a buy that filled after the pause carries its label", () => {
+  const fill = { purpose: "decision", side: "buy" } as const;
+  assert.equal(fillRole({ ...fill, label: "pre-pause commitment" }), "Entry (pre-pause commitment)");
+  assert.equal(fillRole({ ...fill, label: null }), "Entry");
 });

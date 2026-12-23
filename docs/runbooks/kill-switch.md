@@ -4,7 +4,8 @@ The kill switch stops the platform from opening new exposure. Its state is the n
 the append-only `kill_switch_events` table in PostgreSQL (plan amendment A4, ADR 0009 §4).
 While it is engaged, or while its state cannot be read, `ensure_trading_allowed` refuses.
 From M6 slice D every risk evaluation calls it first, and M7's executor calls it before
-every order.
+every order. The [entry pause](entry-pause.md) is separate: it stops only the legacy account's
+buys, and has no release.
 
 **Engaging it never closes positions.** Each event records `open_positions = 'leave_open'`,
 which is the only policy that exists today. Deciding what to do with open positions is a

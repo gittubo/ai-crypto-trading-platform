@@ -47,7 +47,7 @@ from tests.risk.test_checks import CHECK_AT, check, close_intent, decide
 
 RECORD = Path(__file__).with_name("legacy_replay.json")
 # What later milestones add beside the legacy record. Nothing else may appear.
-ADDED = frozenset({"account_id"})
+ADDED = frozenset({"account_id", "accounting_model", "entries_paused"})
 
 # Rows are compared whole, less the columns the database stamps with its own clock.
 TABLES = {

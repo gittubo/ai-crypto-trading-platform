@@ -31,7 +31,7 @@ and liquidation-risk work before any evidence about them can count.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Final, Literal
@@ -39,6 +39,7 @@ from typing import Any, Final, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.core import accounts
 from app.market_data import repository as repo
 from app.market_data.ingest import PROVIDER
 from app.market_data.types import Interval, floor_to_interval
@@ -64,7 +65,7 @@ from app.monitoring.paper_nav import (
 )
 from app.monitoring.service import version_health
 from app.monitoring.store import MonitoringUnavailableError, active_policy
-from app.risk import alerts
+from app.risk import alerts, holds
 from app.strategies.spec import StrategySpec
 
 
@@ -164,6 +165,7 @@ class Inputs:
     promotion: Promotion
     scope_problem: str | None = None
     observed: ObservedShortfall | None = None  # always None in paper
+    hold: str | None = None  # who placed the hold and why; wording only
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +190,9 @@ class PaperVerdict:
     live_readiness: str = NOT_LIVE_READY
     scope: str = SCOPE
     basis: str = BASIS
+    account_id: str | None = None
+    accounting_model: str | None = None
+    entries_paused: str | None = None  # the label of a paused account (A17-c b)
 
 
 def _jsonable(value: Any) -> Any:
@@ -368,7 +373,7 @@ def assess(
     add(
         "monitoring_hold",
         "not_met" if h is not None and h.held else "met",
-        "monitoring holds the version" if h is not None and h.held else "no monitoring hold",
+        inputs.hold or "the version is held" if h is not None and h.held else "no monitoring hold",
     )
     add(
         "halting_alert",
@@ -439,6 +444,18 @@ _FILLS = """
     WHERE o.version_id = ANY(:ids) ORDER BY f.id
 """
 _SPECS = "SELECT id, spec FROM strategy_versions WHERE id = ANY(:ids)"
+_ACCOUNTS = """
+    SELECT v.id, a.account_id, a.accounting_model
+    FROM strategy_versions v JOIN paper_accounts a USING (account_id) WHERE v.id = ANY(:ids)
+"""
+
+
+def _hold_text(hold: holds.HoldEvent) -> str:
+    """Who placed the hold and why. The hold counts the same whoever placed it."""
+    who = (
+        f"the monitor ({hold.condition})" if hold.source == "monitor" else f"the owner ({hold.by})"
+    )
+    return f"held by {who} since {hold.created_at:%Y-%m-%d}: {hold.reason}"
 
 
 def _per_side(costs: dict[str, Any]) -> Decimal:
@@ -568,6 +585,9 @@ async def paper_evidence_all(
     specs = {
         r.id: StrategySpec.model_validate(r.spec) for r in await conn.execute(text(_SPECS), ids)
     }
+    held = {h.version_id: _hold_text(h) for h in await holds.active_holds(conn)}
+    bound = {r.id: r for r in await conn.execute(text(_ACCOUNTS), ids)}
+    paused = await accounts.paused_since(conn)
     end = floor_to_interval(now, Interval.M5)
     out: dict[int, PaperVerdict] = {}
     for v in version_ids:
@@ -594,7 +614,7 @@ async def paper_evidence_all(
             )
             if short:
                 scope = OUT_OF_SCOPE
-        out[v] = assess(
+        verdict = assess(
             Inputs(
                 health=by_id.get(v),
                 halting_alert=halting,
@@ -607,10 +627,20 @@ async def paper_evidence_all(
                 shortfall=sf,
                 promotion=promo,
                 scope_problem=scope,
+                hold=held.get(v),
             ),
             now=now,
             policy=policy,
         )
+        account = bound.get(v)
+        if account is not None:
+            verdict = replace(
+                verdict,
+                account_id=account.account_id,
+                accounting_model=account.accounting_model,
+                entries_paused=accounts.pause_label(paused.get(account.account_id)),
+            )
+        out[v] = verdict
     return out
 
 

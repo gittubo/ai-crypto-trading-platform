@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import {
   buildPolicy,
+  canDeclare,
   CHECK_LABELS,
   compareDecimal,
   isActionable,
@@ -10,13 +11,14 @@ import {
   parseDecisionId,
   parseInstruments,
   parseTotp,
+  pauseLine,
   POLICY_FIELDS,
   type PolicyForm,
   policyForm,
   unavailableLabel,
   verdictLine,
 } from "./risk.ts";
-import type { RiskCheck } from "./types.ts";
+import type { EntryPause, RiskCheck } from "./types.ts";
 
 // Test values only: they are not recommended limits.
 const filled: PolicyForm = {
@@ -184,4 +186,28 @@ test("outage reasons have plain explanations", () => {
   assert.match(unavailableLabel("no_policy"), /publish/);
   assert.match(unavailableLabel("stale_account"), /old prices/);
   assert.equal(unavailableLabel("new_reason"), "Unavailable: new_reason.");
+});
+
+test("the pause line says since when, and what is left before it is in force", () => {
+  const open: EntryPause = {
+    changed: null,
+    account_id: "legacy",
+    entries_state: "open",
+    label: null,
+    since: null,
+    in_force_since: null,
+    buys_working: 0,
+    fills_unbooked: 0,
+  };
+  const label = "entries paused (A17) since 2026-12-23";
+  const draining: EntryPause = { ...open, entries_state: "draining", label, buys_working: 1 };
+  assert.equal(pauseLine(open), "Account legacy: entries open.");
+  assert.match(pauseLine(draining), /since 2026-12-23; not yet in force \(1 buys open/);
+  assert.match(pauseLine({ ...draining, entries_state: "in_force", buys_working: 0 }), /; in force\.$/);
+
+  assert.equal(canDeclare(open), false);
+  assert.equal(canDeclare(draining), false);
+  assert.equal(canDeclare({ ...draining, buys_working: 0, fills_unbooked: 1 }), false);
+  assert.equal(canDeclare({ ...draining, buys_working: 0 }), true);
+  assert.equal(canDeclare({ ...draining, buys_working: 0, entries_state: "in_force" }), false);
 });

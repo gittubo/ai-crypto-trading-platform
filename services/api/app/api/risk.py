@@ -1,10 +1,11 @@
 """The owner's risk policy (ADR 0009 §2), the kill switch (§4), the paper account (§5),
-pre-trade checks (§6), alerts (ADR 0010 §10) and strategy holds (ADR 0011 §2).
+pre-trade checks (§6), alerts (ADR 0010 §10), strategy holds (ADR 0011 §2) and the pause
+of the legacy account's entries (protective-halt plan, PH-2).
 
 Every route is owner-only: agent tokens are never the owner, and no scope grants risk
 access. Engaging the kill switch needs nothing more. Publishing a policy, releasing the
-switch, releasing a hold, funding the paper account and acknowledging an alert also
-re-authenticate with the owner's password and a fresh TOTP code.
+switch, releasing a hold, funding the paper account, acknowledging an alert and both steps
+of the entry pause also re-authenticate with the owner's password and a fresh TOTP code.
 The credentials are unconstrained strings in the request model, and the app's 422 handler
 never echoes input (``app.main``); ``authenticate_owner`` does the checking.
 """
@@ -23,10 +24,11 @@ from app.api.auth import _client
 from app.auth import service as auth_service
 from app.auth.deps import OwnerPrincipal, get_auth_keys, get_engine, utcnow
 from app.auth.service import AuthError, AuthKeys, Principal
+from app.core import accounts
 from app.core.logging import get_logger
 from app.monitoring.health import unmeasured
 from app.monitoring.service import version_health
-from app.risk import account, alerts, checks, holds, kill_switch
+from app.risk import account, alerts, checks, entry_pause, holds, kill_switch
 from app.risk.policy import Currency, Notional, RiskPolicy
 from app.risk.service import (
     MAX_RATIONALE,
@@ -333,6 +335,10 @@ async def release_hold(
     needs fresh prices, and the monitor and risk gateway then judge the version afresh."""
     async with engine.connect() as conn:  # first, so a refusal spends no one-time code
         measured = await version_health(conn, now=utcnow())
+        if await holds.is_held(conn, body.version_id) is not None:
+            closed = await holds.kept_by_pause(conn, body.version_id)
+            if closed is not None:
+                raise HTTPException(status.HTTP_409_CONFLICT, closed)
     stale = next((h for h in measured if h.version_id == body.version_id), None)
     if stale is not None and unmeasured(stale):
         raise HTTPException(
@@ -349,6 +355,91 @@ async def release_hold(
     except LookupError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except holds.HoldConflictError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+
+# -- the pause of the legacy account's entries (A17) ---------------------------------------
+
+
+class EntryPauseOut(BaseModel):
+    changed: bool | None = None  # after engaging: whether this call engaged it
+    account_id: str
+    entries_state: str  # open, engaged, draining or in_force
+    label: str | None  # "entries paused (A17) since <date>"
+    since: datetime | None
+    in_force_since: datetime | None
+    buys_working: int  # accepted before the pause, and open or of unknown outcome
+    fills_unbooked: int
+
+
+class PauseStepIn(BaseModel):
+    """Either step of the pause: the owner's reason, password and a fresh TOTP code."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=entry_pause.MAX_REASON),
+    ]
+    password: str
+    totp_code: str
+
+
+async def _entry_pause_out(conn: AsyncConnection, changed: bool | None = None) -> EntryPauseOut:
+    pause = await entry_pause.current(conn)
+    left = await entry_pause.drain(conn)
+    return EntryPauseOut(
+        changed=changed,
+        account_id=pause.account_id,
+        entries_state=pause.state,
+        label=accounts.pause_label(pause.since),
+        since=pause.since,
+        in_force_since=pause.in_force_since,
+        buys_working=left.working,
+        fills_unbooked=left.unbooked,
+    )
+
+
+@router.get("/entry-pause", response_model=EntryPauseOut)
+async def entry_pause_state(_: OwnerPrincipal, engine: Engine) -> Any:
+    """Whether the legacy account may open positions, and what is left to drain."""
+    async with engine.connect() as conn:
+        return await _entry_pause_out(conn)
+
+
+@router.post("/entry-pause/engage", response_model=EntryPauseOut)
+async def entry_pause_engage(
+    body: PauseStepIn, principal: OwnerPrincipal, request: Request, engine: Engine, keys: Keys
+) -> Any:
+    """Refuse every new legacy buy from now on, and hold every legacy version that trades.
+    There is no way back until the transfer milestone (M2). Stops, exits and take-profits go
+    on; a buy the venue already took is left to finish. Engaging twice changes nothing."""
+    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    async with engine.begin() as conn:
+        _, changed = await entry_pause.engage(conn, principal, reason=body.reason)
+        return await _entry_pause_out(conn, changed)
+
+
+@router.post("/entry-pause/declare", response_model=EntryPauseOut)
+async def entry_pause_declare(
+    body: PauseStepIn, principal: OwnerPrincipal, request: Request, engine: Engine, keys: Keys
+) -> Any:
+    """Record that the pause is in force. Refused while a legacy buy is open or of unknown
+    outcome, or a fill is not booked."""
+    async with engine.connect() as conn:  # first, so a refusal spends no one-time code
+        found = await _entry_pause_out(conn)
+    if found.entries_state != "draining" or found.buys_working or found.fills_unbooked:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"the pause is {found.entries_state}; {found.buys_working} buy(s) open or of unknown "
+            f"outcome, {found.fills_unbooked} fill(s) not booked",
+        )
+    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    try:
+        async with engine.begin() as conn:
+            await entry_pause.declare_in_force(conn, principal, reason=body.reason)
+            return await _entry_pause_out(conn)
+    except entry_pause.PauseConflictError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
 

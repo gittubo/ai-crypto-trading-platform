@@ -227,6 +227,15 @@ async def hold(
     return event, True
 
 
+async def kept_by_pause(conn: AsyncConnection, version_id: int) -> str | None:
+    """Why the version's hold may not be released now, or None if it may."""
+    account = await accounts.version_account(conn, version_id)
+    entries = await accounts.entries_state(conn, account)
+    if entries in accounts.PAUSED:
+        return f"entries of account {account} are paused (A17, {entries}); its holds stay"
+    return None
+
+
 async def release(
     conn: AsyncConnection, principal: Principal, version_id: int, *, reason: str
 ) -> HoldEvent:
@@ -239,12 +248,9 @@ async def release(
     last = await lock(conn, version_id)
     if last is None or last.action != "hold":
         raise HoldConflictError(f"strategy version {version_id} is not held")
-    account = await accounts.version_account(conn, version_id)
-    entries = await accounts.entries_state(conn, account)
-    if entries in accounts.PAUSED:
-        raise HoldConflictError(
-            f"entries of account {account} are paused (A17, {entries}); its holds stay"
-        )
+    kept = await kept_by_pause(conn, version_id)
+    if kept is not None:
+        raise HoldConflictError(kept)
     return await _append(
         conn,
         principal,

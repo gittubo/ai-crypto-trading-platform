@@ -11,6 +11,7 @@ here let callers refuse in good order; the database refuses on its own account.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Final
 
 from sqlalchemy import text
@@ -39,6 +40,25 @@ async def entries_state(conn: AsyncConnection, account_id: str) -> str:
             )
         ).scalar_one()
     )
+
+
+async def entries_states(conn: AsyncConnection) -> dict[str, str]:
+    """Every account's ``entries_state``, unlocked: for reports, never for a decision."""
+    rows = await conn.execute(text("SELECT account_id, entries_state FROM paper_accounts"))
+    return {r.account_id: r.entries_state for r in rows}
+
+
+async def paused_since(conn: AsyncConnection) -> dict[str, datetime]:
+    """When each paused account's pause was engaged."""
+    rows = await conn.execute(
+        text("SELECT account_id, created_at FROM paper_account_events WHERE to_state = 'engaged'")
+    )
+    return {r.account_id: r.created_at for r in rows}
+
+
+def pause_label(since: datetime | None) -> str | None:
+    """What every report on a version of a paused account carries (A17-c b)."""
+    return None if since is None else f"entries paused (A17) since {since:%Y-%m-%d}"
 
 
 async def version_account(conn: AsyncConnection, version_id: int) -> str:

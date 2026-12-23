@@ -8,6 +8,7 @@ import { isActive } from "@/lib/backtests";
 import { ApiError, api, getSession } from "@/lib/client";
 import { parseTotp } from "@/lib/risk";
 import {
+  accountLine,
   criterionLine,
   describeStep,
   MARKET_DATA_NOTICE,
@@ -190,6 +191,7 @@ function VersionCard({ version: v, onMove }: { version: ReportVersion; onMove: S
         {v.created_by}
         {v.ai_draft_run !== null && ` · AI draft run ${v.ai_draft_run}`}
       </p>
+      <p>{accountLine(v)}</p>
       {v.summary && <p>{v.summary}</p>}
       <p>
         <small>Rationale: {v.rationale}</small>

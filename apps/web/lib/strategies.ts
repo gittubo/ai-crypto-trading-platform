@@ -9,6 +9,7 @@ import type {
   PaperEvidence,
   PaperShortfall,
   ValuationStatus,
+  ReportVersion,
 } from "./types.ts";
 
 export const MAX_DRAFT_CLAIMS = 30;
@@ -59,6 +60,8 @@ export type PaperEvidenceView = {
   reasons: string[];
   policy_version: string;
   basis: string;
+  account_id?: string | null;
+  entries_paused?: string | null;
 };
 
 // Statements every paper-evidence view carries (strategy, monitoring and paper pages).
@@ -122,9 +125,19 @@ export function valuationLine(
   }
 }
 
+/** The paper account a version is bound to, and its pause if it has one. */
+export function accountLine(
+  v: Pick<ReportVersion, "account_id" | "accounting_model" | "venue_profile" | "entries_paused">,
+): string {
+  const paused = v.entries_paused ? `; ${v.entries_paused}` : "";
+  return `Paper account ${v.account_id} (${v.accounting_model} accounting, ${v.venue_profile} venue)${paused}`;
+}
+
 /** One line on whether the paper record counts as evidence, and if not, why. */
 export function paperEvidenceLine(p: PaperEvidenceView): string {
-  const head = `Paper evidence (policy ${p.policy_version}, ${p.basis}, not live)`;
+  const account = p.account_id ? `, account ${p.account_id}` : "";
+  const paused = p.entries_paused ? ` [${p.entries_paused}]` : "";
+  const head = `Paper evidence (policy ${p.policy_version}, ${p.basis}, not live${account})${paused}`;
   return p.met ? `${head}: met.` : `${head}: not met. ${p.reasons.join("; ")}`;
 }
 

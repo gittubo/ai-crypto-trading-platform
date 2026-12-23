@@ -15,9 +15,11 @@ import {
   alertLine,
   BasisError,
   figure,
+  fillRole,
   orderPrice,
   orderRole,
   parseNote,
+  protectionLabel,
   requirePaper,
   SIMULATED,
   sortAlerts,
@@ -30,6 +32,7 @@ import type {
   FillsReport,
   OrdersReport,
   PnlReport,
+  ProtectionReport,
 } from "@/lib/types";
 
 type View = {
@@ -39,6 +42,7 @@ type View = {
   pnl: PnlReport | null;
   orders: OrdersReport | null;
   fills: FillsReport | null;
+  protection: ProtectionReport | null;
 };
 
 const SIGNED_OUT: View = {
@@ -48,6 +52,7 @@ const SIGNED_OUT: View = {
   pnl: null,
   orders: null,
   fills: null,
+  protection: null,
 };
 
 const box = { border: "1px solid #ccc", padding: "1rem", marginBottom: "1.5rem" } as const;
@@ -101,12 +106,13 @@ export default function PaperPage() {
 
   const fetchView = useCallback(async (): Promise<View> => {
     if ((await getSession()) === null) return SIGNED_OUT;
-    const [alerts, account, pnl, orders, fills] = await Promise.all([
+    const [alerts, account, pnl, orders, fills, protection] = await Promise.all([
       api<AlertsView>("/risk/alerts"),
       api<AccountView>("/risk/account"),
       api<PnlReport>("/execution/pnl"),
       api<OrdersReport>("/execution/orders"),
       api<FillsReport>("/execution/fills"),
+      api<ProtectionReport>("/execution/protection"),
     ]);
     // A report that does not say it is paper is not shown at all.
     return {
@@ -116,6 +122,7 @@ export default function PaperPage() {
       pnl: requirePaper(pnl),
       orders: requirePaper(orders),
       fills: requirePaper(fills),
+      protection: requirePaper(protection),
     };
   }, []);
 
@@ -299,6 +306,29 @@ export default function PaperPage() {
       </section>
 
       <section style={box}>
+        <Heading>Stops at the venue</Heading>
+        {view?.protection && view.protection.positions.length === 0 && <p>No open positions.</p>}
+        {view?.protection && view.protection.positions.length > 0 && (
+          <Table
+            head={["Account", "Instrument", "Held", "Stops working", "Stops sent", "Status", "Doubt"]}
+            rows={view.protection.positions.map((p) => [
+              p.account_id,
+              p.instrument,
+              p.held,
+              p.covered,
+              p.pending,
+              protectionLabel(p),
+              p.doubt ?? "none",
+            ])}
+          />
+        )}
+        <p>
+          The legacy account keeps its stops, but protective halt does not manage its positions.
+          The table shows what the venue last told us, not a guarantee.
+        </p>
+      </section>
+
+      <section style={box}>
         <Heading>PnL per strategy version</Heading>
         {view?.pnl && view.pnl.rows.length === 0 && <p>No paper fills yet.</p>}
         {view?.pnl && view.pnl.rows.length > 0 && (
@@ -351,7 +381,7 @@ export default function PaperPage() {
             head={["Order", "Role", "Instrument", "Side", "Quantity", "Price", "Fee", "At"]}
             rows={view.fills.fills.map((f) => [
               f.order_id,
-              orderRole(f),
+              fillRole(f),
               f.instrument,
               f.side,
               f.quantity,

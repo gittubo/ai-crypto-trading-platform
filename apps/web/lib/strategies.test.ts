@@ -9,6 +9,7 @@ import {
   MARKET_DATA_NOTICE,
   MAX_DRAFT_CLAIMS,
   NOT_LIVE_READY_NOTICE,
+  accountLine,
   paperEvidenceLine,
   paperMeasureLines,
   parseAllocation,
@@ -248,4 +249,17 @@ test("the allocation line says what may be spent, and that positions are not cas
   assert.match(line, /simulated/);
   assert.match(line, /not cash/);
   assert.equal(allocationLine("1000", null), "Allocated 1000 (simulated).");
+});
+
+test("a verdict and a version name their account and its pause", () => {
+  const paused = "entries paused (A17) since 2026-12-23";
+  const verdict = { ...V2, account_id: "legacy", accounting_model: "legacy", entries_paused: paused };
+  assert.match(paperEvidenceLine(verdict), /account legacy\) \[entries paused \(A17\) since 2026-12-23\]: not met/);
+  assert.doesNotMatch(paperEvidenceLine({ ...verdict, entries_paused: null }), /paused/);
+  const version = { account_id: "legacy", accounting_model: "legacy", venue_profile: "basic" };
+  assert.equal(
+    accountLine({ ...version, entries_paused: paused }),
+    `Paper account legacy (legacy accounting, basic venue); ${paused}`,
+  );
+  assert.doesNotMatch(accountLine({ ...version, entries_paused: null }), /paused/);
 });

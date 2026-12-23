@@ -3,7 +3,7 @@
 // the page says so on each section. The API is the authority: these helpers only describe
 // what it reports. Nothing here can place, change or cancel an order.
 
-import type { Alert, AlertKind, PaperOrder } from "./types.ts";
+import type { Alert, AlertKind, PaperFill, PaperOrder, Protection } from "./types.ts";
 
 /** Shown on every section of the paper page, and in its title. */
 export const SIMULATED = "Simulated (paper)";
@@ -32,6 +32,29 @@ export function orderRole(o: Pick<PaperOrder, "purpose" | "side">): string {
   if (o.purpose === "stop") return "Stop";
   if (o.purpose === "take_profit") return "Take profit";
   return o.side === "buy" ? "Entry" : "Exit";
+}
+
+/** A fill's role, with the label the API gives a buy that filled after its account's pause. */
+export function fillRole(f: Pick<PaperFill, "purpose" | "side" | "label">): string {
+  return f.label ? `${orderRole(f)} (${f.label})` : orderRole(f);
+}
+
+/** What the page says of a position's stops. A legacy position is never called protected or
+ *  covered, whatever its stops: protective halt does not manage it (D-A10). */
+export function protectionLabel(p: Pick<Protection, "account_id" | "status">): string {
+  if (p.account_id === "legacy" || p.status === "legacy_managed") {
+    return "Legacy: outside protective halt";
+  }
+  switch (p.status) {
+    case "protected":
+      return "Protected by stops the venue has acknowledged";
+    case "pending":
+      return "Stops sent, not yet acknowledged";
+    case "unprotected":
+      return "NOT protected";
+    default:
+      return "Unverified: an open alert casts doubt";
+  }
 }
 
 /** The price an order was triggered or limited at; a market order's limit is its worst price. */

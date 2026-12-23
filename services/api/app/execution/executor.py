@@ -75,6 +75,7 @@ from app.risk.kill_switch import Action, TradingHaltedError, ensure_trading_allo
 ACTOR: Final = "execution"
 MAX_REASON: Final = 200
 ENTRIES_PAUSED: Final = "entries_paused"
+PRE_PAUSE: Final = "pre-pause commitment"  # the venue took the buy before the pause (D-A5)
 Now = Callable[[], datetime]
 log = get_logger(__name__)
 
@@ -205,6 +206,8 @@ class RecordedFill:
     fee_currency: str
     liquidity: str
     filled_at: datetime
+    account_id: str
+    label: str | None  # PRE_PAUSE, for a buy that filled after its account was paused
 
 
 async def list_fills(conn: AsyncConnection, limit: int = 100) -> list[RecordedFill]:
@@ -212,10 +215,14 @@ async def list_fills(conn: AsyncConnection, limit: int = 100) -> list[RecordedFi
     rows = await conn.execute(
         text(
             "SELECT f.id, f.order_id, o.client_order_id, o.purpose, o.version_id, o.instrument, "
-            "o.side, f.quantity, f.price, f.fee, f.fee_currency, f.liquidity, f.filled_at "
+            "o.side, f.quantity, f.price, f.fee, f.fee_currency, f.liquidity, f.filled_at, "
+            "o.account_id, CASE WHEN o.side = 'buy' AND EXISTS (SELECT 1 "
+            "FROM paper_account_events e WHERE e.account_id = o.account_id "
+            "AND e.to_state = 'engaged' AND f.recorded_at >= e.created_at) "
+            "THEN CAST(:label AS text) END AS label "
             "FROM fills f JOIN orders o ON o.id = f.order_id ORDER BY f.id DESC LIMIT :n"
         ),
-        {"n": limit},
+        {"n": limit, "label": PRE_PAUSE},
     )
     return [RecordedFill(**r._mapping) for r in rows]
 
@@ -1136,7 +1143,7 @@ async def _open_alert(conn: AsyncConnection, dedupe_key: str) -> bool:
     return found.first() is not None
 
 
-ProtectionStatus = Literal["protected", "pending", "unprotected", "unverified"]
+ProtectionStatus = Literal["protected", "pending", "unprotected", "unverified", "legacy_managed"]
 # Open alerts that mean our own records may be wrong: no position is reported protected
 # while one is open (ADR 0010 §10a).
 DOUBT_KINDS: Final = frozenset(
@@ -1148,20 +1155,25 @@ DOUBT_KINDS: Final = frozenset(
 class Protection:
     """How far a confirmed position is protected, as the venue last told us."""
 
+    account_id: str
     instrument: str
     held: Decimal  # bought less sold, from the venue's fills
     covered: Decimal  # by stops the venue has acknowledged and still works
     pending: Decimal  # by stops recorded or sent but not yet acknowledged
     status: ProtectionStatus
     confirmed_at: datetime | None  # the venue's newest report on a covering stop
-    doubt: str | None  # why the status is unverified
+    doubt: str | None  # an open alert that casts doubt on these figures
 
 
 def protection_status(
-    held: Decimal, covered: Decimal, pending: Decimal, doubt: str | None
+    held: Decimal, covered: Decimal, pending: Decimal, doubt: str | None, *, legacy: bool
 ) -> ProtectionStatus:
-    """``protected`` only when acknowledged stops cover all of it and nothing casts doubt
-    on our records. Never claimed from a stop the venue has not acknowledged."""
+    """A position of the legacy account is ``legacy_managed`` whatever its stops: protective
+    halt does not cover it (D-A10). For any other, ``protected`` only when acknowledged stops
+    cover all of it and nothing casts doubt on our records. Never claimed from a stop the
+    venue has not acknowledged."""
+    if legacy:
+        return "legacy_managed"
     if doubt is not None:
         return "unverified"
     if covered >= held:
@@ -1172,37 +1184,37 @@ def protection_status(
 
 
 async def protection_report(conn: AsyncConnection, venue: str) -> list[Protection]:
-    """Every instrument our fills on ``venue`` hold, with its protection."""
+    """Every instrument our fills on ``venue`` hold for each account, with its protection."""
     held_rows = await conn.execute(
         text(
-            "SELECT o.instrument, sum(CASE WHEN o.side = 'buy' THEN f.quantity "
+            "SELECT o.account_id, o.instrument, sum(CASE WHEN o.side = 'buy' THEN f.quantity "
             "ELSE -f.quantity END) AS held FROM fills f JOIN orders o ON o.id = f.order_id "
-            "WHERE o.venue = :v GROUP BY o.instrument HAVING sum(CASE WHEN o.side = 'buy' "
-            "THEN f.quantity ELSE -f.quantity END) > 0 ORDER BY o.instrument"
+            "WHERE o.venue = :v GROUP BY o.account_id, o.instrument "
+            "HAVING sum(CASE WHEN o.side = 'buy' THEN f.quantity ELSE -f.quantity END) > 0 "
+            "ORDER BY o.instrument, o.account_id"
         ),
         {"v": venue},
     )
-    held = {r.instrument: Decimal(r.held) for r in held_rows}
+    held = {(r.account_id, r.instrument): Decimal(r.held) for r in held_rows}
     stops = await conn.execute(
         text(
-            "SELECT instrument, state, submit_attempts, quantity - filled_quantity AS left, "
+            "SELECT account_id, instrument, state, quantity - filled_quantity AS left, "
             "venue_updated_at FROM orders WHERE venue = :v AND purpose = 'stop' "
             "AND state NOT IN ('filled', 'cancelled', 'rejected', 'expired')"
         ),
         {"v": venue},
     )
-    covered: dict[str, Decimal] = {}
-    pending: dict[str, Decimal] = {}
-    confirmed: dict[str, datetime] = {}
+    covered: dict[tuple[str, str], Decimal] = {}
+    pending: dict[tuple[str, str], Decimal] = {}
+    confirmed: dict[tuple[str, str], datetime] = {}
     for s in stops:
+        key = (s.account_id, s.instrument)
         if OrderState(s.state) in _ACKNOWLEDGED:
-            covered[s.instrument] = covered.get(s.instrument, Decimal(0)) + s.left
+            covered[key] = covered.get(key, Decimal(0)) + s.left
             if s.venue_updated_at is not None:
-                confirmed[s.instrument] = max(
-                    confirmed.get(s.instrument, s.venue_updated_at), s.venue_updated_at
-                )
+                confirmed[key] = max(confirmed.get(key, s.venue_updated_at), s.venue_updated_at)
         else:
-            pending[s.instrument] = pending.get(s.instrument, Decimal(0)) + s.left
+            pending[key] = pending.get(key, Decimal(0)) + s.left
     open_alerts = await conn.execute(
         text(
             "SELECT kind, dedupe_key, subject FROM alerts WHERE acknowledged_at IS NULL "
@@ -1216,7 +1228,7 @@ async def protection_report(conn: AsyncConnection, venue: str) -> list[Protectio
         if a.kind in DOUBT_KINDS:
             general = general or f"{a.kind}: {a.subject}"
             continue
-        for instrument in held:
+        for _, instrument in held:
             keys = (
                 _key_for(REJECTED_KEY, venue, instrument),
                 _key_for(UNVERIFIED_KEY, venue, instrument),
@@ -1224,17 +1236,21 @@ async def protection_report(conn: AsyncConnection, venue: str) -> list[Protectio
             if a.dedupe_key in keys:
                 failed.setdefault(instrument, f"protection_failed: {a.subject}")
     report = []
-    for instrument, quantity in held.items():
+    for key, quantity in held.items():
+        account_id, instrument = key
         doubt = general or failed.get(instrument)
-        c, p = covered.get(instrument, Decimal(0)), pending.get(instrument, Decimal(0))
+        c, p = covered.get(key, Decimal(0)), pending.get(key, Decimal(0))
         report.append(
             Protection(
+                account_id=account_id,
                 instrument=instrument,
                 held=quantity,
                 covered=c,
                 pending=p,
-                status=protection_status(quantity, c, p, doubt),
-                confirmed_at=confirmed.get(instrument),
+                status=protection_status(
+                    quantity, c, p, doubt, legacy=account_id == accounts.LEGACY
+                ),
+                confirmed_at=confirmed.get(key),
                 doubt=doubt,
             )
         )

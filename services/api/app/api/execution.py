@@ -65,6 +65,8 @@ class FillOut(BaseModel):
     fee_currency: str
     liquidity: str
     filled_at: datetime
+    account_id: str
+    label: str | None  # "pre-pause commitment": bought before its account was paused
 
 
 class FillsOut(BaseModel):
@@ -73,6 +75,7 @@ class FillsOut(BaseModel):
 
 
 class ProtectionOut(BaseModel):
+    account_id: str
     instrument: str
     held: Decimal
     covered: Decimal
@@ -147,9 +150,11 @@ async def fills(_: OwnerPrincipal, engine: Engine, limit: Limit = DEFAULT_LIMIT)
 
 @router.get("/protection", response_model=ProtectionsOut)
 async def protection(_: OwnerPrincipal, engine: Engine) -> Any:
-    """Each held instrument's protection (ADR 0010 §10a). ``protected`` only when stops the
-    venue has acknowledged cover all of it and no open alert casts doubt on our records;
-    otherwise ``pending``, ``unprotected`` or ``unverified``, never a guess."""
+    """Each held instrument's protection (ADR 0010 §10a). A position of the legacy account is
+    always ``legacy_managed``: protective halt does not cover it (D-A10); what its stops
+    cover, and any doubt, are shown beside it. For any other account, ``protected`` only when
+    stops the venue has acknowledged cover all of it and no open alert casts doubt on our
+    records; otherwise ``pending``, ``unprotected`` or ``unverified``, never a guess."""
     async with engine.connect() as conn:
         found = await protection_report(conn, VENUE)
     return ProtectionsOut(positions=[ProtectionOut(**p.__dict__) for p in found])

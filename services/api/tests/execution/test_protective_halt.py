@@ -141,6 +141,14 @@ def report(env: REnv) -> dict[str, Any]:
     return {p.instrument: p for p in found}
 
 
+def fully_covered(env: REnv) -> bool:
+    """The venue works stops for all of it and nothing casts doubt. A legacy position is
+    never called protected (D-A10), so the figures say it, not the status."""
+    p = report(env)[INSTRUMENT]
+    assert p.status == "legacy_managed"
+    return bool(p.covered == p.held and p.doubt is None)
+
+
 def position(env: REnv) -> Any:
     (found,) = _run(lambda c: account.account_state(c), env.url).positions
     return found
@@ -361,7 +369,7 @@ def test_a_stale_price_halt_still_protects_a_confirmed_position(ready: REnv) -> 
         "SELECT status FROM paper_venue_orders WHERE client_order_id = :c", c=stop.client_order_id
     ).scalar()
     assert venue_state == "open"
-    assert report(ready)[INSTRUMENT].status == "protected"
+    assert fully_covered(ready)
     assert gate_of(ready.url).halt is not None  # the halt is still in force for the rest
 
 
@@ -410,7 +418,7 @@ def test_a_partly_filled_stop_keeps_working_and_nothing_is_added(ready: REnv) ->
     assert len(stops(ready)) == 1 and [o.id for o in again] == [stop.id, take.id]
     left = stop.request.quantity - stop.local.filled_quantity
     assert left == held(ready) == entry.local.filled_quantity - 10
-    assert report(ready)[INSTRUMENT].status == "protected"
+    assert fully_covered(ready)
 
 
 # -- emergencies -----------------------------------------------------------------------------------
@@ -451,13 +459,13 @@ def test_a_venue_that_cannot_confirm_the_state_gets_no_stop_and_an_alert(
     assert detail in failed.detail
     assert "execution.protection_failed" in ready.audit_actions()
     status = report(ready)[INSTRUMENT]
-    assert status.status == "unverified" and status.covered == 0
+    assert status.status == "legacy_managed" and status.doubt and status.covered == 0
     # Once the venue agrees again the next pass protects it: nothing was sent before.
     (stop,) = protect(ready, entry.client_order_id)
     assert stop.state is OrderState.OPEN
-    assert report(ready)[INSTRUMENT].status == "unverified"  # until the owner has looked
+    assert report(ready)[INSTRUMENT].doubt is not None  # until the owner has looked
     acknowledge(ready, failed.id)
-    assert report(ready)[INSTRUMENT].status == "protected"
+    assert fully_covered(ready)
 
 
 @db
@@ -470,7 +478,7 @@ def test_a_rejected_stop_alerts_at_once_and_waits_for_the_owner(ready: REnv) -> 
     (failed,) = failures(ready)
     assert failed.dedupe_key == f"protection:rejected:paper:{INSTRUMENT}"
     assert "too close" in failed.detail
-    assert report(ready)[INSTRUMENT].status == "unverified"
+    assert report(ready)[INSTRUMENT].doubt is not None
 
     # No automatic retry while the refusal is open: it would only be refused again.
     with pytest.raises(NotExecutableError, match="waits for the owner"):
@@ -485,7 +493,7 @@ def test_a_rejected_stop_alerts_at_once_and_waits_for_the_owner(ready: REnv) -> 
     assert replacement.request.stop_price == stop.request.stop_price  # still the approved stop
     assert replacement.request.quantity == held(ready)
     assert payloads(ready, "execution.protection_recorded")[-1]["reason"] == "replacement"
-    assert report(ready)[INSTRUMENT].status == "protected"
+    assert fully_covered(ready)
 
 
 @db
@@ -513,13 +521,13 @@ def test_a_stop_a_halt_withdrew_unsent_is_replaced_once_trading_resumes(
         ("take_profit", OrderState.CANCELLED, "one_cancels_other"),
     }
     monkeypatch.undo()
-    assert report(ready)[INSTRUMENT].status == "unprotected"
+    assert report(ready)[INSTRUMENT].covered == 0
 
     _run(lambda c: kill_switch.release(c, owner_of(ready), reason="y"), ready.url)
     placed = protect(ready, entry.client_order_id)
     (fresh,) = (o for o in placed if o.state is OrderState.OPEN)
     assert fresh.purpose == "stop" and fresh.request.quantity == held(ready)
-    assert report(ready)[INSTRUMENT].status == "protected"
+    assert fully_covered(ready)
 
 
 @db
@@ -584,7 +592,9 @@ def test_the_cycle_protects_during_a_stale_price_halt(ready: REnv) -> None:
 def test_protection_is_claimed_only_from_acknowledged_stops(
     covered: str, pending: str, doubt: str | None, status: str
 ) -> None:
-    assert protection_status(Decimal(2), Decimal(covered), Decimal(pending), doubt) == status
+    amounts = (Decimal(2), Decimal(covered), Decimal(pending))
+    assert protection_status(*amounts, doubt, legacy=False) == status
+    assert protection_status(*amounts, doubt, legacy=True) == "legacy_managed"  # T108
 
 
 @db
@@ -596,8 +606,8 @@ def test_the_protection_report_is_owner_only_and_labelled(ready: REnv) -> None:
     body = owner.get("/execution/protection").json()
     assert body["basis"] == "simulated (paper)"
     (row,) = body["positions"]
-    assert (row["status"], row["covered"]) == ("unprotected", "0")
+    assert (row["account_id"], row["status"], row["covered"]) == ("legacy", "legacy_managed", "0")
     protect(ready, entry.client_order_id)
     (row,) = owner.get("/execution/protection").json()["positions"]
-    assert row["status"] == "protected" and row["covered"] == row["held"]
+    assert row["status"] == "legacy_managed" and row["covered"] == row["held"]
     assert row["confirmed_at"] is not None
