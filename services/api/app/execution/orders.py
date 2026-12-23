@@ -109,6 +109,15 @@ def not_at_venue(order: LocalOrder) -> LocalOrder:
     return replace(order, state=S.PENDING_SUBMIT)
 
 
+def never_placed(order: LocalOrder) -> LocalOrder:
+    """Give up an order that was sent and that the venue's lookup has not found, when it may
+    not be sent again (its account's entries are paused). The ending is the one an order out
+    of attempts has."""
+    if order.state is not S.PENDING_SUBMIT or order.submit_attempts == 0:
+        raise IllegalTransitionError("only a sent order the venue does not know is given up")
+    return replace(order, state=S.REJECTED, reason="not_placed")
+
+
 def refused(order: LocalOrder, reason: str) -> LocalOrder:
     """The venue answered a send with an outright refusal: no order exists there."""
     if order.state is not S.PENDING_SUBMIT or order.submit_attempts == 0:

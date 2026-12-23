@@ -23,8 +23,8 @@ from tests.conftest import (
     ACCOUNT_TABLES,
     TEST_DATABASE_URL,
     alembic_config,
+    freeze_for_rollback,
     migrate_to_empty,
-    relabel_as_legacy,
     requires_db,
 )
 from tests.execution.test_capabilities import schema
@@ -127,7 +127,9 @@ def test_every_table_with_an_account_is_covered_here(renv: REnv) -> None:
         "SELECT table_name FROM information_schema.columns WHERE table_schema = 'public' "
         "AND column_name = 'account_id' AND is_nullable = 'NO' AND column_default IS NULL"
     ).scalars()
-    assert set(named) == {*ACCOUNT_TABLES, "paper_accounts"}
+    # 0040's own tables are written for one account at a time and tested in test_entry_pause.
+    own = {"paper_accounts", "paper_account_events", "paper_account_enablements"}
+    assert set(named) == {*ACCOUNT_TABLES, *own}
 
 
 @pytest.mark.parametrize("table", ACCOUNT_TABLES)
@@ -393,6 +395,8 @@ def test_the_migration_keeps_every_row_and_is_reversible(ready: REnv) -> None:
     cfg = alembic_config(ready.url)
     engine = create_engine(ready.url)
     try:
+        with engine.begin() as conn:
+            freeze_for_rollback(conn)
         command.downgrade(cfg, "0039")
         after, kept = schema(engine), rows(ready.url)
         with engine.connect() as conn:
@@ -434,15 +438,17 @@ def test_the_migration_restores_the_schema_it_found() -> None:
 
 
 def test_the_downgrade_refuses_to_move_a_row_into_the_legacy_account(ready: REnv) -> None:
-    derive(ready, 1)
+    vid = version_of(ready, 1)
     cfg = alembic_config(ready.url)
     engine = create_engine(ready.url)
     try:
+        with engine.begin() as conn:
+            freeze_for_rollback(conn)
         command.downgrade(cfg, "0039")
+        ready.sql(VERSION, a=NEW, p="conservative", s="draft", v=vid)
         with pytest.raises(RuntimeError, match="strategy_versions holds 1 row"):
             command.downgrade(cfg, "0038")
-        with engine.begin() as conn:
+        with engine.connect() as conn:
             assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0039"
-            relabel_as_legacy(conn, "strategy_versions")
     finally:
         engine.dispose()

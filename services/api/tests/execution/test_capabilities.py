@@ -95,7 +95,7 @@ def test_a_declaration_cannot_be_changed_in_place() -> None:
 
 def test_the_legacy_paper_profile_says_what_the_venue_does_today() -> None:
     c = LEGACY_PAPER
-    assert (c.venue, c.profile, c.version) == (paper.VENUE, "legacy_paper", 1)
+    assert (c.venue, c.profile, c.version) == (paper.VENUE, "legacy_paper", 2)
     assert c.sell_reservation is SellReservation.SHARED
     assert c.native_oco is NativeOco.ATTACHED_TO_STOP
     assert c.oco_on_partial_fill is OcoOnPartialFill.CANCELS_OTHER
@@ -212,7 +212,7 @@ def test_recording_is_idempotent_and_keeps_the_declaration(db_url: str) -> None:
         return (await conn.execute(text("SELECT * FROM venue_capabilities"))).one()
 
     row = on_db(db_url, stored)
-    assert (row.id, row.venue, row.profile, row.version) == (first, "paper", "legacy_paper", 1)
+    assert (row.id, row.venue, row.profile, row.version) == (first, "paper", "legacy_paper", 2)
     assert (
         Capabilities(venue=row.venue, profile=row.profile, version=row.version, **row.capabilities)
         == LEGACY_PAPER

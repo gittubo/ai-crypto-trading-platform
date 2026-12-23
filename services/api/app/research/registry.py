@@ -22,7 +22,14 @@ from app.auth.service import Principal, PrincipalKind, audit
 from app.core import accounts
 from app.core.safety import LIVE_TRADING_SUPPORTED
 from app.quant.validation import DEFAULT_POLICY
-from app.research.lifecycle import Decision, Requirement, State, decide
+from app.research.lifecycle import (
+    Decision,
+    Refusal,
+    Requirement,
+    State,
+    decide,
+    needs_open_entries,
+)
 from app.strategies.spec import StrategySpec
 
 MAX_RATIONALE: Final = 4000
@@ -488,6 +495,18 @@ async def transition(
     if version.spec.is_executable:
         have |= granted
     decision = decide(from_state, to_state, principal.kind, have)
+    entries = await accounts.entries_state(conn, version.account_id)
+    if (
+        decision.allowed
+        and entries != accounts.OPEN
+        and needs_open_entries(from_state, to_state, paused=entries in accounts.PAUSED)
+    ):
+        decision = Decision(
+            False,
+            Refusal.ENTRIES_CLOSED,
+            f"account {version.account_id} opens no positions ({entries}), so no version "
+            f"enters {to_state.value}",
+        )
     payload: dict[str, Any] = {
         "strategy_id": strategy_id,
         "version_id": version.id,

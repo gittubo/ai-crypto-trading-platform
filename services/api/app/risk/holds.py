@@ -23,6 +23,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.auth.service import Principal, PrincipalKind, audit
+from app.core import accounts
 
 MAX_REASON: Final = 2000
 HISTORY_LIMIT: Final = 200
@@ -31,7 +32,7 @@ Source = Literal["owner", "monitor"]
 
 
 class HoldConflictError(Exception):
-    """A release was asked for while the version was not held."""
+    """A release was asked for while the version was not held, or its hold must stay."""
 
 
 class HoldStateUnknownError(Exception):
@@ -127,7 +128,7 @@ def _reason(reason: str) -> str:
     return reason
 
 
-async def _lock(conn: AsyncConnection, version_id: int) -> HoldEvent | None:
+async def lock(conn: AsyncConnection, version_id: int) -> HoldEvent | None:
     # The same lock the table's trigger takes, so reading the state and appending to it
     # happen as one step.
     await conn.execute(
@@ -207,7 +208,7 @@ async def hold(
         raise PermissionError("only the owner or the monitor may hold a strategy version")
     reason = _reason(reason)
     await _version_exists(conn, version_id)
-    last = await _lock(conn, version_id)
+    last = await lock(conn, version_id)
     if last is not None and last.action == "hold":
         return last, False
     if measured_since != "unchecked":
@@ -229,14 +230,21 @@ async def hold(
 async def release(
     conn: AsyncConnection, principal: Principal, version_id: int, *, reason: str
 ) -> HoldEvent:
-    """Release ``version_id``. Owner only; the API re-authenticates the owner first."""
+    """Release ``version_id``. Owner only; the API re-authenticates the owner first. Refused
+    while the entries of the version's account are paused (A17-c)."""
     if not principal.is_owner:
         raise PermissionError("only the owner may release a strategy hold")
     reason = _reason(reason)
     await _version_exists(conn, version_id)
-    last = await _lock(conn, version_id)
+    last = await lock(conn, version_id)
     if last is None or last.action != "hold":
         raise HoldConflictError(f"strategy version {version_id} is not held")
+    account = await accounts.version_account(conn, version_id)
+    entries = await accounts.entries_state(conn, account)
+    if entries in accounts.PAUSED:
+        raise HoldConflictError(
+            f"entries of account {account} are paused (A17, {entries}); its holds stay"
+        )
     return await _append(
         conn,
         principal,

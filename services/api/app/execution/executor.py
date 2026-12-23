@@ -11,6 +11,10 @@
    still go through (ADR 0010 §10a);
 4. the order is written ahead (``pending_submit``), the send is counted, then it is sent.
 
+A buy is neither recorded nor sent while its account's entries are closed (D-A4). One
+recorded before a pause and never sent is withdrawn; one sent, that the venue confirms it
+never received, ends as ``rejected / not_placed``. A buy the venue accepted is left alone.
+
 ``sync(client_order_id)`` reconciles one order: it looks the order up by its client order
 id before sending anything again, adopts what the venue says, and records new fills once.
 
@@ -35,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.auth.service import audit
 from app.contracts.intents import TradeIntent, parse_decision
+from app.core import accounts
 from app.core.logging import get_logger
 from app.core.safety import TradingMode
 from app.execution.accounting import system_principal
@@ -53,6 +58,7 @@ from app.execution.orders import (
     cancel_unsent,
     client_order_id,
     filled_by,
+    never_placed,
     new_fills,
     not_at_venue,
     outcome_unknown,
@@ -68,6 +74,7 @@ from app.risk.kill_switch import Action, TradingHaltedError, ensure_trading_allo
 
 ACTOR: Final = "execution"
 MAX_REASON: Final = 200
+ENTRIES_PAUSED: Final = "entries_paused"
 Now = Callable[[], datetime]
 log = get_logger(__name__)
 
@@ -385,6 +392,10 @@ class Executor:
             raise NotExecutableError(
                 f"{gate.halt}; an exit a model contributed to is not placed during a halt"
             )
+        if intent.side == "buy":
+            # Refused again under the recording lock below, and by the database.
+            async with self.engine.begin() as conn:
+                await _require_entries(conn, decision.version_id)
         if intent.action == "open_long":
             # An approval given before the version was held must not open a position after.
             try:
@@ -452,6 +463,8 @@ class Executor:
             now = self.now()
             if now >= check.expires_at:
                 raise NotExecutableError("the approval has expired")
+            if intent.side == "buy":
+                await _require_entries(conn, decision.version_id)
             row = (
                 await conn.execute(
                     text(
@@ -998,6 +1011,13 @@ class Executor:
                     )
             if stop.state is not OrderState.OPEN:
                 return order  # sent once the stop is open (protect or sync again)
+        if order.request.side == "buy":
+            # Before the trading gate: a paused buy is closed even during a halt, and must
+            # never stop the pass that places stops (plan M3).
+            async with self.engine.begin() as conn:
+                closed = await self._close_paused(conn, order)
+            if closed is not None:
+                return closed
         action = action_of(order.purpose, order.request.side)
         try:
             gate = await ensure_trading_allowed(self.engine, action)
@@ -1015,6 +1035,10 @@ class Executor:
                     )
             raise
         async with self.engine.begin() as conn:
+            if order.request.side == "buy":
+                closed = await self._close_paused(conn, order)
+                if closed is not None:
+                    return closed
             order = await _save(
                 conn, order, begin_submit(order.local), event="sending", at=self.now()
             )
@@ -1035,6 +1059,21 @@ class Executor:
                     conn, order, refused(order.local, str(exc)), event="refused", at=self.now()
                 )
         return await self._adopt(order, venue, [])
+
+    async def _close_paused(self, conn: AsyncConnection, order: StoredOrder) -> StoredOrder | None:
+        """End a buy that may not be sent because its account's entries are closed; None if
+        it may be. A sent order gets here only after a lookup found nothing at the venue, and
+        the venue takes no new buy for the account, so a late request cannot arrive after."""
+        if await accounts.entries_closed(conn, order.version_id) is None:
+            return None
+        unsent = order.local.submit_attempts == 0
+        return await _save(
+            conn,
+            order,
+            cancel_unsent(order.local, ENTRIES_PAUSED) if unsent else never_placed(order.local),
+            event="withdrawn" if unsent else ENTRIES_PAUSED,
+            at=self.now(),
+        )
 
     async def _model_made(self, order: StoredOrder) -> bool:
         if order.decision_id is None:
@@ -1073,6 +1112,12 @@ class Executor:
             dedupe_key=f"stop_gap:{order.client_order_id}"[: alerts.MAX_KEY],
             now=self.now(),
         )
+
+
+async def _require_entries(conn: AsyncConnection, version_id: int) -> None:
+    closed = await accounts.entries_closed(conn, version_id)
+    if closed is not None:
+        raise NotExecutableError(closed)
 
 
 async def _coverage(conn: AsyncConnection, instrument: str) -> tuple[Decimal, Decimal]:

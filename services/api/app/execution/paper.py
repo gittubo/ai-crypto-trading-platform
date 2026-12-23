@@ -11,6 +11,8 @@ be against a real exchange. It sends nothing anywhere and holds no keys.
 * A take profit paired with a stop (``one_cancels_other``) is matched with it, bar by bar.
   The first leg to fill, even in part, cancels the other; on a bar that would fill both,
   the stop wins. So the pair never sells the position twice.
+* A new buy is refused while the account's entries are paused (D-A4). A buy it already has
+  is answered as before, and trades or expires as before.
 * Costs are the floor, or the costs the executor recorded with the order when higher, so
   paper is never more optimistic than the research that proposed the trade.
 """
@@ -56,6 +58,7 @@ class PaperRefusal(StrEnum):
     EXPIRES_BEFORE_TRADING = "expires_before_trading"
     NO_SUCH_ORDER = "no_such_order"
     PAIR_NOT_POSSIBLE = "pair_not_possible"
+    ENTRIES_PAUSED = "entries_paused"
 
 
 def _utcnow() -> datetime:
@@ -198,6 +201,13 @@ class PaperVenue:
                 raise OrderRefusedError(
                     "the order expires before it could trade",
                     code=PaperRefusal.EXPIRES_BEFORE_TRADING,
+                )
+            if (
+                request.side == "buy"
+                and await accounts.entries_state(conn, accounts.LEGACY) != accounts.OPEN
+            ):
+                raise OrderRefusedError(
+                    "the account's entries are paused", code=PaperRefusal.ENTRIES_PAUSED
                 )
             if request.one_cancels_other is not None:
                 await self._check_pair(conn, request)

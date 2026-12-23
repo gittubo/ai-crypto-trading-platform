@@ -178,6 +178,22 @@ class Refusal(StrEnum):
     NO_SUCH_TRANSITION = "no_such_transition"
     ACTOR_NOT_ALLOWED = "actor_not_allowed"
     REQUIREMENTS_UNMET = "requirements_unmet"
+    ENTRIES_CLOSED = "entries_closed"
+
+
+TRADING_STATES: Final = frozenset(
+    {State.PAPER_TRADING, State.ELIGIBLE_FOR_REVIEW, State.APPROVED_FOR_LIVE, State.LIVE}
+)
+
+
+def needs_open_entries(source: State, target: State, *, paused: bool) -> bool:
+    """Whether the move is refused while the version's account may open no position (A17-c,
+    T116): any move into a state that trades. On a ``paused`` account, whose versions may be
+    there already, stepping back from approval stays allowed. Mirrors migration 0040."""
+    if target not in TRADING_STATES:
+        return False
+    steps_back = source in (State.APPROVED_FOR_LIVE, State.LIVE) and target is not State.LIVE
+    return not (paused and steps_back)
 
 
 def rule_for(source: State, target: State) -> Rule | None:

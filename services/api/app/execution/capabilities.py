@@ -152,7 +152,7 @@ def paper_capabilities(clock_skew_max: timedelta | None) -> Capabilities:
     return Capabilities(
         venue=VENUE,
         profile=LEGACY_PROFILE,
-        version=1,
+        version=2,  # 2: refuses new buys while the account's entries are paused (PH-2A)
         # None of its refusals is one that trying again could satisfy.
         reject_categories={
             PaperRefusal.CLIENT_ORDER_ID_REUSED: RejectCategory.UNKNOWN,
@@ -160,6 +160,7 @@ def paper_capabilities(clock_skew_max: timedelta | None) -> Capabilities:
             PaperRefusal.EXPIRES_BEFORE_TRADING: RejectCategory.UNKNOWN,
             PaperRefusal.NO_SUCH_ORDER: RejectCategory.UNKNOWN,
             PaperRefusal.PAIR_NOT_POSSIBLE: RejectCategory.UNKNOWN,
+            PaperRefusal.ENTRIES_PAUSED: RejectCategory.UNKNOWN,
         },
         clock_skew_max=check_clock_skew(clock_skew_max, lower=zero, upper=zero),
         sell_reservation=SellReservation.SHARED,

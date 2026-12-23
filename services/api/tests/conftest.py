@@ -52,10 +52,29 @@ def relabel_as_legacy(conn: Connection, table: str) -> None:
     conn.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER USER"))
 
 
+def freeze_for_rollback(conn: Connection) -> None:
+    """Test shortcut around the guards: the state the runbook asks for before migration 0040
+    is rolled back. Freeze Execution is engaged, and no version is left that may trade."""
+    if not conn.scalar(text("SELECT EXISTS (SELECT 1 FROM strategy_versions)")):
+        return
+    for table, statement in (
+        ("strategy_versions", "UPDATE strategy_versions SET state = 'draft'"),
+        (
+            "kill_switch_events",
+            "INSERT INTO kill_switch_events (action, reason, open_positions, via, principal_id) "
+            "SELECT 'engage', 'rollback', 'leave_open', 'api', min(id) FROM principals",
+        ),
+    ):
+        conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER USER"))
+        conn.execute(text(statement))
+        conn.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER USER"))
+
+
 def migrate_to_empty(url: str) -> None:
     """Migrate a disposable database back to nothing. Migration 0038 refuses to drop its
-    rows, and 0039 to drop the account of a row outside ``legacy``, so whatever a test (or a
-    killed run) left there is cleared or relabelled first, as the owner."""
+    rows, 0039 to drop the account of a row outside ``legacy``, and 0040 to drop the entry
+    pause of a version that may trade. Whatever a test (or a killed run) left there is
+    cleared, relabelled or made safe first, as the owner."""
     engine = create_engine(url)
     try:
         with engine.begin() as conn:
@@ -66,6 +85,8 @@ def migrate_to_empty(url: str) -> None:
             if conn.scalar(text("SELECT to_regclass('public.paper_accounts')")) is not None:
                 for table in ACCOUNT_TABLES:
                     relabel_as_legacy(conn, table)
+            if conn.scalar(text("SELECT to_regclass('public.paper_account_events')")) is not None:
+                freeze_for_rollback(conn)
     finally:
         engine.dispose()
     command.downgrade(alembic_config(url), "base")

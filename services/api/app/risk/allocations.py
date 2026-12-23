@@ -30,6 +30,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.auth.service import Principal, audit
+from app.core import accounts
 from app.risk.account import MAX_NOTE, AccountConflictError, account_state
 from app.risk.policy import MAX_NOTIONAL
 from app.risk.service import RiskUnavailableError
@@ -193,6 +194,15 @@ async def set_allocation(
         raise LookupError(f"version {version_id} not found")
     if state in ("retired", "live"):
         raise AccountConflictError(f"a {state} version cannot be allocated paper capital")
+    paper_account = await accounts.version_account(conn, version_id)
+    entries = await accounts.entries_state(conn, paper_account)
+    previous = await current(conn, version_id)
+    if paper_account != accounts.LEGACY or (
+        entries != accounts.OPEN and amount > (_ZERO if previous is None else previous.amount)
+    ):
+        raise AccountConflictError(
+            f"account {paper_account} takes no more capital (its entries are {entries})"
+        )
     account = await account_state(conn)
     others = (
         await conn.execute(
@@ -211,7 +221,6 @@ async def set_allocation(
             f"allocations would total {others + amount:f}, more than the account equity "
             f"of {account.equity:f}"
         )
-    previous = await current(conn, version_id)
     new_id = (
         await conn.execute(
             text(
