@@ -34,7 +34,7 @@ export function orderRole(o: Pick<PaperOrder, "purpose" | "side">): string {
   return o.side === "buy" ? "Entry" : "Exit";
 }
 
-/** A fill's role, with the label the API gives a buy that filled after its account's pause. */
+/** A fill's role, with the label the API gives a buy whose fill was booked after the pause. */
 export function fillRole(f: Pick<PaperFill, "purpose" | "side" | "label">): string {
   return f.label ? `${orderRole(f)} (${f.label})` : orderRole(f);
 }
