@@ -5,7 +5,7 @@ profile and version. It is append-only: a protective action will name the row it
 so a row never changes, and different content needs a new version.
 
 ``shared`` and ``attached_to_stop`` describe the paper venue as it has worked since M7. The
-check constraint refuses them on any other profile than ``legacy_paper``.
+check constraint allows any other profile only the values the design lists for it.
 
 Expand-only: one new table, no change to an existing one. The downgrade refuses while the
 table holds rows, rather than lose what an action relied on.
@@ -51,8 +51,8 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint(
             "profile = 'legacy_paper' OR ("
-            "coalesce(capabilities ->> 'sell_reservation', '') <> 'shared' AND "
-            "coalesce(capabilities ->> 'native_oco', '') <> 'attached_to_stop')",
+            "coalesce(capabilities ->> 'sell_reservation', 'independent') = 'independent' AND "
+            "coalesce(capabilities ->> 'native_oco', 'none') IN ('none', 'atomic_pair'))",
             name="ck_venue_capabilities_legacy_only",
         ),
     )

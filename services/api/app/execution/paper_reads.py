@@ -7,9 +7,9 @@ The book holds orders and fills, not cash: opening balances are in the platform'
 account snapshots. Reading them back from there would check the platform's figure against
 itself, so every asset used as a quote currency is reported as unreported.
 
-``on`` binds the reads to a caller's connection. In one ``REPEATABLE READ`` transaction all
-of them then see the same snapshot of the venue, which is what lets the venue declare
-``consistent_snapshot``.
+``snapshot`` gives reads that all see one state of the venue, in one ``REPEATABLE READ READ
+ONLY`` transaction, and the connection it is on, so that the platform's own ledger can be
+read from the same state. That is what lets the venue declare ``consistent_snapshot``.
 """
 
 from __future__ import annotations
@@ -129,7 +129,7 @@ def _balances(rows: Iterable[Any]) -> Balances:
                 f"working sells of {asset} reserve {locked[asset]}; the venue holds {held[asset]}"
             )
         known[asset] = AssetBalance(asset, free=free, locked=locked[asset])
-    return Balances(by_asset=known, unreported=frozenset(quotes))
+    return Balances(by_asset=known, unreported=frozenset(quotes), complete=False)
 
 
 class PaperReads:
@@ -138,34 +138,47 @@ class PaperReads:
 
     def __init__(
         self,
-        source: AsyncEngine | AsyncConnection,
+        engine: AsyncEngine,
         *,
         clock_skew_max: timedelta | None,
         now: Now = _utcnow,
         faults: VenueFaults | None = None,
     ) -> None:
         self.capabilities = paper_capabilities(clock_skew_max)
-        self._source = source
+        self._engine = engine
         self._now = now
         self._faults = faults
+        self._conn: AsyncConnection | None = None  # set, with its time, inside a snapshot
+        self._as_of: datetime | None = None
 
-    def on(self, conn: AsyncConnection) -> PaperReads:
-        """The same reads on ``conn``, in whatever transaction it is in."""
-        return PaperReads(
-            conn,
-            clock_skew_max=self.capabilities.clock_skew_max,
-            now=self._now,
-            faults=self._faults,
-        )
+    @asynccontextmanager
+    async def snapshot(self) -> AsyncIterator[tuple[PaperReads, AsyncConnection]]:
+        """The same reads, all on one state of the venue, and the connection they are on.
+
+        Their venue time is fixed just before that state is taken, so a read made later in
+        the transaction does not present old data as new."""
+        async with self._engine.connect() as conn:
+            await conn.execution_options(
+                isolation_level="REPEATABLE READ", postgresql_readonly=True
+            )
+            bound = PaperReads(
+                self._engine,
+                clock_skew_max=self.capabilities.clock_skew_max,
+                now=self._now,
+                faults=self._faults,
+            )
+            bound._conn, bound._as_of = conn, self._now()
+            await conn.execute(text("SELECT 1"))  # takes the snapshot now, not at first use
+            yield bound, conn
 
     async def balances(self, account: VenueAccount) -> Reading[Balances]:
         _known(account)
-        at = self._now()
+        at = self._data_time()
         return self._reading(self._seen("balances", _balances(await self._rows(_BALANCES))), at)
 
     async def open_orders(self, account: VenueAccount) -> Reading[tuple[OrderReport, ...]]:
         _known(account)
-        at = self._now()
+        at = self._data_time()
         rows = await self._rows(_ORDERS + " WHERE o.status = 'open' ORDER BY o.id")
         return self._reading(self._seen("open_orders", tuple(_order(r) for r in rows)), at)
 
@@ -173,7 +186,7 @@ class PaperReads:
         self, account: VenueAccount, client_order_id: str
     ) -> Reading[OrderReport | None]:
         _known(account)
-        at = self._now()
+        at = self._data_time()
         rows = await self._rows(_ORDERS + " WHERE o.client_order_id = :c", c=client_order_id)
         return self._reading(self._seen("lookup", _order(rows[0]) if rows else None), at)
 
@@ -182,7 +195,7 @@ class PaperReads:
     ) -> Reading[tuple[ClosedOrder, ...]]:
         _known(account)
         ensure_utc(since)
-        at = self._now()
+        at = self._data_time()
         async with self._connection() as conn:
             # A closed order and its fills never change again, so two statements agree.
             orders = (
@@ -207,7 +220,7 @@ class PaperReads:
         self, account: VenueAccount, client_order_id: str
     ) -> Reading[tuple[FillReport, ...]]:
         _known(account)
-        at = self._now()
+        at = self._data_time()
         rows = await self._rows(_FILLS, ids=[client_order_id])
         return self._reading(self._seen("fills", tuple(_fill(r) for r in rows)), at)
 
@@ -222,8 +235,12 @@ class PaperReads:
         return self._reading(at, at)
 
     async def venue_status(self) -> Reading[VenueCondition]:
-        """The simulated venue is never down; if its database is, every read raises."""
+        """The simulated venue is never down; if its database is, this raises."""
+        await self._rows("SELECT 1")
         return self._reading(self._seen("venue_status", VenueCondition.NORMAL), self._now())
+
+    def _data_time(self) -> datetime:
+        return self._now() if self._as_of is None else self._as_of
 
     def _seen[T](self, point: AnswerPoint, value: T) -> T:
         return value if self._faults is None else self._faults.alter(point, value)
@@ -233,10 +250,10 @@ class PaperReads:
 
     @asynccontextmanager
     async def _connection(self) -> AsyncIterator[AsyncConnection]:
-        if isinstance(self._source, AsyncConnection):
-            yield self._source
+        if self._conn is not None:
+            yield self._conn
         else:
-            async with self._source.connect() as conn:
+            async with self._engine.connect() as conn:
                 yield conn
 
     async def _rows(self, sql: str, **params: Any) -> list[Any]:

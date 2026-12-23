@@ -90,6 +90,13 @@
 
 PH-2 is not authorised.
 
+**Revision 1.42 (2026-12-23).** PH-1 is built and reviewed; it awaits your approval. Two fresh reviews (code; migration) found nothing high, and their findings are fixed. What they changed or left for later:
+- **M4 as built.** The reads open the snapshot themselves and hand its connection to the caller, rather than accept any connection. A connection in another isolation level would have made the capability untrue.
+- **M3 as built.** `legacy_paper` declares `breached_stop = unknown`. The venue neither refuses such a stop nor triggers it on arrival: it rests until a later bar trades down to it. The `legacy_paper` row of design §11 ("fill at the next bar's open") is loose on this point.
+- **M2 as built.** `Balances.complete` is always false for paper, so an account with no orders yet does not look fully reported.
+- **For the milestone that moves the reconciler and executor to `VenueReads`:** failure injection for external orders and fee assets reaches only the new reads, not the `ExecutionAdapter` methods those two still use.
+- **For PH-2 onwards:** migration 0038 refuses to drop its rows, so the shared test fixture clears that table before migrating a disposable database to empty.
+
 In preparing this plan, before PH-0 was authorised (2026-12-21):
 - no application code, migration, test, ADR, `CLAUDE.md` or design document was changed;
 - no test or project check was run;

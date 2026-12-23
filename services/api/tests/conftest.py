@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import create_engine, text
 
 from app.core.config import Settings, get_settings
 
@@ -27,17 +28,32 @@ def alembic_config(url: str) -> Config:
     return cfg
 
 
+def migrate_to_empty(url: str) -> None:
+    """Migrate a disposable database back to nothing. Migration 0038 refuses to drop its
+    rows, so whatever a test (or a killed run) left there is cleared first, as the owner."""
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            if conn.scalar(text("SELECT to_regclass('public.venue_capabilities')")) is not None:
+                conn.execute(text("ALTER TABLE venue_capabilities DISABLE TRIGGER USER"))
+                conn.execute(text("DELETE FROM venue_capabilities"))
+                conn.execute(text("ALTER TABLE venue_capabilities ENABLE TRIGGER USER"))
+    finally:
+        engine.dispose()
+    command.downgrade(alembic_config(url), "base")
+
+
 @pytest.fixture
 def migrated_db_url() -> Iterator[str]:
     """A freshly migrated empty schema for one test, torn down afterwards."""
     assert TEST_DATABASE_URL is not None
     cfg = alembic_config(TEST_DATABASE_URL)
-    command.downgrade(cfg, "base")
+    migrate_to_empty(TEST_DATABASE_URL)
     command.upgrade(cfg, "head")
     try:
         yield TEST_DATABASE_URL
     finally:
-        command.downgrade(cfg, "base")
+        migrate_to_empty(TEST_DATABASE_URL)
 
 
 # Port 1 on loopback refuses connections immediately: a deterministic "database down".

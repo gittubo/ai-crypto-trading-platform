@@ -110,6 +110,7 @@ def balances(env: REnv) -> Any:
 def test_an_untouched_venue_reports_nothing_rather_than_zero(desk: REnv) -> None:
     b = balances(desk)
     assert b.by_asset == {} and b.unreported == frozenset()
+    assert not b.complete  # nothing is known to be missing, and still it is not everything
     for asset in ("BTC", "USD"):
         with pytest.raises(BalanceNotReportedError):
             b.of(asset)
@@ -121,7 +122,7 @@ def test_a_bought_quantity_is_free(held: REnv) -> None:
 
 def test_cash_is_never_reported_as_a_number(held: REnv) -> None:
     b = balances(held)
-    assert b.unreported == {"USD"} and "USD" not in b.by_asset
+    assert b.unreported == {"USD"} and "USD" not in b.by_asset and not b.complete
     with pytest.raises(BalanceNotReportedError, match="USD"):
         b.of("USD")
 
@@ -181,6 +182,30 @@ def test_holdings_are_unchanged(held: REnv) -> None:
     trade(held, stop(5), at=AFTER)
     match(held, Clock(FIRST_BAR + timedelta(minutes=40)))
     assert on_reads(held, lambda _, v: v.holdings()) == {"BTC-USD": Decimal(10)}
+
+
+def test_what_expired_or_was_cancelled_reserves_nothing(held: REnv) -> None:
+    bars(held, bar(30, "98", "99", "97", "98", volume="100"))
+    trade(held, stop(), at=AFTER)
+    match(held, Clock(FIRST_BAR + timedelta(minutes=35)))  # ten of fifteen sold
+    assert balances(held).of("BTC") == AssetBalance("BTC", free=Decimal(0), locked=Decimal(5))
+    match(held, Clock(T0 + timedelta(hours=13)))  # the rest expires
+    assert balances(held).of("BTC") == AssetBalance("BTC", free=Decimal(5), locked=Decimal(0))
+
+
+def test_a_take_profit_whose_stop_is_gone_reserves_for_itself(held: REnv) -> None:
+    trade(held, stop(), take(), at=AFTER)
+    on_reads(held, lambda _, v: v.cancel(STOP))
+    assert balances(held).of("BTC") == AssetBalance("BTC", free=Decimal(0), locked=Decimal(15))
+
+
+def test_a_stop_below_the_market_already_waits_for_a_bar_that_trades_there(held: REnv) -> None:
+    """Why ``breached_stop`` is declared unknown: it is neither refused nor triggered."""
+    bars(held, bar(25, "98", "98", "97", "98"), bar(30, "100", "101", "99.5", "100"))
+    trade(held, stop(), at=AFTER)  # last traded at 98; the stop is 99
+    match(held, Clock(FIRST_BAR + timedelta(minutes=35)))
+    (order,) = on_reads(held, lambda r, _: r.open_orders(LEGACY_ACCOUNT)).value
+    assert (order.status, order.filled_quantity) == ("open", 0)
 
 
 # -- orders and fills ---------------------------------------------------------------------
@@ -367,10 +392,9 @@ def test_reads_on_one_snapshot_do_not_see_a_fill_committed_between_them(desk: RE
     trade(desk, buy())
 
     async def step(reads: PaperReads, venue: PaperVenue) -> Any:
-        async with venue.engine.connect() as conn:
-            await conn.execution_options(isolation_level="REPEATABLE READ")
-            await conn.execute(text("SET TRANSACTION READ ONLY"))
-            snapshot = reads.on(conn)
+        async with reads.snapshot() as (snapshot, conn):
+            assert await conn.scalar(text("SHOW transaction_isolation")) == "repeatable read"
+            assert await conn.scalar(text("SHOW transaction_read_only")) == "on"
             before = await snapshot.open_orders(LEGACY_ACCOUNT)
             assert await venue.match() == 1  # another session fills it, and commits
             inside = (
@@ -387,3 +411,21 @@ def test_reads_on_one_snapshot_do_not_see_a_fill_committed_between_them(desk: RE
     assert held.value.of("BTC").total == 0
     assert fills.value == () and history.value == () and found.value.status == "open"
     assert after.value.of("BTC").total == Decimal(15)
+
+
+def test_a_snapshot_keeps_the_time_its_data_dates_from(desk: REnv) -> None:
+    clock = [FIRST_BAR]
+
+    async def go() -> Any:
+        engine = create_async_engine(desk.url)
+        try:
+            reads = PaperReads(engine, clock_skew_max=ZERO, now=lambda: clock[0])
+            async with reads.snapshot() as (snapshot, _):
+                clock[0] += timedelta(minutes=1)
+                return await snapshot.open_orders(LEGACY_ACCOUNT), await snapshot.server_time()
+        finally:
+            await engine.dispose()
+
+    orders, server = asyncio.run(go())
+    assert orders.venue_time == FIRST_BAR  # a minute old, and says so
+    assert orders.received_at == server.value == FIRST_BAR + timedelta(minutes=1)

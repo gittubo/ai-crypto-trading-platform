@@ -166,7 +166,9 @@ def paper_capabilities(clock_skew_max: timedelta | None) -> Capabilities:
         native_oco=NativeOco.ATTACHED_TO_STOP,
         oco_on_partial_fill=OcoOnPartialFill.CANCELS_OTHER,
         amend=AmendMode.NONE,
-        breached_stop=BreachedStop.TRIGGER_IMMEDIATELY,
+        # Neither refused nor triggered on arrival: such a stop rests until a later bar trades
+        # down to it. No declared value says that, so it takes the conservative one.
+        breached_stop=BreachedStop.UNKNOWN,
         cid_dedupe=CidDedupe.PERMANENT,
         lookup_settle=zero,
         transfers_readable=False,

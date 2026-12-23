@@ -7,7 +7,7 @@ conservative value, and an adapter without a valid clock-skew limit does not sta
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -37,7 +37,7 @@ from app.execution.capabilities import (
     paper_capabilities,
     record_capabilities,
 )
-from tests.conftest import alembic_config, requires_db
+from tests.conftest import alembic_config, migrate_to_empty, requires_db
 
 ZERO = timedelta(0)
 
@@ -100,7 +100,7 @@ def test_the_legacy_paper_profile_says_what_the_venue_does_today() -> None:
     assert c.native_oco is NativeOco.ATTACHED_TO_STOP
     assert c.oco_on_partial_fill is OcoOnPartialFill.CANCELS_OTHER
     assert c.amend is AmendMode.NONE
-    assert c.breached_stop is BreachedStop.TRIGGER_IMMEDIATELY
+    assert c.breached_stop is BreachedStop.UNKNOWN
     assert c.cid_dedupe is CidDedupe.PERMANENT
     assert c.lookup_settle == ZERO
     assert c.transfers_readable is False
@@ -187,19 +187,8 @@ def test_a_refusal_code_leaves_the_recorded_reason_unchanged() -> None:
 
 
 @pytest.fixture
-def db_url(migrated_db_url: str) -> Iterator[str]:
-    """The table refuses DELETE, and the downgrade refuses to drop its rows. So the rows a
-    test made are cleared as the table's owner, on this disposable database only, before the
-    shared fixture migrates back to empty."""
-    yield migrated_db_url
-    engine = create_engine(migrated_db_url)
-    try:
-        with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE venue_capabilities DISABLE TRIGGER USER"))
-            conn.execute(text("DELETE FROM venue_capabilities"))
-            conn.execute(text("ALTER TABLE venue_capabilities ENABLE TRIGGER USER"))
-    finally:
-        engine.dispose()
+def db_url(migrated_db_url: str) -> str:
+    return migrated_db_url
 
 
 def on_db(url: str, step: Callable[[AsyncConnection], Awaitable[Any]]) -> Any:
@@ -252,6 +241,8 @@ INSERT = (
     [
         INSERT.format(profile="conservative", version=1, body='{"sell_reservation": "shared"}'),
         INSERT.format(profile="atomic_oco", version=1, body='{"native_oco": "attached_to_stop"}'),
+        INSERT.format(profile="conservative", version=1, body='{"sell_reservation": ["shared"]}'),
+        INSERT.format(profile="conservative", version=1, body='{"native_oco": "ATTACHED_TO_STOP"}'),
         INSERT.format(profile="legacy_paper", version=0, body="{}"),
         INSERT.format(profile="legacy_paper", version=1, body="[]"),
     ],
@@ -290,11 +281,18 @@ SCHEMA = """
 SELECT 'column', table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable
        || ' ' || coalesce(column_default, '') || ' ' || coalesce(identity_generation, '')
        || ' ' || coalesce(character_maximum_length::text, '')
+       || ' ' || ordinal_position || ' ' || udt_name || ' ' || coalesce(numeric_precision::text, '')
+       || ' ' || coalesce(numeric_scale::text, '')
   FROM information_schema.columns WHERE table_schema = 'public'
 UNION ALL
 SELECT 'constraint', conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid)
        || ' ' || convalidated
   FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND conrelid <> 0
+UNION ALL
+SELECT 'relation', relname || ' ' || relkind::text || ' ' || coalesce(relacl::text, '')
+  FROM pg_class WHERE relnamespace = 'public'::regnamespace
+UNION ALL
+SELECT 'enum', enumtypid::regtype || ' ' || enumlabel || ' ' || enumsortorder FROM pg_enum
 UNION ALL
 SELECT 'index', indexdef FROM pg_indexes WHERE schemaname = 'public'
 UNION ALL
@@ -322,7 +320,9 @@ def test_the_migration_is_reversible_and_keeps_existing_rows(db_url: str) -> Non
             return list(conn.execute(text("SELECT * FROM audit_events ORDER BY id")))
 
     try:
-        command.downgrade(cfg, "0037")
+        # From empty, not by a downgrade: a change 0038 failed to undo must show.
+        migrate_to_empty(db_url)
+        command.upgrade(cfg, "0037")
         before = schema(engine)
         assert not any("venue_capabilities" in d for _, d in before)
         with engine.begin() as conn:
@@ -350,6 +350,7 @@ def test_the_downgrade_refuses_to_drop_records(db_url: str) -> None:
     on_db(db_url, lambda c: record_capabilities(c, LEGACY_PAPER))
     cfg, engine = alembic_config(db_url), create_engine(db_url)
     try:
+        command.downgrade(cfg, "0038")  # from whatever is head by then
         with pytest.raises(RuntimeError, match="venue_capabilities"):
             command.downgrade(cfg, "0037")
         with engine.connect() as conn:
@@ -357,3 +358,11 @@ def test_the_downgrade_refuses_to_drop_records(db_url: str) -> None:
             assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0038"
     finally:
         engine.dispose()
+
+
+@needs_db
+def test_rows_a_killed_run_left_behind_do_not_block_the_next_one(db_url: str) -> None:
+    on_db(db_url, lambda c: record_capabilities(c, LEGACY_PAPER))
+    migrate_to_empty(db_url)
+    command.upgrade(alembic_config(db_url), "head")
+    assert on_db(db_url, lambda c: record_capabilities(c, LEGACY_PAPER)) > 0

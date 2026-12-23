@@ -8,6 +8,7 @@ fail if one sits outside those packages: model code cannot dodge the rule by mov
 from __future__ import annotations
 
 import ast
+import re
 import tomllib
 from functools import cache
 from pathlib import Path
@@ -126,19 +127,32 @@ def test_no_route_both_holds_a_model_client_and_imports_risk() -> None:
             assert not any(_inside(m, [RISK]) for m in imported), module
 
 
-def _fault_wiring(source: str) -> list[str]:
-    """Every place that gives a venue something to inject. Handing on what was given
-    (``faults=self._faults``, and ``__init__`` storing its argument) is not one."""
-    found: list[str] = []
+# The hook's own module, and the two that accept it.
+FAULT_HOOK = ("execution/venue_faults.py", "execution/paper.py", "execution/paper_reads.py")
+
+
+def _fault_wiring(path: str, source: str) -> list[str]:
+    """Every sign that a module gives a venue something to inject. Outside the hook's own
+    modules even the name is one. Inside them, only storing the constructor's argument and
+    handing on what was stored are allowed."""
+    found = re.findall(r"[\"']tests(?:[./][^\"']*)?[\"']", source)
+    if path not in FAULT_HOOK:
+        found += re.findall(r"\b_?faults\b|\bvenue_faults\b|\bVenueFaults\b", source)
     for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.keyword) and node.arg == "faults":
-            if ast.unparse(node.value) != "self._faults":
-                found.append(ast.unparse(node.value))
+        if isinstance(node, ast.Call):
+            opaque = any(k.arg is None for k in node.keywords)
+            if opaque and ast.unparse(node.func).split(".")[-1] in ("PaperVenue", "PaperReads"):
+                found.append(ast.unparse(node))
+            found += [
+                ast.unparse(node)
+                for k in node.keywords
+                if k.arg == "faults" and ast.unparse(k.value) != "self._faults"
+            ]
         elif isinstance(node, ast.Assign | ast.AnnAssign):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            stored = any(isinstance(t, ast.Attribute) and "fault" in t.attr for t in targets)
-            if stored and node.value is not None and ast.unparse(node.value) != "faults":
-                found.append(ast.unparse(node.value))
+            names = {ast.unparse(t).split(".")[-1] for t in targets}
+            if names & {"faults", "_faults"} and ast.unparse(node) != "self._faults = faults":
+                found.append(ast.unparse(node))
         elif isinstance(node, ast.ClassDef) and node.name != "VenueFaults":
             methods = {n.name for n in node.body if isinstance(n, ast.FunctionDef)}
             if {"at", "alter"} <= methods:
@@ -150,22 +164,40 @@ def test_no_production_module_injects_a_venue_failure() -> None:
     """Injection is a hook the tests fill (T72). Nothing under ``app`` may fill it, import
     the code that does, or offer a setting for it."""
     app = PYPROJECT.parent / "app"
-    wired = {str(p.relative_to(app)): _fault_wiring(p.read_text()) for p in app.rglob("*.py")}
+    wired = {
+        path: _fault_wiring(path, file.read_text())
+        for file in app.rglob("*.py")
+        for path in [file.relative_to(app).as_posix()]
+    }
+    assert set(FAULT_HOOK) <= wired.keys()
     assert {path: found for path, found in wired.items() if found} == {}
-    users = _graph().find_modules_that_directly_import("app.execution.venue_faults")
-    assert users == {"app.execution.paper", "app.execution.paper_reads"}
     assert not any(m == "tests" or m.startswith("tests.") for m in _graph().modules)
     assert not [name for name in Settings.model_fields if "fault" in name or "inject" in name]
 
 
+@pytest.mark.parametrize("path", ["execution/worker.py", "execution/paper.py"])
 @pytest.mark.parametrize(
     "source",
     [
         "PaperVenue(engine, faults=make())",
         "PaperVenue(engine, faults=settings.faults)",
+        "PaperVenue(engine, **options)",
         "venue._faults = Chaos()",
+        "faults = SimpleNamespace(at=a, alter=b)\nvenue._faults = faults",
+        "importlib.import_module('tests.execution.faults')",
         "class Chaos:\n def at(self, p): ...\n def alter(self, p, v): ...",
     ],
 )
-def test_the_injection_check_is_not_vacuous(source: str) -> None:
-    assert _fault_wiring(source)
+def test_the_injection_check_is_not_vacuous(path: str, source: str) -> None:
+    assert _fault_wiring(path, source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "setattr(venue, '_faults', x)",
+        "class Runner:\n def __init__(self, faults):\n  self._faults = faults",
+    ],
+)
+def test_other_modules_may_not_even_name_the_hook(source: str) -> None:
+    assert _fault_wiring("execution/worker.py", source)

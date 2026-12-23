@@ -151,7 +151,7 @@ def test_a_reservation_the_platform_did_not_make(desk: REnv) -> None:
     def lock(b: Balances) -> Balances:
         btc = b.of("BTC")
         moved = AssetBalance("BTC", free=btc.free - 4, locked=btc.locked + 4)
-        return Balances({**b.by_asset, "BTC": moved}, b.unreported)
+        return replace(b, by_asset={**b.by_asset, "BTC": moved})
 
     faults = Faults(answer={"balances": lock})
     seen = faulty(filled(desk), faults, lambda _, r: r.balances(LEGACY_ACCOUNT)).value.of("BTC")
@@ -179,12 +179,12 @@ def test_a_change_of_venue_condition(desk: REnv, condition: VenueCondition) -> N
     assert faulty(desk, faults, lambda _, r: r.venue_status()).value is condition
 
 
-def test_the_hook_survives_binding_to_a_connection(desk: REnv) -> None:
+def test_the_hook_survives_into_a_snapshot(desk: REnv) -> None:
     faults = Faults(answer={"venue_status": lambda _: VenueCondition.OFFLINE})
 
     async def step(venue: PaperVenue, reads: PaperReads) -> Any:
-        async with venue.engine.connect() as conn:
-            return await reads.on(conn).venue_status()
+        async with reads.snapshot() as (snapshot, _):
+            return await snapshot.venue_status()
 
     assert faulty(desk, faults, step).value is VenueCondition.OFFLINE
 

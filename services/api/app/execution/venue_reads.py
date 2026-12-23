@@ -78,11 +78,13 @@ class AssetBalance:
 
 @dataclass(frozen=True, slots=True)
 class Balances:
-    """``unreported`` names assets the account has dealt in whose balance the venue does
-    not give."""
+    """``complete`` is true only if the venue gives every asset the account holds.
+    ``unreported`` names the ones known to be missing: assets the account has dealt in. It
+    can be empty while the answer is still incomplete, before the first order for one."""
 
     by_asset: Mapping[str, AssetBalance]
     unreported: frozenset[str]
+    complete: bool
 
     def of(self, asset: str) -> AssetBalance:
         found = self.by_asset.get(asset)
@@ -170,7 +172,10 @@ class VenueReads(Protocol):
         self, account: VenueAccount, since: datetime
     ) -> Reading[tuple[ClosedOrder, ...]]:
         """Orders closed at or after ``since``, with all their fills, oldest first. An open
-        order is not here, even partly filled."""
+        order is not here, even partly filled.
+
+        A venue may show an order a little after the time it closed. A caller that reads on
+        from where it stopped must overlap the reads and drop what it has already seen."""
         ...
 
     async def fills(
