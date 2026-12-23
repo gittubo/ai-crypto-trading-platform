@@ -280,6 +280,36 @@ def test_a_buy_open_only_at_the_venue_keeps_the_drain_going(ready: REnv) -> None
         move(ready, "draining", "in_force")
 
 
+def test_a_recorded_fill_that_is_not_booked_keeps_the_drain_going(ready: REnv) -> None:
+    """Also when the venue no longer reports it."""
+    traded(ready)
+    apply(ready)
+    engage(ready)
+    copy_row(ready, "fills", "legacy", venue_fill_id="unknown to the venue")
+    with pytest.raises(PauseConflictError, match=r"1 fill\(s\) not booked"):
+        declare(ready)
+    with pytest.raises(DBAPIError, match=r"1 fill\(s\) of buys are not booked"):
+        move(ready, "draining", "in_force")
+
+
+def test_no_step_starts_from_another_state_than_the_accounts(ready: REnv) -> None:
+    """Else the drain could begin, or end, with no record of the pause being engaged."""
+    _run(lambda c: holds.hold(c, owner_of(ready), version_of(ready, 1), reason="x"), ready.url)
+    for old, new in (("engaged", "draining"), ("draining", "in_force")):
+        with pytest.raises(DBAPIError, match="is not allowed; the account is open"):
+            move(ready, old, new)
+    assert state(ready) == "open"
+
+
+def test_only_a_draining_pause_is_declared_in_force(ready: REnv) -> None:
+    with pytest.raises(PauseConflictError, match="the pause is open, not draining"):
+        declare(ready)
+    engage(ready)
+    assert declare(ready).state == "in_force"
+    with pytest.raises(PauseConflictError, match="the pause is in_force, not draining"):
+        declare(ready)
+
+
 # -- T104: raw SQL -----------------------------------------------------------------------------
 
 

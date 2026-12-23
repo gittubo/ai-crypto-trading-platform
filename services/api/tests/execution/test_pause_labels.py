@@ -5,6 +5,8 @@ the labels of T110.
 
 from __future__ import annotations
 
+import time
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -40,8 +42,12 @@ ENGAGE, DECLARE = f"{PAUSE}/engage", f"{PAUSE}/declare"
 
 
 def step(env: REnv, path: str, **over: Any) -> Any:
-    """One step, signed in. A sign-in and two steps use every code the server will take."""
-    return env.post(path, {"reason": "A17"} | fresh(env) | over)
+    """One step, signed in. A sign-in and two steps use every code the server will take. After
+    a sign-in just before a code changes, the last one is taken only once it has changed."""
+    creds = fresh(env)
+    while env.totp.timecode(datetime.now(UTC)) < env._used - 1:
+        time.sleep(0.1)
+    return env.post(path, {"reason": "A17"} | creds | over)
 
 
 def since(env: REnv) -> str:
