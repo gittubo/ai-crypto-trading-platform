@@ -97,6 +97,20 @@ PH-2 is not authorised.
 - **For the milestone that moves the reconciler and executor to `VenueReads`:** failure injection for external orders and fee assets reaches only the new reads, not the `ExecutionAdapter` methods those two still use.
 - **For PH-2 onwards:** migration 0038 refuses to drop its rows, so the shared test fixture clears that table before migrating a disposable database to empty.
 
+**Revision 1.43 (2026-12-23).** You approved **PH-1** on 2026-12-23 and then authorised **PH-2A only**, with PH-2 split into two gated parts and eleven resolutions where this plan's text did not fit the code. PH-3 still waits for both parts. PH-2B needs its own authorisation.
+- **PH-2A:** the account registry, account and profile columns, version binding and provenance, the legacy entry pause, the inert new account, owner actions and labels. **PH-2B:** per-account locks, account state, risk policy, venue book, reconciliation and order ids; the `conservative` and `atomic_oco` profiles; evidence segregation.
+- **M1.** Every existing strategy version binds to the legacy account, including versions that never traded. Reaching the new account needs a new strategy record and new backtests (A17-e).
+- **M2.** Engaging the pause is one-way until TP. The same re-authenticated action places an owner hold on every legacy version in a paper-trading state that has none. **Stricter than A17-c:** while the pause is engaged, draining or in force, legacy versions also cannot be promoted into a paper-trading state.
+- **M3.** The executor checks the pause before the database does. A paused buy that was never sent is withdrawn; one the venue confirms it never received is closed as `rejected / not_placed`. The paper venue refuses new legacy buys too. No buy the venue accepted is cancelled. The database refusal is the backstop.
+- **M4.** Code and schema roll back **together**, with the worker stopped: the new columns are mandatory, so reverted code could not record any order, protective stops included. The downgrade refuses unless Freeze Execution is engaged, every legacy version in a paper-trading state is held, and the new account has no rows. This replaces "leave the additive columns in place" in PH-2's rollback.
+- **M5.** Columns are added with the constant `legacy` and the default is then removed. No row is rewritten and no guard is disabled.
+- **M6.** `risk_checks`, which hold the reservations, carry `account_id` too (D-A2).
+- **M7.** The shared test fixture relabels its own versions as legacy, with the guard bypass tests already use. Existing raw test inserts gain the new columns. No assertion is weakened.
+- **M8.** PH-2 builds the enablement record and the database refuses every enablement; PH-4, PH-12 and PH-13 add the real conditions. Tests that need two active accounts use a test-only account.
+- **M9 (PH-2B).** Legacy client order ids and alert keys stay byte-identical; only the new account's are namespaced.
+- **M10 (PH-2B).** The venue book gets a cash record that starts empty, so the new account's buys are refused until PH-4.
+- **M11.** `GET /protection` reports `legacy_managed` for a legacy position and still shows what is held, covered and pending, and any doubt.
+
 In preparing this plan, before PH-0 was authorised (2026-12-21):
 - no application code, migration, test, ADR, `CLAUDE.md` or design document was changed;
 - no test or project check was run;
