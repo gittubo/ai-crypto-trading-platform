@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
@@ -156,6 +157,71 @@ def test_failures_are_indistinguishable(
     assert response.json() == {"detail": "invalid credentials"}
     assert SESSION_COOKIE not in response.headers.get("set-cookie", "")
     assert env.audit_actions()[-1] == "auth.login_failed"
+
+
+OTHER_DIGITS = str.maketrans(
+    "0123456789", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669"
+)
+LONE_SURROGATE = "\\ud800"  # as JSON: no UTF-8 text can hold it
+
+
+def _outcome(env: Env, path: str, headers: dict[str, str], **body: str) -> tuple[Any, ...]:
+    """What a caller sees, and what was counted and recorded."""
+    env.sql("UPDATE owner_credentials SET failed_attempts = 0, locked_until = NULL")
+    recorded = len(env.audit_actions())
+    raw = json.dumps(body).replace("SURROGATE", LONE_SURROGATE)
+    response = env.client.post(
+        path, content=raw, headers={"Content-Type": "application/json", **headers}
+    )
+    counted = env.sql("SELECT failed_attempts FROM owner_credentials").scalar_one()
+    seen = response.json()["detail"]
+    if response.status_code == 422:
+        seen = [(e["type"], e["loc"]) for e in seen]
+    return response.status_code, seen, counted, env.audit_actions()[recorded:]
+
+
+@pytest.mark.parametrize("name", ["other digits", "superscripts", "letters"])
+def test_a_malformed_code_says_nothing_about_the_password(env: Env, name: str) -> None:
+    """Regression: a six-digit code in non-ASCII digits crashed the check, but only once the
+    password was right: 500 against 401, neither counted nor recorded."""
+    code = {
+        "other digits": env.next_code().translate(OTHER_DIGITS),
+        "superscripts": "\u00b2" * 6,
+        "letters": "abcdef",
+    }[name]
+    right, wrong = (
+        _outcome(env, "/auth/login", {}, username=OWNER, password=p, totp_code=code)
+        for p in (PASSWORD, "wrong-password")
+    )
+    assert right == wrong
+    assert right[0] == 422  # refused before the password is looked at
+
+    headers = {CSRF_HEADER: env.login().json()["csrf_token"]}
+    right, wrong = (
+        _outcome(
+            env,
+            "/auth/password",
+            headers,
+            current_password=p,
+            new_password="another-long-password",
+            totp_code=code,
+        )
+        for p in (PASSWORD, "wrong-password")
+    )
+    assert right == wrong == (403, "re-authentication failed", 1, ["auth.reauth_failed"])
+
+
+def test_a_password_that_is_no_text_is_a_failed_attempt(env: Env) -> None:
+    headers = {CSRF_HEADER: env.login().json()["csrf_token"]}
+    found = _outcome(
+        env,
+        "/auth/password",
+        headers,
+        current_password="SURROGATE",
+        new_password="another-long-password",
+        totp_code=env.next_code(),
+    )
+    assert found == (403, "re-authentication failed", 1, ["auth.reauth_failed"])
 
 
 def test_totp_code_cannot_be_replayed(env: Env) -> None:

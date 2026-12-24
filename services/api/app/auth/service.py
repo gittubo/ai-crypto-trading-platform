@@ -220,7 +220,9 @@ async def change_owner_password(
 
 def _matching_totp_step(secret: str, code: str, now: datetime) -> int | None:
     """The time step whose code equals ``code`` within ±1 step of ``now``, else None."""
-    if not (len(code) == 6 and code.isdigit()):
+    # ASCII only: ``isdigit`` accepts other scripts, on which ``compare_digest`` raises. This
+    # runs only once the password is right, so an error here would give the password away.
+    if not (len(code) == 6 and code.isascii() and code.isdigit()):
         return None
     totp = pyotp.TOTP(secret)
     current = totp.timecode(now)
@@ -349,7 +351,7 @@ async def reauthentication_event(conn: AsyncConnection, principal_id: int) -> uu
 def _verify(password_hash: str, password: str) -> bool:
     try:
         return _hasher.verify(password_hash, password)
-    except (VerificationError, InvalidHashError):
+    except (VerificationError, InvalidHashError, UnicodeEncodeError):
         return False
 
 

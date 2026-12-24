@@ -29,7 +29,7 @@ log = get_logger(__name__)
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=100)
     password: str = Field(min_length=1, max_length=1024)
-    totp_code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+    totp_code: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
 
 
 class SessionResponse(BaseModel):
