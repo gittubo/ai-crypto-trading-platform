@@ -623,6 +623,8 @@ def test_the_migration_labels_existing_rows_and_is_reversible(ready: REnv) -> No
         assert rows() == before
         command.upgrade(cfg, "head")
         assert rows() == before and schema(engine) == found
+        exact = "SELECT count(*) FROM orders WHERE num_nonnulls(stop_price_raw, stop_tick) > 0"
+        assert ready.sql(exact).scalar_one() == 0
         for table in LABELLED:
             labels = ready.sql(
                 f"SELECT DISTINCT venue_profile, profile_version FROM {table}"  # noqa: S608

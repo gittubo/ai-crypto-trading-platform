@@ -105,12 +105,12 @@ class ProtectionPlan:
 
 
 @dataclass(frozen=True)
-class Unrepresentable:
-    """The approved stop distance has no price at the venue's tick (design §6)."""
+class Unplaceable:
+    """Why no stop can be placed under the venue's rules. Nothing else is tried."""
 
-    entry: Decimal
-    raw: Decimal
-    tick: Decimal
+    key: str
+    subject: str
+    detail: str
 
 
 class WrongAccountError(NotExecutableError):
@@ -138,6 +138,8 @@ REJECTED_KEY: Final = "protection:rejected:{venue}:{instrument}"
 UNVERIFIED_KEY: Final = "protection:unverified:{venue}:{instrument}"
 # The approved distance has no price at the venue's tick (design §6): nothing is placed.
 UNREPRESENTABLE_KEY: Final = "protection:stop_unrepresentable:{venue}:{instrument}"
+# All that is held is less than the venue's size step, so it takes no stop for it.
+BELOW_STEP_KEY: Final = "protection:below_size_step:{venue}:{instrument}"
 _ACKNOWLEDGED: Final = (OrderState.OPEN, OrderState.PARTIALLY_FILLED)
 
 
@@ -615,7 +617,7 @@ class Executor:
             held, offered = await _coverage(conn, entry.account_id, instrument)
             plan = None
             if entry.local.filled_quantity > 0 and held > offered:
-                plan = await self._protection_plan(conn, entry, held, existing, now)
+                plan = await self._protection_plan(conn, entry, held, offered, existing, now)
             refused_before = await _open_alert(conn, self._key(REJECTED_KEY, instrument))
         sent = []
         for order in existing:
@@ -632,9 +634,9 @@ class Executor:
             )
         gate = await ensure_trading_allowed(self.engine, "protect")  # before recording
         await self._venue_agrees(instrument, held)
-        if isinstance(plan, Unrepresentable):
-            await self._raise_unrepresentable(instrument, plan)
-            raise NotExecutableError(f"{instrument} is not protected: stop_unrepresentable")
+        if isinstance(plan, Unplaceable):
+            await self._raise_unplaceable(instrument, plan)
+            raise NotExecutableError(f"{instrument} is not protected: {plan.detail}")
         recorded = await self._record_protection(
             entry,
             plan=plan if gate.halt is None else replace(plan, take_profit=None),
@@ -651,12 +653,14 @@ class Executor:
         conn: AsyncConnection,
         entry: StoredOrder,
         held: Decimal,
+        offered: Decimal,
         existing: list[StoredOrder],
         now: datetime,
-    ) -> ProtectionPlan | Unrepresentable | None:
+    ) -> ProtectionPlan | Unplaceable | None:
         """The approved stop price, and the take profit if this is the entry's first
         protection and the entry is done; None until the account has applied every fill
-        (the position is not confirmed until then)."""
+        (the position is not confirmed until then), or when what is left beside a working
+        sell is less than the venue can sell."""
         instrument = entry.request.instrument
         state = await account_state(conn, entry.account_id)
         position = next((p for p in state.positions if p.instrument == instrument), None)
@@ -690,24 +694,33 @@ class Executor:
         raw, tick = position.stop_price_raw, rules.price_increment
         if raw is None:
             raise NotExecutableError(f"the position in {instrument} has no exact stop price")
+        if floor_to(held - offered, rules.size_increment) <= 0:
+            if offered > 0:
+                return None
+            return Unplaceable(
+                BELOW_STEP_KEY,
+                f"{instrument}: what is held is too small for a stop",
+                f"below_size_step: {held} is held and the venue sells in steps of "
+                f"{rules.size_increment}. The position has no stop",
+            )
         stop = protective_stop(position.entry_price, raw, tick).price
         if stop is None:
-            return Unrepresentable(position.entry_price, raw, tick)
+            return Unplaceable(
+                UNREPRESENTABLE_KEY,
+                f"{instrument}: the approved stop cannot be placed",
+                f"stop_unrepresentable: the approved stop is {raw} for an entry at "
+                f"{position.entry_price}, and at a tick of {tick} the next price up is not below "
+                f"the entry. No other price is used; {held - offered} of the {held} held has no "
+                "stop",
+            )
         return ProtectionPlan(stop, take_profit, raw, tick, rules.size_increment)
 
-    async def _raise_unrepresentable(self, instrument: str, found: Unrepresentable) -> None:
-        """Once while the alert is open: no later pass can find a price either."""
+    async def _raise_unplaceable(self, instrument: str, found: Unplaceable) -> None:
+        """Once while the alert is open: the next pass can place nothing either."""
         async with self.engine.connect() as conn:
-            if await _open_alert(conn, self._key(UNREPRESENTABLE_KEY, instrument)):
+            if await _open_alert(conn, self._key(found.key, instrument)):
                 return
-        await self._raise_protection_failed(
-            UNREPRESENTABLE_KEY,
-            instrument,
-            f"{instrument}: the approved stop cannot be placed",
-            f"stop_unrepresentable: the approved stop is {found.raw} for an entry at "
-            f"{found.entry}, and at a tick of {found.tick} the next price up is not below the "
-            "entry. No other price is used; the position has no stop",
-        )
+        await self._raise_protection_failed(found.key, instrument, found.subject, found.detail)
 
     def _key(self, pattern: str, instrument: str) -> str:
         return _key_for(pattern, self.adapter.account_id, self.adapter.name, instrument)
@@ -1362,6 +1375,7 @@ async def protection_report(conn: AsyncConnection, venue: str) -> list[Protectio
                 _key_for(REJECTED_KEY, account_id, venue, instrument),
                 _key_for(UNVERIFIED_KEY, account_id, venue, instrument),
                 _key_for(UNREPRESENTABLE_KEY, account_id, venue, instrument),
+                _key_for(BELOW_STEP_KEY, account_id, venue, instrument),
             )
             if a.dedupe_key in keys:
                 failed.setdefault(position, f"protection_failed: {a.subject}")

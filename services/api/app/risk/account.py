@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Final
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import AfterValidator, Field, PlainSerializer, ValidationError, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
@@ -39,6 +39,23 @@ Price = Annotated[Dec, Field(gt=0, le=MAX_NOTIONAL), _at_most_places(18)]
 Quantity = Annotated[Dec, Field(gt=0, le=MAX_NOTIONAL), _at_most_places(18)]
 
 
+def _exact(value: Decimal) -> Decimal:
+    """``value`` without trailing zeros, but with every other digit. ``Dec`` keeps 28, which
+    could round an exact stop price down."""
+    if not value.is_finite():
+        raise ValueError("must be a finite number")
+    digits = format(value, "f")
+    return Decimal(digits.rstrip("0").rstrip(".") if "." in digits else digits)
+
+
+ExactPrice = Annotated[
+    Decimal,
+    AfterValidator(_exact),
+    PlainSerializer(lambda d: format(d, "f"), return_type=str, when_used="json"),
+    Field(gt=0, le=MAX_NOTIONAL),
+]
+
+
 class AccountConflictError(Exception):
     """The deposit does not fit the account as it stands."""
 
@@ -48,14 +65,16 @@ class Position(_Model):
 
     A position of a ``protective_halt`` account carries ``stop_price_raw``, its exact stop
     before rounding to the tick, and has no ``stop_price`` when the approved distance cannot
-    be represented (design §6). A legacy position always has a stop price and no raw one."""
+    be represented (design §6). ``stop_price`` is the one booked with the fill: if the venue's
+    tick grows afterwards, protection finds that and blocks entries, and this stays. A legacy
+    position always has a stop price and no raw one."""
 
     instrument: Instrument
     quantity: Quantity
     entry_price: Price
     stop_price: Price | None = None
     mark_price: Price
-    stop_price_raw: Annotated[Dec, Field(gt=0, le=MAX_NOTIONAL)] | None = None
+    stop_price_raw: ExactPrice | None = None
 
     @model_validator(mode="after")
     def _has_a_stop(self) -> Position:

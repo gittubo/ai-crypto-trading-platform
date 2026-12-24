@@ -18,11 +18,11 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.execution.accounting import Applied, apply_fill
+from app.execution.accounting import Applied, apply_fill, apply_fills
 from app.execution.executor import protection_report
 from app.execution.paper import PaperVenue
 from app.execution.stops import protective_stop, raise_to_minimum, raw_stop
-from app.risk import alerts
+from app.risk import alerts, kill_switch
 from app.risk.account import Position
 from tests.auth.test_auth_api import _run
 from tests.conftest import TEST_DATABASE_URL, alembic_config, migrate_to_empty, requires_db
@@ -134,6 +134,16 @@ def test_the_arithmetic_is_exact_however_long_the_figures_are() -> None:
     assert many.price == D("12345678901234567890.000000000001")
 
 
+def test_the_exact_price_is_kept_whole_through_the_account() -> None:
+    """Booked, written and read back with every digit, so that it rounds to the same stop."""
+    entry, distance, tick = "1.000000000001", "0.0000000000999999999999", D("1e-13")
+    (held,) = booked(entry, distance, str(tick)).positions
+    read = Position.model_validate_json(held.model_dump_json())
+    assert read == held and read.stop_price_raw == raw_stop(D(entry), D(distance))
+    assert read.stop_price_raw is not None
+    assert protective_stop(read.entry_price, read.stop_price_raw, tick).price == held.stop_price
+
+
 @pytest.mark.parametrize("bad", [("0", "5"), ("-1", "5"), ("100", "0"), ("100", "100")])
 def test_an_impossible_distance_is_refused(bad: tuple[str, str]) -> None:
     with pytest.raises(ValueError, match="no stop"):
@@ -195,6 +205,25 @@ def test_a_position_without_a_stop_price_is_wholly_at_risk() -> None:
     assert p.stop_price is None and p.open_risk == p.value  # nothing limits its loss
     (q,) = booked("100", "5", "0.01").positions
     assert q.open_risk == 5
+
+
+def test_a_second_buy_and_a_part_sale_keep_the_exact_price() -> None:
+    (first,) = booked("100", "0.50", "1").positions
+    assert first.stop_price is None
+
+    def then(side: str, quantity: str) -> Position:
+        (after,) = apply_fill(
+            state("1000", first),
+            lf(side, quantity, "101", fid=2),
+            stop_distance_pct=D("0.50") if side == "buy" else None,
+            tick=D(1),
+            accounting_model="protective_halt",
+        ).positions
+        return after
+
+    sold, more = then("sell", "0.5"), then("buy", "1")  # 100.5 on average
+    assert (sold.quantity, sold.stop_price, sold.stop_price_raw) == (D("0.5"), None, D("99.5"))
+    assert (more.quantity, more.stop_price, more.stop_price_raw) == (D(2), D(100), D("99.9975"))
 
 
 def test_a_position_with_neither_price_does_not_load() -> None:
@@ -331,6 +360,7 @@ def test_an_unrepresentable_stop_is_never_placed_and_blocks_entries(approved: RE
 
     cycle(approved, FILLED_AT + MINUTE)
     (again,) = failures(approved)
+    assert "4.1171 of the 4.1171 held has no stop" in alert.detail
     assert again.occurrences == 1 and book(approved, SECOND) == [("decision", "filled")]
     audited = approved.sql(
         "SELECT count(*) FROM audit_events WHERE action = 'execution.protection_failed'"
@@ -340,6 +370,34 @@ def test_an_unrepresentable_stop_is_never_placed_and_blocks_entries(approved: RE
     (shown,) = [p for p in found if p.account_id == SECOND]
     assert shown.status != "protected" and shown.covered == 0
     assert "the approved stop cannot be placed" in str(shown.doubt)
+
+
+@db
+def test_no_entry_may_go_while_a_stop_cannot_be_placed(approved: REnv) -> None:
+    bought(approved)
+    ruled(approved, "price_increment", "75")
+    cycle(approved, FILLED_AT)
+
+    async def go(engine: AsyncEngine) -> None:
+        with pytest.raises(kill_switch.TradingHaltedError):
+            await kill_switch.ensure_trading_allowed(engine, "entry")
+        assert (await kill_switch.ensure_trading_allowed(engine, "reduce")).halt is not None
+
+    on_engine(approved, go)
+
+
+@db
+def test_a_tick_that_grows_after_booking_is_found_when_a_stop_is_needed(holding: REnv) -> None:
+    """The alert blocks entries. The booked stop price stays in the account, so its risk
+    figure still counts the booked distance (a recorded limit, plan revision 1.46)."""
+    ruled(holding, "price_increment", "75")
+    without_stops(holding)
+    cycle(holding, FILLED_AT + MINUTE)
+    (alert,) = failures(holding)
+    assert alert.halts and "stop_unrepresentable" in alert.dedupe_key
+    assert [s.state for s in stops(holding, SECOND)] == ["cancelled"]
+    (held,) = balance(holding, SECOND).positions
+    assert held.stop_price is not None and held.open_risk < held.value
 
 
 @db
@@ -376,12 +434,28 @@ def test_a_position_without_a_stop_can_be_valued_and_sold(approved: REnv) -> Non
     bought(approved)
     ruled(approved, "price_increment", "75")
     cycle(approved, FILLED_AT)
-    ruled(approved, "price_increment", "0.01")
     bars(approved, m5(FIRST_BAR + timedelta(minutes=5), "102"))
+    later = FILLED_AT + timedelta(minutes=5)
+    cycle(approved, later)
     (held,) = balance(approved, SECOND).positions
-    assert held.stop_price is None and held.open_risk == held.value
-    result = check(approved, close_intent(approved, decide(approved, 1), 3), now=FILLED_AT + MINUTE)
+    assert held.mark_price == 102 and held.stop_price is None and held.open_risk == held.value
+    result = check(approved, close_intent(approved, decide(approved, 1), 3), now=later)
     assert result.outcome == "approved" and result.quantity == held.quantity, result.failures
+    cycle(approved, later + MINUTE)
+    ruled(approved, "price_increment", "0.01")  # at 75 the sale's own price would be 75
+    bars(approved, *(m5(FIRST_BAR + timedelta(minutes=n), "102") for n in (10, 15)))
+    done = FILLED_AT + timedelta(minutes=16)
+
+    async def go(engine: AsyncEngine) -> None:  # without the monitor: the test exits under
+        await PaperVenue(engine, SECOND, now=Clock(done)).match()  # another version's name
+        (sale,) = approved.sql(
+            "SELECT client_order_id FROM orders WHERE side = 'sell' AND account_id = 'second'"
+        ).scalars()
+        await desk(engine, SECOND, done).executor.sync(sale)
+
+    on_engine(approved, go)
+    assert _run(lambda c: apply_fills(c, SECOND), approved.url) == 1
+    assert balance(approved, SECOND).positions == []
 
 
 # -- T40: the quantity -------------------------------------------------------------------------
@@ -397,16 +471,27 @@ def test_the_quantity_rounds_down_to_the_venues_step(approved: REnv) -> None:
     assert stop.quantity % D("0.7") == 0 and 0 < held.quantity - stop.quantity < D("0.7")
     cycle(approved, FILLED_AT + MINUTE)
     assert len(stops(approved, SECOND)) == 1  # the rest is less than the venue can sell
+    ruled(approved, "price_increment", "75")  # nor is it a failure when no price fits it
+    cycle(approved, FILLED_AT + 2 * MINUTE)
+    assert len(stops(approved, SECOND)) == 1 and failures(approved) == []
     (old,) = stops(approved, LEGACY)
     assert old.quantity == balance(approved, LEGACY).positions[0].quantity  # as before
 
 
 @db
-def test_less_than_one_step_places_nothing(approved: REnv) -> None:
+def test_a_holding_under_one_step_is_reported_and_blocks_entries(approved: REnv) -> None:
     bought(approved)
     ruled(approved, "size_increment", "1000000")
-    cycle(approved, FILLED_AT)
+    report = cycle(approved, FILLED_AT)
     assert stops(approved, SECOND) == [] and len(stops(approved, LEGACY)) == 1
+    assert any("below_size_step" in s for s in report.skipped)
+    (alert,) = failures(approved)
+    assert alert.halts and SECOND in alert.dedupe_key and "below_size_step" in alert.dedupe_key
+    cycle(approved, FILLED_AT + MINUTE)
+    assert len(failures(approved)) == 1
+    found = _run(lambda c: protection_report(c, "paper"), approved.url)
+    (shown,) = [p for p in found if p.account_id == SECOND]
+    assert "too small for a stop" in str(shown.doubt)
 
 
 # -- the database ------------------------------------------------------------------------------
@@ -475,6 +560,28 @@ def test_no_snapshot_moves_an_exact_stop(holding: REnv, seen: str) -> None:
         "FROM paper_account_snapshots WHERE account_id = 'second' ORDER BY id DESC LIMIT 1) q"
     )
     assert same.scalar_one() is False
+
+
+@db
+@pytest.mark.parametrize("change", ["dropped", "changed", "null"])
+def test_a_mark_that_moves_an_exact_stop_is_refused(holding: REnv, change: str) -> None:
+    def mark(positions: str) -> None:
+        holding.sql(
+            "INSERT INTO paper_account_snapshots (account_id, quote_currency, cash, equity, "  # noqa: S608
+            "high_water_mark, positions, as_of, source, note, principal_id) SELECT account_id, "
+            f"quote_currency, cash, equity, high_water_mark, {positions}, as_of, 'mark', 'x', "
+            "(SELECT id FROM principals WHERE kind = 'system' ORDER BY id LIMIT 1) AS by "
+            "FROM paper_account_snapshots WHERE account_id = 'second' ORDER BY id DESC LIMIT 1"
+        )
+
+    moved = {
+        "dropped": "positions #- '{0,stop_price_raw}'",
+        "changed": "jsonb_set(positions, '{0,stop_price_raw}', '\"1\"')",
+        "null": "jsonb_set(positions, '{0,stop_price_raw}', 'null')",
+    }
+    with pytest.raises(DBAPIError, match="a mark changes prices only"):
+        mark(moved[change])
+    mark("positions")  # the control
 
 
 # -- the migration (T98) -----------------------------------------------------------------------
