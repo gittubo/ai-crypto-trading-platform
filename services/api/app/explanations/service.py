@@ -21,7 +21,7 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Final
 
 from pydantic import BaseModel, Field
@@ -211,10 +211,11 @@ IDENTITY_FIELDS: Final = frozenset(
 )
 
 _VALUE = re.compile(r"-?(\d+(?:\.\d+)?)")
-_STATED = re.compile(r"(?<![\w.])\d+(?:,\d{3})*(?:\.\d+)?")
+# Every digit of an explanation is read, also after a letter or a bare decimal point.
+_STATED = re.compile(r"(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?")
 # In stored prose a number may carry a unit ("15m", "2R") but not more digits after it: a
 # hash or build id quoted in a text is not a number. Possessive, so no part of one matches.
-_IN_TEXT = re.compile(r"(?<![\w.])(\d++(?:,\d{3})*+(?:\.\d++)?+)[^\W\d_]*+(?!\w)")
+_IN_TEXT = re.compile(r"(?<![\w.])(\d++(?:,\d{3})*+(?:\.\d++)?+|\.\d++)[^\W\d_]*+(?!\w)")
 # A date, a time of day, or both. The zone is captured so that one we cannot compare with
 # the data's UTC times is refused instead of ignored.
 _TIME = r"\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?"
@@ -230,8 +231,13 @@ _UTC: Final = frozenset({"", "Z", "UTC", "+00:00", "+0000"})
 Moment = tuple[str | None, str | None]  # date and time of day, each as far as it was stated
 
 
-def _number(token: str) -> Decimal:
-    return Decimal(token.replace(",", "")).normalize()
+def _number(token: str) -> Decimal | None:
+    """The exact value of a matched token, never rounded (to 0, say); None, which is never
+    known, if its exponent is out of range."""
+    try:
+        return Decimal(token.replace(",", ""))
+    except InvalidOperation:
+        return None
 
 
 def _moment(match: re.Match[str]) -> Moment | None:
@@ -286,12 +292,13 @@ def _known(
     for name, value in fields:
         if name in NUMBER_FIELDS:
             if match := _VALUE.fullmatch(str(value)):
-                numbers.add(_number(match[1]))
+                numbers.add(Decimal(match[1]))
         elif isinstance(value, str) and name in TEXT_FIELDS | TIME_FIELDS:
             prose = _without_symbols(value, symbols)
             moments |= {m for m in map(_moment, _MOMENT.finditer(prose)) if m is not None}
             if name in TEXT_FIELDS:
-                numbers |= {_number(t) for t in _IN_TEXT.findall(_MOMENT.sub(" ", prose))}
+                tokens = _IN_TEXT.findall(_MOMENT.sub(" ", prose))
+                numbers |= {n for n in map(_number, tokens) if n is not None}
     return numbers, moments
 
 

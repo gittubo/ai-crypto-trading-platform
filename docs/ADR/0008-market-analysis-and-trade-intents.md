@@ -185,6 +185,8 @@ packages execution may not reach, and is forbidden to `app.decisions` by contrac
   Numbers count only from fields that state one: numeric fields, and numbers written in
   prose such as the thesis or the detail. Digits in hashes, ids, versions and instrument
   symbols do not, and a field the check does not list states nothing (it fails closed).
+  In the explanation every digit is read, however the number is spelled (".55", "x55",
+  "1e5"); a full stop directly before a digit is read as a decimal point.
   Dates and times count as wholes, never as loose digits: an explanation may quote a UTC
   timestamp of the data, or only its date or its time of day, but minute 55 does not make
   "55%" known, and a time the data does not contain is refused.

@@ -222,7 +222,7 @@ SOURCES: dict[str, Any] = {
         "unclassified": "63",
     },
     "spec": {
-        "summary": "Hold at most 30 bars; tested since 2021-03-04.",
+        "summary": "Hold at most 30 bars; wait for .75 ATR; tested since 2021-03-04.",
         "exit": {"stop_loss": {"percent": "2.25"}},
         "entry": {"right": {"kind": "const", "value": "-70"}, "left": {"period": 14}},
     },
@@ -242,6 +242,9 @@ SOURCES: dict[str, Any] = {
         "Bar at 6:45 on 2026-12-23.",
         "The gap runs from 2026-12-20 03:30 to 2026-12-20 04:15.",
         "Tested since 2021-03-04.",
+        "Wait for .75 ATR, that is 0.75.",
+        "SMA20 is above SMA50.",
+        "The reference is 1.2345e3.",
     ],
 )
 def test_numbers_and_times_the_data_states_may_be_quoted(text: str) -> None:
@@ -271,6 +274,21 @@ def test_numbers_and_times_the_data_states_may_be_quoted(text: str) -> None:
         ("Bar at 6:45 pm.", "6:45 pm"),
         ("Bar at 6:45pm.", "6:45pm"),
         ("Between 06:45-07:55.", "07:55"),
+        # Every digit is read, however the number is spelled.
+        ("It wins .55 of the time.", ".55"),
+        ("It wins .5 of the time.", ".5"),
+        ("It wins (.55) of the time.", ".55"),
+        ("It wins -.55 of the time.", ".55"),
+        ("It wins x55 of the time.", "55"),
+        ("It wins p_55 of the time.", "55"),
+        ("It wins x.55 of the time.", ".55"),
+        ("It returns USD55.5 a day.", "55.5"),
+        ("It returns 1e5 dollars.", "1e5"),
+        ("It returns 1E+5 dollars.", "1E+5"),
+        ("It returns 1e9999999999999999999 dollars.", "1e9999999999999999999"),
+        ("It returns 1e-9999999 dollars.", "1e-9999999"),  # tiny, but not zero
+        # Without a space, a full stop reads as a decimal point: 0.20, not 20.
+        ("The average is short.20 bars.", ".20"),
     ],
 )
 def test_identifiers_parts_of_times_and_wrong_times_are_refused(text: str, refused: str) -> None:
