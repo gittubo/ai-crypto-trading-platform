@@ -31,7 +31,7 @@ new one.
 | `stop_gapped` | no (warning) | A stop filled below its stop price |
 | `ledger_freeze` | **no**, although critical | A balance of a `protective_halt` account is not explained by its asset ledger |
 | `ledger_unchecked` | **no**, although critical | The asset ledger could not be compared with the venue at all; only the exception type is recorded |
-| `snapshot_inconclusive` | no (warning) | Ten balance checks in a row found the venue moving while it was read |
+| `snapshot_inconclusive` | no (warning) | Ten balance checks in a row were inconclusive: the venue moved while it was read, or did not show an order of ours |
 
 A halting alert stops every new order through the same gate as the kill switch until the
 owner acknowledges it. Positions and working orders are left as they are. While the only
@@ -158,8 +158,11 @@ The balance that the risk limits read does not follow steps 3 and 4 yet (PH-5).
 
 ### `ledger_unchecked`
 
-The venue's balances were missing, incomplete or contradictory, or the database failed. The
-account opens nothing new in such a pass, though its stops are still placed. Nothing is known
+The balances, fills or transfers the ledger is compared with were missing, incomplete or
+contradictory, or the database failed during the comparison. The account opens nothing new in
+such a pass, not even a buy that was lost on its way to the venue, though its stops are still
+placed. A venue that does not answer at all usually fails the orders and holdings check first:
+that raises `reconciliation_failed`, which halts every account. Nothing is known
 to be wrong with the money. Check the venue's status, then `GET /risk/asset-ledger/{account}`:
 `conclusive` is false while it lasts, and freezes already open still show.
 
@@ -167,7 +170,9 @@ to be wrong with the money. Check the venue's status, then `GET /risk/asset-ledg
 
 Not possible at the paper venue, which is read as of one moment. At a venue without that, a
 check that saw it move says nothing, and is tried again in the next pass. Ten in a row mean
-that the balances have not been checked for ten passes: look for the activity that never stops.
+that the balances have not been checked for ten passes. The alert gives the last cause: if the
+venue moved, look for the activity that never stops; if it does not show an order it is working,
+look that order up at the venue, because no difference is found until it is shown.
 
 ## Acknowledging
 

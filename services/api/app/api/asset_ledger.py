@@ -15,6 +15,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -60,15 +61,26 @@ Amount = Annotated[
     BeforeValidator(_exact),
     Field(max_digits=60, decimal_places=40, allow_inf_nan=False),
 ]
+
+
+def _storable(value: str) -> str:
+    """PostgreSQL text holds no NUL. Said here, where it is a bad request, not a failure."""
+    if "\x00" in value:
+        raise ValueError("a NUL character cannot be stored")
+    return value
+
+
 Reason = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=asset_ledger.MAX_REASON),
+    AfterValidator(_storable),
 ]
 Evidence = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=asset_ledger.MAX_EVIDENCE),
+    AfterValidator(_storable),
 ]
-Ref = Annotated[str, StringConstraints(min_length=1, max_length=200)]
+Ref = Annotated[str, StringConstraints(min_length=1, max_length=200), AfterValidator(_storable)]
 
 
 class ActionIn(BaseModel):

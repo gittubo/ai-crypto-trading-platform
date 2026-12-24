@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.auth.service import Principal, Scope
 from app.core import accounts
 from app.execution import asset_ledger
+from app.execution.adapter import OrderOutcomeUnknownError
 from app.execution.asset_ledger import Checked, LedgerConflictError, NoLedgerError
 from app.execution.cycle import ExecutionCycle
 from app.execution.ledger_identity import legs
@@ -294,6 +295,35 @@ def test_an_unchecked_ledger_stops_new_orders_in_its_own_account_only(approved: 
     broken_cycle(FILLED_AT)
     for account_id in (LEGACY, SECOND):
         assert [p for p, _ in book(approved, account_id)] == ["decision", "stop"]
+
+
+class Lost(Lying):
+    """A venue that never gets the order, and does not say so."""
+
+    async def place(self, request: Any) -> Any:
+        raise OrderOutcomeUnknownError("timeout")
+
+
+def test_a_lost_buy_is_not_sent_again_before_the_ledger_is_checked(approved: REnv) -> None:
+    def cycled(adapter: Any = None, balances: Any = None) -> None:
+        async def go(engine: AsyncEngine) -> None:
+            d = desk(engine, SECOND, CHECK_AT, *([adapter] if adapter else []))
+            if balances is not None:
+                d.reads = reads(engine, balances)
+            await ExecutionCycle([d]).run()
+
+        on_engine(approved, go)
+
+    at_venue = "SELECT count(*) FROM paper_venue_orders"
+    cycled(Lost(None))  # type: ignore[arg-type]
+    assert book(approved, SECOND) == [("decision", "unknown")]
+    with pytest.raises(BalanceNotReportedError):
+        cycled(balances=unread())
+    assert book(approved, SECOND) == [("decision", "unknown")]
+    assert approved.sql(at_venue).scalar_one() == 0
+    cycled()  # checked, so it goes out in the same pass
+    assert book(approved, SECOND) == [("decision", "open")]
+    assert approved.sql(at_venue).scalar_one() == 1
 
 
 class Racing(Lying):
@@ -1148,6 +1178,9 @@ def test_the_owner_resolves_a_console_trade_over_the_api(two: REnv) -> None:
         {"x": 1},
         {"amount": 0.1},
         {"amount": True},
+        {"evidence": "a\x00b"},
+        {"reason": "a\x00b"},
+        {"venue_transfer": "a\x00b"},
     ],
 )
 def test_a_malformed_movement_is_refused_without_echoing_credentials(

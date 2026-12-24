@@ -1042,8 +1042,9 @@ class Executor:
                     f"protective order {order.client_order_id} is still {order.state.value}"
                 )
 
-    async def sync(self, client_order_id: str) -> StoredOrder:
-        """Reconcile one order with the venue. Never sends again without a lookup first."""
+    async def sync(self, client_order_id: str, *, resend_buys: bool = True) -> StoredOrder:
+        """Reconcile one order with the venue. Never sends again without a lookup first.
+        Without ``resend_buys``, a buy the venue does not have is left as it is."""
         require_paper(self.adapter, self.mode)
         async with self.engine.connect() as conn:
             order = await get_order(conn, client_order_id)
@@ -1067,6 +1068,12 @@ class Executor:
                 and (placed := await self._placed_since(order)) is not None
             ):
                 return placed
+            if (
+                retry.state is OrderState.PENDING_SUBMIT
+                and order.request.side == "buy"
+                and not resend_buys
+            ):
+                return order
             async with self.engine.begin() as conn:
                 order = await _save(conn, order, retry, event="not_at_venue", at=self.now())
             if retry.state is OrderState.PENDING_SUBMIT:

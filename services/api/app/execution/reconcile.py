@@ -47,6 +47,7 @@ from app.execution.adapter import require_paper
 from app.execution.asset_ledger import Checked, check
 from app.execution.executor import ConcurrentOrderUpdateError, Executor
 from app.execution.orders import ReconciliationMismatchError
+from app.execution.types import OrderState
 from app.execution.venue_reads import VenueReads
 from app.risk import alerts
 from app.risk.kill_switch import TradingHaltedError
@@ -126,6 +127,7 @@ class Reconciler:
         self.reads = reads
         self.grace = grace
         self._by_asset = False
+        self._unsent: set[str] = set()  # buys that wait for the ledger to be checked
 
     @property
     def _venue(self) -> str:
@@ -140,6 +142,7 @@ class Reconciler:
         that could not be checked is reported in ``unchecked`` instead: the pass itself is good,
         so stops may still be placed, and the caller opens nothing new in the account."""
         require_paper(self.executor.adapter, self.executor.mode)
+        self._unsent.clear()
         try:
             async with self.executor.engine.connect() as conn:
                 model = await accounts.accounting_model(conn, self._account)
@@ -158,6 +161,11 @@ class Reconciler:
         findings = list({f.dedupe_key: f for f in found}.values())
         ids = await self._raise(findings)
         ledger, unchecked = await self._check_ledger() if self._by_asset else (None, None)
+        if unchecked is None and self._unsent:
+            late: list[Finding] = []
+            await self._sync_each(sorted(self._unsent), late, resend_buys=True)
+            findings += late
+            ids += await self._raise(late)
         log.info("reconciled", synced=synced, findings=len(findings))
         return Report(synced, tuple(findings), ids, ledger, unchecked)
 
@@ -214,9 +222,22 @@ class Reconciler:
                     },
                 )
             ]
+        await self._sync_each(cids, findings, resend_buys=not self._by_asset)
+        return len(cids)
+
+    async def _sync_each(
+        self, cids: list[str], findings: list[Finding], *, resend_buys: bool
+    ) -> None:
+        """An account with a ledger sends no buy again before its ledger has been checked: it
+        would open something in a pass that opens nothing."""
         for cid in cids:
             try:
-                await self.executor.sync(cid)
+                order = await self.executor.sync(cid, resend_buys=resend_buys)
+                if not resend_buys and order.state in (
+                    OrderState.UNKNOWN,
+                    OrderState.PENDING_SUBMIT,
+                ):
+                    self._unsent.add(cid)
             except ReconciliationMismatchError as exc:
                 findings.append(
                     Finding(
@@ -230,7 +251,6 @@ class Reconciler:
                 pass  # another worker moved it; the next pass sees where it went
             except TradingHaltedError:
                 pass  # a re-send after a confirmed lookup waits for trading to resume
-        return len(cids)
 
     async def _unknown_venue_orders(self) -> list[Finding]:
         working = await self.executor.adapter.open_orders()

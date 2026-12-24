@@ -76,7 +76,8 @@ class NoLedgerError(LookupError):
 
 
 class InconclusiveError(Exception):
-    """The venue moved while it was being read, so nothing can be concluded (A15)."""
+    """The venue moved while it was being read, or does not yet show an order of ours, so
+    nothing can be concluded (A15)."""
 
 
 @runtime_checkable
@@ -324,7 +325,7 @@ async def check(
         await accounts.lock(conn, "asset_ledger", account_id)
         try:
             findings = (await look(engine, reads, account_id)).findings
-        except InconclusiveError:
+        except InconclusiveError as exc:
             in_a_row = await _record(conn, account_id, "inconclusive")
             if in_a_row % INCONCLUSIVE_LIMIT == 0:
                 await alerts.raise_alert(
@@ -332,7 +333,7 @@ async def check(
                     await system_principal(conn),
                     kind="snapshot_inconclusive",
                     subject=accounts.about(account_id, "the venue cannot be read consistently"),
-                    detail=f"{in_a_row} checks of the balances in a row found the venue moving",
+                    detail=f"{in_a_row} balance checks in a row were inconclusive; last: {exc}",
                     dedupe_key=accounts.scoped(account_id, "ledger:inconclusive"),
                     now=now,
                 )
