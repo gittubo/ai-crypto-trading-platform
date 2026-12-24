@@ -28,7 +28,7 @@ manage them. The `unprotected_position` alert still fires when a stop is missing
 
 1. The release with migrations `0039` and `0040` is deployed and the worker is running. Stop
    the worker and the API before migrating: the migration locks every trading table.
-   The same holds for `0041` to `0043`, for a second reason: from `0041` the locks are per
+   The same holds for `0041` to `0044`, for a second reason: from `0041` the locks are per
    account, so a process of the older release does not wait for one of the newer, and both
    could approve against the same risk limit. Stop every old process first, migrate, then start
    the new release. To go back, stop everything and take code and schema back together.

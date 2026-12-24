@@ -467,7 +467,7 @@ export default function RiskPage() {
                       <td>{p.instrument}</td>
                       <td>{p.quantity}</td>
                       <td>{p.entry_price}</td>
-                      <td>{p.stop_price}</td>
+                      <td>{p.stop_price ?? "none"}</td>
                       <td>{p.mark_price}</td>
                     </tr>
                   ))}

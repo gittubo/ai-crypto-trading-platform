@@ -44,13 +44,24 @@ class AccountConflictError(Exception):
 
 
 class Position(_Model):
-    """An open long spot position, valued at ``mark_price``."""
+    """An open long spot position, valued at ``mark_price``.
+
+    A position of a ``protective_halt`` account carries ``stop_price_raw``, its exact stop
+    before rounding to the tick, and has no ``stop_price`` when the approved distance cannot
+    be represented (design §6). A legacy position always has a stop price and no raw one."""
 
     instrument: Instrument
     quantity: Quantity
     entry_price: Price
-    stop_price: Price
+    stop_price: Price | None = None
     mark_price: Price
+    stop_price_raw: Annotated[Dec, Field(gt=0, le=MAX_NOTIONAL)] | None = None
+
+    @model_validator(mode="after")
+    def _has_a_stop(self) -> Position:
+        if self.stop_price is None and self.stop_price_raw is None:
+            raise ValueError(f"the position in {self.instrument} has no stop price")
+        return self
 
     @property
     def base_asset(self) -> str:
@@ -61,10 +72,14 @@ class Position(_Model):
         return self.quantity * self.mark_price
 
     @property
+    def unit_risk(self) -> Decimal:
+        """What one unit loses from the mark if the stop is hit; nothing once the stop is at
+        or above the mark (it would already have triggered). Without a stop price, all of it."""
+        return max(self.mark_price - (self.stop_price or Decimal(0)), Decimal(0))
+
+    @property
     def open_risk(self) -> Decimal:
-        """What is lost from the mark if the stop is hit; nothing once the stop is at or
-        above the mark (it would already have triggered)."""
-        return self.quantity * max(self.mark_price - self.stop_price, Decimal(0))
+        return self.quantity * self.unit_risk
 
 
 class AccountState(_Model):

@@ -138,6 +138,16 @@ PH-2 is not authorised.
 - **`atomic_oco` results carry a note** in every verdict and report: they are not evidence about the venue live trading will use. The note does not change a criterion: policy v3 is as it was.
 - **Holds still use all of a version's fills.** Refusing to measure there would leave a losing version without its hold.
 
+**Revision 1.46 (2026-12-24).** You approved **PH-2B** on 2026-12-23, as built at `7b0c872`, and on 2026-12-24 authorised **PH-3 only**: stop-price rounding for `protective_halt` accounts. PH-4, a pull request, enabling the new account, engaging the pause and accepting ADR 0012 are not authorised. As built, where the text above left it open:
+- **The approval check is judged at the reference price**, the lower of the two prices an entry expects, and refuses a distance of less than one tick there. The fill can still differ, so protection checks again.
+- **An unrepresentable stop found after the fill** is booked as it is. No other price is used. The position has no stop: one critical `protection_failed` alert with the reason `stop_unrepresentable` blocks new entries, and is raised again if acknowledged while the position is still there. The state `BLOCKED_OWNER` that the design names comes with PH-8.
+- **A position without a stop price counts its whole value as at risk** in the risk limits, because nothing limits its loss.
+- **The price is rounded at the tick in force when the stop is placed**, from the stored exact price. A tick changed between the fill and the placement would otherwise give a price the venue refuses. Working stops are never re-priced.
+- **The stop's quantity rounds down to the venue's size step.** What is left over is reported as uncovered, as before; the rules for dust come with PH-5.
+- **A venue's minimum-price filter** has its rule (up only, never to or above the last price) and its tests, but nothing uses it: no venue here has one yet.
+- **The database checks the tick stored with the order.** It cannot know whether that is still the venue's tick.
+- **Rolling back migration 0044** is refused once an order or a balance of a `protective_halt` account holds an exact stop price. A revert of the code brings back rounding down, which is less protective.
+
 In preparing this plan, before PH-0 was authorised (2026-12-21):
 - no application code, migration, test, ADR, `CLAUDE.md` or design document was changed;
 - no test or project check was run;

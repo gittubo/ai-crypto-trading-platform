@@ -89,7 +89,11 @@ def lf(
 
 def test_a_buy_opens_a_position_with_its_stop_measured_from_the_fill() -> None:
     after = apply_fill(
-        state(), lf("buy", "3", "101.16", "1.8"), stop_distance_pct=D(5), tick=D("0.01")
+        state(),
+        lf("buy", "3", "101.16", "1.8"),
+        stop_distance_pct=D(5),
+        tick=D("0.01"),
+        accounting_model="legacy",
     )
     (p,) = after.positions
     assert after.cash == D(1000) - D("303.48") - D("1.8")
@@ -101,25 +105,41 @@ def test_a_buy_opens_a_position_with_its_stop_measured_from_the_fill() -> None:
 
 def test_a_second_buy_averages_the_entry_upwards() -> None:
     after = apply_fill(
-        state("800", pos()), lf("buy", "1", "103"), stop_distance_pct=D(10), tick=D("0.01")
+        state("800", pos()),
+        lf("buy", "1", "103"),
+        stop_distance_pct=D(10),
+        tick=D("0.01"),
+        accounting_model="legacy",
     )
     (p,) = after.positions
     assert p.quantity == D(3) and p.entry_price == D("101.000000000000")
     after = apply_fill(
-        state("800", pos()), lf("buy", "1", "101"), stop_distance_pct=D(10), tick=D("0.01")
+        state("800", pos()),
+        lf("buy", "1", "101"),
+        stop_distance_pct=D(10),
+        tick=D("0.01"),
+        accounting_model="legacy",
     )
     assert after.positions[0].entry_price == D("100.333333333334")  # 301/3, rounded up
 
 
 def test_sells_reduce_then_close_the_position() -> None:
     half = apply_fill(
-        state("800", pos()), lf("sell", "1", "110", "0.5"), stop_distance_pct=None, tick=D("0.01")
+        state("800", pos()),
+        lf("sell", "1", "110", "0.5"),
+        stop_distance_pct=None,
+        tick=D("0.01"),
+        accounting_model="legacy",
     )
     (p,) = half.positions
     assert half.cash == D("909.5") and p.quantity == D(1) and p.mark_price == D(110)
     assert (p.entry_price, p.stop_price) == (D(100), D(95))  # unchanged by a sale
     closed = apply_fill(
-        state("800", pos()), lf("sell", "2", "90"), stop_distance_pct=None, tick=D("0.01")
+        state("800", pos()),
+        lf("sell", "2", "90"),
+        stop_distance_pct=None,
+        tick=D("0.01"),
+        accounting_model="legacy",
     )
     assert closed.positions == () and closed.equity == D(980)
     assert closed.high_water_mark == D(1000)  # a loss leaves the high-water mark
@@ -128,7 +148,11 @@ def test_sells_reduce_then_close_the_position() -> None:
 def test_a_fill_leaves_other_positions_and_the_oldest_mark_alone() -> None:
     eth = pos("ETH-USD", "1", "50")
     after = apply_fill(
-        state("700", eth), lf("buy", "1", "100"), stop_distance_pct=D(5), tick=D("0.01")
+        state("700", eth),
+        lf("buy", "1", "100"),
+        stop_distance_pct=D(5),
+        tick=D("0.01"),
+        accounting_model="legacy",
     )
     assert eth in after.positions and after.as_of == T  # ETH's mark is still from T
 
@@ -143,12 +167,18 @@ def test_a_fill_leaves_other_positions_and_the_oldest_mark_alone() -> None:
 )
 def test_impossible_fills_are_refused(prev: AccountState, fill: LedgerFill, message: str) -> None:
     with pytest.raises(AccountingError, match=message):
-        apply_fill(prev, fill, stop_distance_pct=D(5), tick=D("0.01"))
+        apply_fill(prev, fill, stop_distance_pct=D(5), tick=D("0.01"), accounting_model="legacy")
 
 
 def test_a_buy_without_a_stop_distance_is_refused() -> None:
     with pytest.raises(AccountingError, match="stop distance"):
-        apply_fill(state(), lf("buy", "1", "100"), stop_distance_pct=None, tick=D("0.01"))
+        apply_fill(
+            state(),
+            lf("buy", "1", "100"),
+            stop_distance_pct=None,
+            tick=D("0.01"),
+            accounting_model="legacy",
+        )
 
 
 # -- attribution (pure) ------------------------------------------------------------------------

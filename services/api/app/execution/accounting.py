@@ -28,6 +28,7 @@ from app.auth.service import Principal, PrincipalKind, audit
 from app.contracts.intents import TradeIntent, parse_decision
 from app.core import accounts
 from app.execution.fill_model import ceil_to, floor_to
+from app.execution.stops import protective_stop, raw_stop
 from app.market_data import repository as repo
 from app.market_data.ingest import PROVIDER
 from app.market_data.types import Interval
@@ -86,9 +87,13 @@ def apply_fill(
     *,
     stop_distance_pct: Decimal | None,
     tick: Decimal,
+    accounting_model: str,
 ) -> Applied:
     """The account after ``fill``. A buy opens or adds to the long, re-measuring its stop
-    from the average entry (rounded down to ``tick``); a sell reduces it, never below zero.
+    from the average entry; a sell reduces it, never below zero. The legacy account rounds
+    the stop down to ``tick`` (A18). Any other rounds it up and keeps the exact price; if the
+    approved distance cannot be represented the fill is booked all the same, with no stop
+    price, and protection refuses it (design §6).
     The fill's instrument is marked at the fill price; other positions are untouched.
 
     ``as_of`` is the time of the oldest mark: with other positions open it stays where it
@@ -106,15 +111,22 @@ def apply_fill(
         quantity = fill.quantity + (held.quantity if held else Decimal(0))
         cost = notional + (held.quantity * held.entry_price if held else Decimal(0))
         entry = ceil_to(cost / quantity, ENTRY_STEP)
-        stop = floor_to(entry * (1 - stop_distance_pct / 100), tick)
-        if stop <= 0:
-            raise AccountingError(f"fill {fill.fill_id}: the stop rounds to zero")
+        raw: Decimal | None = None
+        stop: Decimal | None
+        if accounting_model == accounts.LEGACY_MODEL:
+            stop = floor_to(entry * (1 - stop_distance_pct / 100), tick)
+            if stop <= 0:
+                raise AccountingError(f"fill {fill.fill_id}: the stop rounds to zero")
+        else:
+            raw = raw_stop(entry, stop_distance_pct)
+            stop = protective_stop(entry, raw, tick).price
         changed = Position(
             instrument=fill.instrument,
             quantity=quantity,
             entry_price=entry,
             stop_price=stop,
             mark_price=fill.price,
+            stop_price_raw=raw,
         )
     else:
         if held is None or fill.quantity > held.quantity:
@@ -292,7 +304,8 @@ async def _insert(
     note: str,
     fill_id: int | None = None,
 ) -> None:
-    positions = [p.model_dump(mode="json") for p in state.positions]
+    # What a position does not have is left out: a legacy one is written as it always was.
+    positions = [p.model_dump(mode="json", exclude_none=True) for p in state.positions]
     await conn.execute(
         text(
             "INSERT INTO paper_account_snapshots (account_id, quote_currency, cash, equity, "
@@ -320,6 +333,7 @@ async def apply_fills(conn: AsyncConnection, account_id: str, *, limit: int = 10
     Run inside a transaction: on any error nothing of the batch is kept."""
     await accounts.lock(conn, "paper_account", account_id)
     principal = await system_principal(conn)
+    model = await accounts.accounting_model(conn, account_id)
     rows = (
         await conn.execute(
             text(_UNAPPLIED),
@@ -333,7 +347,13 @@ async def apply_fills(conn: AsyncConnection, account_id: str, *, limit: int = 10
         if rules is None:
             raise AccountingError(f"no venue rules for {fill.instrument} at the fill")
         distance = await _stop_distance(conn, row.decision_id) if fill.side == "buy" else None
-        state = apply_fill(prev, fill, stop_distance_pct=distance, tick=rules.price_increment)
+        state = apply_fill(
+            prev,
+            fill,
+            stop_distance_pct=distance,
+            tick=rules.price_increment,
+            accounting_model=model,
+        )
         await _insert(
             conn,
             account_id,

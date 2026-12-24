@@ -56,6 +56,8 @@ ADDED = {
     "venue_profile": "legacy_paper",
     "profile_version": 2,
     "profile_note": None,
+    "stop_price_raw": None,
+    "stop_tick": None,
 }
 
 # Rows are compared whole, less the columns the database stamps with its own clock.

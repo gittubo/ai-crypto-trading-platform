@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final, Literal
@@ -68,6 +68,7 @@ from app.execution.orders import (
     refused,
 )
 from app.execution.paper import costs_from, costs_json
+from app.execution.stops import protective_stop
 from app.execution.types import OrderRequest, OrderState, VenueFill, VenueOrder
 from app.risk import alerts
 from app.risk.account import account_state, instrument_rules
@@ -89,6 +90,27 @@ def _utcnow() -> datetime:
 
 class NotExecutableError(Exception):
     """The approval cannot be acted on: rejected, expired or no longer matching."""
+
+
+@dataclass(frozen=True)
+class ProtectionPlan:
+    """What protects a position. The last three are for ``protective_halt`` accounts only:
+    the exact stop, the tick it was rounded up to, and the step its quantity rounds down to."""
+
+    stop_price: Decimal
+    take_profit: Decimal | None
+    raw: Decimal | None = None
+    tick: Decimal | None = None
+    size_step: Decimal | None = None
+
+
+@dataclass(frozen=True)
+class Unrepresentable:
+    """The approved stop distance has no price at the venue's tick (design §6)."""
+
+    entry: Decimal
+    raw: Decimal
+    tick: Decimal
 
 
 class WrongAccountError(NotExecutableError):
@@ -114,6 +136,8 @@ def action_of(purpose: str, side: str) -> Action:
 # venue refused or rejected. Placing another every minute would only repeat the refusal.
 REJECTED_KEY: Final = "protection:rejected:{venue}:{instrument}"
 UNVERIFIED_KEY: Final = "protection:unverified:{venue}:{instrument}"
+# The approved distance has no price at the venue's tick (design §6): nothing is placed.
+UNREPRESENTABLE_KEY: Final = "protection:stop_unrepresentable:{venue}:{instrument}"
 _ACKNOWLEDGED: Final = (OrderState.OPEN, OrderState.PARTIALLY_FILLED)
 
 
@@ -342,10 +366,12 @@ _WORKING_PROTECTION: Final = (
 _INSERT_PROTECTION: Final = (
     "INSERT INTO orders (client_order_id, venue, purpose, parent_order_id, "
     "one_cancels_other, version_id, account_id, instrument, side, order_type, quantity, "
-    "limit_price, stop_price, not_before, expires_at, costs, state, filled_quantity, "
-    "submit_attempts, created_at, updated_at) VALUES (:c, :venue, :purpose, :parent, :oco, :v, "
+    "limit_price, stop_price, stop_price_raw, stop_tick, not_before, expires_at, costs, state, "
+    "filled_quantity, submit_attempts, created_at, updated_at) "
+    "VALUES (:c, :venue, :purpose, :parent, :oco, :v, "
     "(SELECT account_id FROM strategy_versions WHERE id = :v), :i, 'sell', "
-    ":t, :q, :l, :sp, :nb, NULL, CAST(:costs AS jsonb), 'pending_submit', 0, 0, :now, :now) "
+    ":t, :q, :l, :sp, :raw, :tick, :nb, NULL, CAST(:costs AS jsonb), "
+    "'pending_submit', 0, 0, :now, :now) "
     "ON CONFLICT DO NOTHING RETURNING *"
 )
 
@@ -606,11 +632,12 @@ class Executor:
             )
         gate = await ensure_trading_allowed(self.engine, "protect")  # before recording
         await self._venue_agrees(instrument, held)
-        stop_price, take_profit = plan
+        if isinstance(plan, Unrepresentable):
+            await self._raise_unrepresentable(instrument, plan)
+            raise NotExecutableError(f"{instrument} is not protected: stop_unrepresentable")
         recorded = await self._record_protection(
             entry,
-            stop_price=stop_price,
-            take_profit=take_profit if gate.halt is None else None,
+            plan=plan if gate.halt is None else replace(plan, take_profit=None),
             now=now,
         )
         for order in recorded:
@@ -626,7 +653,7 @@ class Executor:
         held: Decimal,
         existing: list[StoredOrder],
         now: datetime,
-    ) -> tuple[Decimal, Decimal | None] | None:
+    ) -> ProtectionPlan | Unrepresentable | None:
         """The approved stop price, and the take profit if this is the entry's first
         protection and the entry is done; None until the account has applied every fill
         (the position is not confirmed until then)."""
@@ -654,7 +681,33 @@ class Executor:
                 position.entry_price * (1 + target.distance_pct / 100), rules.price_increment
             )
         )
-        return position.stop_price, take_profit
+        if await accounts.accounting_model(conn, entry.account_id) == accounts.LEGACY_MODEL:
+            if position.stop_price is None:
+                raise NotExecutableError(f"the position in {instrument} has no stop price")
+            return ProtectionPlan(position.stop_price, take_profit)
+        # Rounded again at the tick now in force, from the exact price: a venue that changed
+        # its tick since the fill would refuse the old one.
+        raw, tick = position.stop_price_raw, rules.price_increment
+        if raw is None:
+            raise NotExecutableError(f"the position in {instrument} has no exact stop price")
+        stop = protective_stop(position.entry_price, raw, tick).price
+        if stop is None:
+            return Unrepresentable(position.entry_price, raw, tick)
+        return ProtectionPlan(stop, take_profit, raw, tick, rules.size_increment)
+
+    async def _raise_unrepresentable(self, instrument: str, found: Unrepresentable) -> None:
+        """Once while the alert is open: no later pass can find a price either."""
+        async with self.engine.connect() as conn:
+            if await _open_alert(conn, self._key(UNREPRESENTABLE_KEY, instrument)):
+                return
+        await self._raise_protection_failed(
+            UNREPRESENTABLE_KEY,
+            instrument,
+            f"{instrument}: the approved stop cannot be placed",
+            f"stop_unrepresentable: the approved stop is {found.raw} for an entry at "
+            f"{found.entry}, and at a tick of {found.tick} the next price up is not below the "
+            "entry. No other price is used; the position has no stop",
+        )
 
     def _key(self, pattern: str, instrument: str) -> str:
         return _key_for(pattern, self.adapter.account_id, self.adapter.name, instrument)
@@ -842,8 +895,7 @@ class Executor:
         self,
         entry: StoredOrder,
         *,
-        stop_price: Decimal,
-        take_profit: Decimal | None,
+        plan: ProtectionPlan,
         now: datetime,
     ) -> list[StoredOrder]:
         """Record a stop for what is held and not offered, measured under the sell lock so
@@ -858,8 +910,10 @@ class Executor:
             await accounts.lock(conn, "orders_sell", entry.account_id)
             held, offered = await _coverage(conn, entry.account_id, instrument)
             quantity = held - offered
+            if plan.size_step is not None:  # down, so never above what is free; the rest is dust
+                quantity = floor_to(quantity, plan.size_step)
             if quantity <= 0:
-                return []  # covered meanwhile
+                return []  # covered meanwhile, or less than the venue can sell
             generation = (
                 await conn.execute(
                     text(
@@ -874,14 +928,14 @@ class Executor:
                 key = f"{key}#{generation}"
             stop_id = client_order_id(entry.account_id, "stop", key)
             legs: list[tuple[str, str, Decimal | None, Decimal | None, str | None]] = [
-                ("stop", stop_id, None, stop_price, None)
+                ("stop", stop_id, None, plan.stop_price, None)
             ]
-            if take_profit is not None and generation == 0 and quantity == held:
+            if plan.take_profit is not None and generation == 0 and quantity == held:
                 legs.append(
                     (
                         "take_profit",
                         client_order_id(entry.account_id, "take_profit", entry.client_order_id),
-                        take_profit,
+                        plan.take_profit,
                         None,
                         stop_id,
                     )
@@ -902,6 +956,8 @@ class Executor:
                             "q": quantity,
                             "l": limit,
                             "sp": stop,
+                            "raw": None if stop is None else plan.raw,
+                            "tick": None if stop is None else plan.tick,
                             "nb": now,
                             "costs": json.dumps(costs_json(entry.costs), sort_keys=True),
                             "now": now,
@@ -931,7 +987,12 @@ class Executor:
                         "stop_price": None if stop is None else str(stop),
                         "stop_price_source": None if stop is None else "approved_instruction",
                         "limit_price": None if limit is None else str(limit),
-                    },
+                    }
+                    | (
+                        {}
+                        if stop is None or plan.raw is None
+                        else {"stop_price_raw": str(plan.raw), "stop_tick": str(plan.tick)}
+                    ),
                 )
                 recorded.append(order)
         return recorded
@@ -1300,6 +1361,7 @@ async def protection_report(conn: AsyncConnection, venue: str) -> list[Protectio
             keys = (
                 _key_for(REJECTED_KEY, account_id, venue, instrument),
                 _key_for(UNVERIFIED_KEY, account_id, venue, instrument),
+                _key_for(UNREPRESENTABLE_KEY, account_id, venue, instrument),
             )
             if a.dedupe_key in keys:
                 failed.setdefault(position, f"protection_failed: {a.subject}")

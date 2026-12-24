@@ -298,7 +298,7 @@ export default function PaperPage() {
                   p.instrument,
                   p.quantity,
                   p.entry_price,
-                  p.stop_price,
+                  p.stop_price ?? "none",
                   p.mark_price,
                 ])}
               />

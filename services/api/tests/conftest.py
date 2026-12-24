@@ -51,6 +51,12 @@ PROFILE_TABLES = (
 )
 
 
+HAS_EXACT_STOPS = (
+    "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+    "WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'stop_tick')"
+)
+
+
 def forget_profiles(conn: Connection) -> None:
     """Test shortcut around the guards: no fixture cash, and only ``legacy_paper`` records."""
     for table, statement in (
@@ -58,6 +64,21 @@ def forget_profiles(conn: Connection) -> None:
         *(
             (t, f"UPDATE {t} SET venue_profile = 'legacy_paper', profile_version = 2")  # noqa: S608
             for t in PROFILE_TABLES
+        ),
+    ):
+        conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER USER"))
+        conn.execute(text(statement))
+        conn.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER USER"))
+
+
+def forget_exact_stops(conn: Connection) -> None:
+    """Test shortcut around the guards: no stop keeps its exact price or its tick."""
+    for table, statement in (
+        ("orders", "UPDATE orders SET stop_price_raw = NULL, stop_tick = NULL"),
+        (
+            "paper_account_snapshots",
+            "UPDATE paper_account_snapshots SET positions = '[]' "
+            "WHERE jsonb_path_exists(positions, '$[*].stop_price_raw')",
         ),
     ):
         conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER USER"))
@@ -100,8 +121,9 @@ def freeze_for_rollback(conn: Connection) -> None:
 def migrate_to_empty(url: str) -> None:
     """Migrate a disposable database back to nothing. Migration 0038 refuses to drop its
     rows, 0039 to drop the account of a row outside ``legacy``, 0040 to drop the entry pause
-    of a version that may trade, and 0042 to drop a profile or venue cash. Whatever a test (or
-    a killed run) left there is cleared, relabelled or made safe first, as the owner."""
+    of a version that may trade, 0042 to drop a profile or venue cash, and 0044 to drop an
+    exact stop price. Whatever a test (or a killed run) left there is cleared, relabelled or
+    made safe first, as the owner."""
     engine = create_engine(url)
     try:
         with engine.begin() as conn:
@@ -116,6 +138,8 @@ def migrate_to_empty(url: str) -> None:
                 freeze_for_rollback(conn)
             if conn.scalar(text("SELECT to_regclass('public.paper_venue_cash')")) is not None:
                 forget_profiles(conn)
+            if conn.scalar(text(HAS_EXACT_STOPS)):
+                forget_exact_stops(conn)
     finally:
         engine.dispose()
     command.downgrade(alembic_config(url), "base")

@@ -347,8 +347,10 @@ def test_conservative_takes_no_take_profit_in_any_form(two: REnv) -> None:
 LEG = (
     "INSERT INTO orders (client_order_id, venue, purpose, parent_order_id, one_cancels_other, "
     "version_id, account_id, instrument, side, order_type, quantity, limit_price, stop_price, "
-    "not_before, costs, state, filled_quantity, submit_attempts) SELECT :c, 'paper', :p, id, :oco, "
-    "version_id, account_id, instrument, 'sell', :t, :q, :l, :sp, not_before, costs, "
+    "stop_price_raw, stop_tick, not_before, costs, state, filled_quantity, submit_attempts) "
+    "SELECT :c, 'paper', :p, id, :oco, version_id, account_id, instrument, 'sell', "
+    "CAST(:t AS text), :q, :l, CAST(:sp AS numeric), CAST(:sp AS numeric), "
+    "CASE WHEN CAST(:t AS text) = 'stop' THEN 0.01 END, not_before, costs, "
     "'pending_submit', 0, 0 FROM orders WHERE purpose = 'decision'"
 )
 
@@ -603,11 +605,12 @@ def test_a_version_with_an_open_position_keeps_its_profile(two: REnv) -> None:
 def test_the_migration_labels_existing_rows_and_is_reversible(ready: REnv) -> None:
     traded(ready)
     cfg, engine = alembic_config(ready.url), create_engine(ready.url)
+    later = ("venue_profile", "profile_version", "stop_price_raw", "stop_tick")
 
     def rows() -> dict[str, list[Any]]:
         return {
             t: [
-                {k: v for k, v in r.items() if k not in ("venue_profile", "profile_version")}
+                {k: v for k, v in r.items() if k not in later}
                 for r in ready.sql(f"SELECT * FROM {t} ORDER BY id").mappings()  # noqa: S608
             ]
             for t in LABELLED

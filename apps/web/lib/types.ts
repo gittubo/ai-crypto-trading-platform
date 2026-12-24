@@ -539,7 +539,7 @@ export type Position = {
   instrument: string;
   quantity: string;
   entry_price: string;
-  stop_price: string;
+  stop_price: string | null; // null: no price at the venue's tick, so no stop
   mark_price: string;
 };
 

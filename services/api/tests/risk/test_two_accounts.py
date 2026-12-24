@@ -371,16 +371,19 @@ def test_the_kill_switch_stops_both_accounts(two: REnv) -> None:
 
 
 def sell(env: REnv, n: int, account_id: str, entry: int, quantity: Decimal) -> None:
-    """A stop of ``quantity`` for the entry order, written by raw SQL."""
+    """A stop of ``quantity`` for the entry order, written by raw SQL. Outside the legacy
+    account it names its exact price and its tick (0044)."""
     env.sql(
         "INSERT INTO orders (client_order_id, venue, purpose, parent_order_id, version_id, "
-        "account_id, instrument, side, order_type, quantity, stop_price, not_before, costs, "
-        "state, filled_quantity, submit_attempts, created_at, updated_at) SELECT :c, venue, "
-        "'stop', id, version_id, :a, instrument, 'sell', 'stop', :q, 1, not_before, costs, "
-        "'pending_submit', 0, 0, now(), now() FROM orders WHERE id = :e",
+        "account_id, instrument, side, order_type, quantity, stop_price, stop_price_raw, "
+        "stop_tick, not_before, costs, state, filled_quantity, submit_attempts, created_at, "
+        "updated_at) SELECT :c, venue, 'stop', id, version_id, :a, instrument, 'sell', 'stop', "
+        ":q, 1, :exact, :exact, not_before, costs, 'pending_submit', 0, 0, now(), now() "
+        "FROM orders WHERE id = :e",
         c=other(n),
         a=account_id,
         q=quantity,
+        exact=None if account_id == LEGACY else Decimal(1),
         e=entry,
     )
 

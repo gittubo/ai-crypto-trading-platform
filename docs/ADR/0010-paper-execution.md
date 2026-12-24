@@ -232,7 +232,8 @@ under the same advisory lock the trigger takes. A buy:
 - may not spend more cash than the account holds;
 - sets the average entry, rounded up to 1e-12, and re-measures the stop from that entry,
   rounded down to the instrument's tick. The stop protects what was actually paid, not
-  the price the intent expected;
+  the price the intent expected. Accounts other than the legacy one round it **up**, and
+  have no stop price when the next tick up is not below the entry (PH-3);
 - marks its instrument at the fill price.
 
 A sell reduces the position and may never sell more than is held. Quantities, prices and
@@ -451,7 +452,7 @@ exposure can be taken.
 
 | Requirement | How it is met |
 |---|---|
-| Stop price from the approved instruction | The position's stop (§8): the approved intent's `stop_distance_pct` below the confirmed average fill, rounded down to the tick. No market price is read, stale or fresh. |
+| Stop price from the approved instruction | The position's stop (§8): the approved intent's `stop_distance_pct` below the confirmed average fill, rounded down to the tick (up, or refused, outside the legacy account: PH-3). No market price is read, stale or fresh. |
 | Never exceed the confirmed quantity | Quantity = fills bought less sold, less every working sell's remaining quantity. The account must agree with the fills, or nothing is placed. The trigger of migration 0025 refuses any excess whoever writes the row. |
 | No duplicate stops | Before recording, every open sell order at the venue for the instrument must be one we recorded and still treat as working, and the venue's offered quantity and holdings must equal ours. Recording runs under the trigger's advisory lock and recomputes coverage inside it. The client order id is derived from the entry and how many stops it already has, so two workers derive the same id and only one row is written. Our own orders still in flight (`pending_submit`, `unknown`) count as offered, so a pass never places a second stop beside one whose send has not been answered; they are left out of the comparison with the venue, which may not show them yet. |
 | Exchange acknowledgement verified | A stop counts as placed only when the venue answers the send with an open order **and** a separate lookup returns it open: `execution.protection_confirmed`. |

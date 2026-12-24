@@ -1061,9 +1061,10 @@ def test_the_downgrade_waits_for_the_freeze_and_the_holds(ready: REnv) -> None:
     unguarded(ready, "strategy_versions", "DELETE FROM strategy_versions WHERE id = :v", v=copied)
 
     def recorded() -> dict[str, Any]:
-        """The whole order, less the label that 0042 added."""
+        """The whole order, less what 0042 and 0044 added."""
         row = dict(ready.sql("SELECT * FROM orders").mappings().one())
-        return {k: v for k, v in row.items() if k not in ("venue_profile", "profile_version")}
+        later = ("venue_profile", "profile_version", "stop_price_raw", "stop_tick")
+        return {k: v for k, v in row.items() if k not in later}
 
     kept = recorded()
     command.downgrade(cfg, "0039")

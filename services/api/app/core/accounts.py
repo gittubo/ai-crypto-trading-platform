@@ -24,6 +24,9 @@ from app.core import account_ids
 LEGACY: Final = account_ids.LEGACY
 PROTECTIVE_HALT: Final = "protective_halt"
 
+# The accounting model of the account of the same name, the only one with that model.
+LEGACY_MODEL: Final = "legacy"
+
 LEGACY_PROFILE: Final = "legacy_paper"
 CONSERVATIVE_PROFILE: Final = "conservative"
 ATOMIC_OCO_PROFILE: Final = "atomic_oco"
@@ -117,6 +120,18 @@ def profile_note(venue_profile: str) -> str | None:
 def default_profile(accounting_model: str) -> str:
     """The venue profile of what belongs to an account but to none of its orders."""
     return LEGACY_PROFILE if accounting_model == "legacy" else CONSERVATIVE_PROFILE
+
+
+async def accounting_model(conn: AsyncConnection, account_id: str) -> str:
+    """How the account is accounted for. Raises for an account that is not registered."""
+    return str(
+        (
+            await conn.execute(
+                text("SELECT accounting_model FROM paper_accounts WHERE account_id = :a"),
+                {"a": account_id},
+            )
+        ).scalar_one()
+    )
 
 
 async def quote_currency(conn: AsyncConnection, account_id: str) -> str | None:

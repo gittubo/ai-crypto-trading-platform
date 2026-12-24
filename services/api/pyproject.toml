@@ -198,7 +198,12 @@ forbidden_modules = ["app.execution"]
 # they are tested exhaustively without a database and behave the same in every caller.
 name = "The execution core is pure: no database, jobs, network or model clients"
 type = "forbidden"
-source_modules = ["app.execution.types", "app.execution.orders", "app.execution.fill_model"]
+source_modules = [
+    "app.execution.types",
+    "app.execution.orders",
+    "app.execution.fill_model",
+    "app.execution.stops",
+]
 forbidden_modules = [
     "app.db",
     "app.jobs",

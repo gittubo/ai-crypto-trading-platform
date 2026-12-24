@@ -295,7 +295,7 @@ def _version_book(
             return None
         value = quantity * position.mark_price
         equity += value
-        open_risk += quantity * max(position.mark_price - position.stop_price, Decimal(0))
+        open_risk += quantity * position.unit_risk
         exposure.append((instrument.split("-")[0], value))
     base = min(capital.allocation.amount, equity)
     reserved = _reserved([p for p in pending if p.version_id == capital.version_id])
@@ -319,10 +319,24 @@ def _size(
     reserved: Reserved,
     allocation_room: Decimal | None,
     version: VersionBook | None,
+    *,
+    legacy: bool,
 ) -> Sized | None:
     if intent.exit_policy is None:  # the contract requires one for open_long
         v.fail("decision_integrity", "an entry without a stop cannot be sized")
         return None
+    if not legacy:
+        # A distance under one tick may leave no price between the stop and the entry
+        # (design §6). Judged at the reference, the lower of the prices expected.
+        tick, distance = rules.price_increment, intent.exit_policy.stop_loss.distance_pct
+        v.inputs["rules"]["price_increment"] = _dec(tick)
+        if intent.entry.reference_price * distance < tick * 100:
+            v.fail(
+                "sizing",
+                f"stop_unrepresentable: {_dec(distance)}% of "
+                f"{_dec(intent.entry.reference_price)} is less than one tick of {_dec(tick)}",
+            )
+            return None
     request = SizingInput(
         instrument=intent.instrument,
         entry_price=intent.entry.worst_price,
@@ -506,7 +520,18 @@ async def evaluate(
                 and rules is not None
                 and rules.trading_enabled
             ):
-                sized = _size(v, policy, account, rules, intent, _reserved(pending), room, book)
+                model = await accounts.accounting_model(conn, paper_account)
+                sized = _size(
+                    v,
+                    policy,
+                    account,
+                    rules,
+                    intent,
+                    _reserved(pending),
+                    room,
+                    book,
+                    legacy=model == accounts.LEGACY_MODEL,
+                )
                 if sized is not None:
                     quantity, notional = sized.quantity, sized.notional
                     risk_amount, cash_required = sized.risk_amount, sized.cash_required
