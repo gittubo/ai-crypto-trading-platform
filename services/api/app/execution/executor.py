@@ -31,7 +31,7 @@ row.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -84,6 +84,7 @@ APPROVAL_EXPIRED: Final = "approval_expired"
 STRATEGY_HELD: Final = "strategy_held"
 PRE_PAUSE: Final = "pre-pause commitment"  # the venue took the buy before the pause (D-A5)
 Now = Callable[[], datetime]
+Guard = Callable[[], Awaitable[None]]
 log = get_logger(__name__)
 
 
@@ -378,6 +379,12 @@ class Executor:
         self.adapter = adapter
         self.mode = mode
         self.now = now
+        # Set by the cycle: raises unless its pass still has the account to itself.
+        self.guard: Guard | None = None
+
+    async def _guarded(self) -> None:
+        if self.guard is not None:
+            await self.guard()
 
     def _require_own(self, account_id: str) -> None:
         if account_id != self.adapter.account_id:
@@ -997,6 +1004,7 @@ class Executor:
                 and (placed := await self._placed_since(order)) is not None
             ):
                 return placed
+            await self._guarded()  # or another pass may have placed it since the lookup
             async with self.engine.begin() as conn:
                 order = await _save(conn, order, retry, event="not_at_venue", at=self.now())
             if retry.state is OrderState.PENDING_SUBMIT:
@@ -1007,7 +1015,8 @@ class Executor:
     async def _send_recorded(self, order: StoredOrder) -> StoredOrder:
         """Send an order an earlier call recorded and never sent. Time has passed since its
         approval, so a decision's order is checked again; what may not go out is withdrawn,
-        which frees what it reserved and lets a position it was to sell be protected."""
+        which frees what it reserved and lets a position it was to sell be protected. An exit
+        goes only while the venue holds what our fills do; otherwise it waits."""
         if order.purpose != "decision":
             return await self._send(order)
         buy = order.request.side == "buy"
@@ -1023,6 +1032,11 @@ class Executor:
             except HoldStateUnknownError as exc:
                 raise NotExecutableError(str(exc)) from exc
         if reason is None:
+            if not buy:
+                instrument = order.request.instrument
+                async with self.engine.connect() as conn:
+                    held, _ = await _coverage(conn, order.account_id, instrument)
+                await self._venue_holds(instrument, held)
             return await self._send(order)
         async with self.engine.begin() as conn:
             return await _save(
@@ -1122,6 +1136,7 @@ class Executor:
                         at=self.now(),
                     )
             raise
+        await self._guarded()
         async with self.engine.begin() as conn:
             paused = (
                 order.request.side == "buy"

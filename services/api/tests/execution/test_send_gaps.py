@@ -21,20 +21,21 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.safety import TradingMode
 from app.execution.cycle import CycleReport, Desk, ExecutionCycle
-from app.execution.executor import Executor, StoredOrder
+from app.execution.executor import Executor, NotExecutableError, StoredOrder
 from app.execution.orders import MAX_SUBMIT_ATTEMPTS
 from app.execution.paper import PaperVenue
 from app.execution.pass_lock import PassLockLostError, pass_locks
 from app.execution.types import OrderRequest, VenueOrder
 from app.monitoring.monitor import MonitorReport
-from app.risk import holds
+from app.risk import holds, kill_switch
 from app.risk.holds import HoldStateUnknownError
 from tests.auth.test_auth_api import _run
 from tests.conftest import requires_db
 from tests.execution.test_cycle import cycle
-from tests.execution.test_executor import EXPIRES, FIRST_BAR, approved, bars, m5
+from tests.execution.test_executor import EXPIRES, FIRST_BAR, Clock, approved, bars, m5, run
 from tests.execution.test_protection import PLACED
-from tests.execution.test_reconcile import FILLED_AT, Lying, lying
+from tests.execution.test_protective_halt import stale
+from tests.execution.test_reconcile import FILLED_AT, Lying, lying, open_alerts
 from tests.execution.test_reservation import reserved_cash
 from tests.research.conftest import REnv
 from tests.risk.test_checks import CHECK_AT, check, close_intent, decide, owner_of
@@ -256,6 +257,51 @@ def test_a_withdrawn_exit_gives_the_position_its_stop_back_in_the_same_pass(
     assert [r.purpose for r in working] == ["stop"]
 
 
+def test_an_exit_never_sent_waits_while_the_venue_holds_less(unsent_exit: REnv) -> None:
+    """The pass's own reconciliation comes first, and what it finds stops the exit."""
+    held = held_at_venue(unsent_exit)
+    instrument = unsent_exit.sql("SELECT instrument FROM orders LIMIT 1").scalar()
+    cycle(unsent_exit, PLACED + MINUTE, liar=lying(extra_held={instrument: -held / 2}))
+    assert [a.kind for a in open_alerts(unsent_exit)] == ["holdings_mismatch"]
+    left = decision(unsent_exit, "sell")
+    assert (left.submit_attempts, left.at_venue) == (0, None)
+
+
+def test_syncing_an_unsent_exit_asks_what_the_venue_holds(unsent_exit: REnv) -> None:
+    cid = decision(unsent_exit, "sell").client_order_id
+    instrument = unsent_exit.sql("SELECT instrument FROM orders LIMIT 1").scalar()
+    liar = lying(extra_held={instrument: Decimal("-0.01")})
+
+    def wrap(venue: PaperVenue) -> Lying:
+        liar.inner = venue
+        return liar
+
+    with pytest.raises(NotExecutableError, match="the venue holds"):
+        run(unsent_exit, lambda ex, _: ex.sync(cid), Clock(PLACED + MINUTE), wrap=wrap)
+    assert decision(unsent_exit, "sell").at_venue is None
+
+
+def test_an_unsent_exit_goes_during_a_stale_price_halt(unsent_exit: REnv) -> None:
+    stale(unsent_exit)
+    cycle(unsent_exit, PLACED + MINUTE)
+    assert decision(unsent_exit, "sell").at_venue == "open"
+    assert offered_at_venue(unsent_exit) == held_at_venue(unsent_exit)
+
+
+def test_the_kill_switch_withdraws_an_unsent_exit_and_its_release_brings_the_stop(
+    unsent_exit: REnv,
+) -> None:
+    owner = owner_of(unsent_exit)
+    _run(lambda c: kill_switch.engage(c, owner, reason="x", via="api"), unsent_exit.url)
+    cycle(unsent_exit, PLACED + MINUTE)
+    left = decision(unsent_exit, "sell")
+    assert (left.state, left.reason, left.at_venue) == ("cancelled", "kill_switch", None)
+    assert offered_at_venue(unsent_exit) == 0  # nothing is placed while it is engaged
+    _run(lambda c: kill_switch.release(c, owner, reason="y"), unsent_exit.url)
+    cycle(unsent_exit, PLACED + 2 * MINUTE)
+    assert offered_at_venue(unsent_exit) == held_at_venue(unsent_exit)
+
+
 # -- 2. closed while being placed --------------------------------------------------------------
 
 
@@ -385,6 +431,7 @@ def test_the_lock_is_free_after_a_pass_however_it_ended(
 def end_the_holder(env: REnv) -> None:
     ended = env.sql(
         "SELECT pg_terminate_backend(pid) AS ended FROM pg_locks WHERE locktype = 'advisory' "
+        "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
         "AND pid <> pg_backend_pid() AND objid = CAST(CAST(hashtext('execution_cycle:legacy') "
         "AS bigint) & 4294967295 AS oid)"
     ).all()
@@ -423,3 +470,48 @@ def test_a_lost_lock_stays_lost(ready: REnv) -> None:
             await engine.dispose()
 
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("lost", [1, MAX_SUBMIT_ATTEMPTS])
+def test_a_pass_that_lost_its_lock_neither_sends_again_nor_gives_up(
+    ready: REnv, monkeypatch: pytest.MonkeyPatch, lost: int
+) -> None:
+    """Within one step too: the lock is lost after the pass began, before it reconciles."""
+    approved(ready)
+    for _ in range(lost):
+        cycle(ready, liar=lying(lost=1))
+    before = tuple(decision(ready, "buy"))
+    match = PaperVenue.match
+
+    async def cut(venue: PaperVenue) -> int:
+        await asyncio.to_thread(end_the_holder, ready)
+        return await match(venue)
+
+    with monkeypatch.context() as m:
+        m.setattr(PaperVenue, "match", cut)
+        with pytest.raises(PassLockLostError):
+            cycle(ready)
+    assert tuple(decision(ready, "buy")) == before and before[-1] is None
+    # Nothing is wrong with the account, so nothing waits for the owner.
+    assert [a.kind for a in open_alerts(ready) if a.halts] == []
+
+
+def test_an_order_is_not_sent_once_the_lock_is_lost(
+    ready: REnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lost between recording the order and sending it, with no step in between."""
+    approved(ready)
+    send = Executor._send
+
+    async def cut(executor: Executor, order: StoredOrder) -> StoredOrder:
+        await asyncio.to_thread(end_the_holder, ready)
+        return await send(executor, order)
+
+    with monkeypatch.context() as m:
+        m.setattr(Executor, "_send", cut)
+        with pytest.raises(PassLockLostError):
+            cycle(ready)
+    left = decision(ready, "buy")
+    assert (left.state, left.submit_attempts, left.at_venue) == ("pending_submit", 0, None)
+    cycle(ready, CHECK_AT + MINUTE)
+    assert decision(ready, "buy").at_venue == "open"  # the next pass sends it

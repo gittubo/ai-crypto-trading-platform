@@ -12,13 +12,14 @@ In order:
 1. the paper venue matches open orders against closed bars;
 2. reconciliation syncs working orders and raises alerts for anything that disagrees;
 3. recorded fills are applied to the paper account;
-4. what is held and not offered by a working sell gets a stop (the first one with its take
-   profit), and protection still unsent is sent; during a stale-price halt stops still go
-   out (ADR 0010 §10a);
+4. an exit an earlier pass recorded but did not send is sent; then what is held and not
+   offered by a working sell gets a stop (the first one with its take profit), and
+   protection still unsent is sent; during a stale-price halt stops still go out
+   (ADR 0010 §10a);
 5. the strategy monitor holds versions that reached a condition of the owner's monitoring
    policy (ADR 0011 §5);
-6. buys an earlier pass recorded but did not send are sent or withdrawn (an exit left so is
-   dealt with in step 2), then approved, unexpired risk checks with no order yet are executed;
+6. buys an earlier pass recorded but did not send are sent or withdrawn, then approved,
+   unexpired risk checks with no order yet are executed;
 7. open positions are marked at the newest closed bar;
 8. open alerts are delivered, when a notifier is configured.
 
@@ -74,9 +75,9 @@ _TO_PROTECT: Final = (
     "OR EXISTS (SELECT 1 FROM orders c WHERE c.parent_order_id = e.id "
     "AND c.state = 'pending_submit' AND c.submit_attempts = 0) ORDER BY e.id"
 )
-_UNSENT_BUYS: Final = (
+_UNSENT: Final = (
     "SELECT client_order_id FROM orders WHERE venue = :venue AND account_id = :account "
-    "AND purpose = 'decision' AND side = 'buy' AND state = 'pending_submit' "
+    "AND purpose = 'decision' AND side = :side AND state = 'pending_submit' "
     "AND submit_attempts = 0 ORDER BY id"
 )
 _TO_EXECUTE: Final = (
@@ -139,7 +140,11 @@ class ExecutionCycle:
         report = CycleReport()
         errors: list[Exception] = []
         async with pass_locks(self._engine) as locks:
-            await self._passes(locks, report, errors)
+            try:
+                await self._passes(locks, report, errors)
+            finally:
+                for desk in self.desks:
+                    desk.executor.guard = None
         if self.notifier is not None:
             report.delivered = await deliver_pending(
                 self._engine, self.notifier, now=self.desks[0].executor.now
@@ -166,13 +171,8 @@ class ExecutionCycle:
 
     async def _passes(self, locks: PassLocks, report: CycleReport, errors: list[Exception]) -> None:
         for desk in self.desks:
-            if not await locks.take(desk.account_id):
-                desk.stopped = True
-                report.overlapped.append(desk.account_id)
-                log.warning("account_pass_overlapped", account=desk.account_id)
-        for desk in self.desks:
-            if not desk.stopped:
-                await self._step(desk, errors, self._settle(desk, locks, report))
+            desk.executor.guard = locks.require
+            await self._step(desk, errors, self._settle(desk, locks, report))
         if all(d.stopped for d in self.desks):
             return
         try:
@@ -195,12 +195,18 @@ class ExecutionCycle:
 
     async def _settle(self, desk: Desk, locks: PassLocks, report: CycleReport) -> None:
         """Steps 1 to 4: what the venue did, booked, and what is held, protected."""
-        await locks.require()  # reconciling can send an order again
+        # Only now: a pass held up on one account must not keep the others from another pass.
+        if not await locks.take(desk.account_id):
+            desk.stopped = True
+            report.overlapped.append(desk.account_id)
+            log.warning("account_pass_overlapped", account=desk.account_id)
+            return
         report.matched += await desk.venue.match()
         reconciled = await Reconciler(desk.executor).run()
         report.synced += reconciled.synced
         report.findings += len(reconciled.findings)
         report.applied += await self._apply(desk)
+        await self._placing(desk, locks, report, self._exits)
         await self._placing(desk, locks, report, self._protect)
 
     async def _trade(self, desk: Desk, locks: PassLocks, report: CycleReport) -> None:
@@ -236,6 +242,24 @@ class ExecutionCycle:
             if n < APPLY_BATCH:
                 return total
 
+    async def _exits(self, desk: Desk, report: CycleReport) -> None:
+        await self._send_unsent(desk, report, "sell")
+
+    async def _send_unsent(self, desk: Desk, report: CycleReport, side: str) -> None:
+        """Send, or withdraw, the decisions' orders an earlier pass recorded and never sent."""
+        async with self._engine.connect() as conn:
+            rows = await conn.execute(
+                text(_UNSENT),
+                {"venue": desk.executor.adapter.name, "account": desk.account_id, "side": side},
+            )
+            cids = [r.client_order_id for r in rows]
+        for cid in cids:
+            try:
+                await desk.executor.sync(cid)
+            except (NotExecutableError, ConcurrentOrderUpdateError) as exc:
+                report.skipped.append(f"order {cid}: {exc}")
+                log.warning("unsent_order_skipped", client_order_id=cid, reason=str(exc))
+
     async def _protect(self, desk: Desk, report: CycleReport) -> None:
         async with self._engine.connect() as conn:
             rows = await conn.execute(
@@ -258,22 +282,12 @@ class ExecutionCycle:
         report.unconfigured, report.held = result.unconfigured, result.held
 
     async def _execute(self, desk: Desk, report: CycleReport) -> None:
+        await self._send_unsent(desk, report, "buy")
         async with self._engine.connect() as conn:
             rows = await conn.execute(
                 text(_TO_EXECUTE), {"now": desk.executor.now(), "account": desk.account_id}
             )
             checks = [r.id for r in rows]
-            rows = await conn.execute(
-                text(_UNSENT_BUYS),
-                {"venue": desk.executor.adapter.name, "account": desk.account_id},
-            )
-            unsent = [r.client_order_id for r in rows]
-        for cid in unsent:
-            try:
-                await desk.executor.sync(cid)
-            except (NotExecutableError, ConcurrentOrderUpdateError) as exc:
-                report.skipped.append(f"order {cid}: {exc}")
-                log.warning("unsent_buy_skipped", client_order_id=cid, reason=str(exc))
         halted: str | None = None
         for check_id in checks:
             try:

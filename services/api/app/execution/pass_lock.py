@@ -1,13 +1,14 @@
 """One execution pass at a time per paper account (lock L0, plan revision 1.46).
 
-A pass takes its account's lock before its first step and keeps it until its last. A second
-pass, in this process or another, does not wait: it skips the account. So nothing one pass
+A pass takes an account's lock before its first step there and keeps it until its last. A
+second pass, in this process or another, does not wait: it skips the account. So nothing one pass
 reads or sends can be overtaken by another, and in particular no pass can give up an order
 that another is placing.
 
 It is a session lock on a connection of its own. If the process dies the connection ends and
-the database frees the lock. If only that connection is lost, the pass no longer has the lock:
-``require`` finds out, and the pass places nothing more.
+the database frees the lock; if its host vanishes, the server's keepalives end it. If only that
+connection is lost, the pass no longer has the lock: ``require`` finds out. The executor asks
+before each send and before it gives an order up.
 """
 
 from __future__ import annotations
@@ -53,6 +54,9 @@ class PassLocks:
 async def pass_locks(engine: AsyncEngine) -> AsyncIterator[PassLocks]:
     # Autocommit: a transaction left open for the whole pass would hold back maintenance.
     async with engine.execution_options(isolation_level="AUTOCOMMIT").connect() as conn:
+        # A host that vanished is noticed in about a minute and a half, not two hours.
+        for name, value in (("idle", 60), ("interval", 10), ("count", 3)):
+            await conn.execute(text(f"SET tcp_keepalives_{name} = {value}"))
         try:
             yield PassLocks(conn)
         finally:

@@ -36,6 +36,7 @@ from app.execution.accounting import system_principal
 from app.execution.adapter import require_paper
 from app.execution.executor import ConcurrentOrderUpdateError, Executor
 from app.execution.orders import ReconciliationMismatchError
+from app.execution.pass_lock import PassLockLostError
 from app.risk import alerts
 from app.risk.kill_switch import TradingHaltedError
 
@@ -45,13 +46,13 @@ log = get_logger(__name__)
 _WORKING: Final = (
     "SELECT client_order_id FROM orders WHERE venue = :venue AND account_id = :account "
     "AND state NOT IN ('filled', 'cancelled', 'rejected', 'expired') "
-    # Of those never sent, protection is ``protect``'s to send, and a buy still approved goes
-    # out only after the monitor (cycle step 6). The rest are synced here: an exit is sent, or
-    # withdrawn once its approval has expired, before the pass protects what is held; a buy
-    # whose approval has expired, or whose account is paused, is withdrawn (plan M3, 1.46).
+    # One never sent is a later step's to send, once this pass has found the account sound
+    # (cycle steps 4 and 6). Only what may no longer go out is synced here, which withdraws
+    # it: a decision's order whose approval has expired, or a buy of a paused account (plan
+    # M3, 1.46).
     "AND NOT (state = 'pending_submit' AND submit_attempts = 0 AND NOT (purpose = 'decision' "
-    "AND (side = 'sell' OR expires_at <= :now OR (SELECT a.entries_state FROM paper_accounts a "
-    "WHERE a.account_id = orders.account_id) IN ('engaged', 'draining', 'in_force')))) "
+    "AND (expires_at <= :now OR (side = 'buy' AND (SELECT a.entries_state FROM paper_accounts a "
+    "WHERE a.account_id = orders.account_id) IN ('engaged', 'draining', 'in_force'))))) "
     "AND (CAST(:instrument AS text) IS NULL OR instrument = :instrument) ORDER BY id"
 )
 _HELD: Final = (
@@ -103,6 +104,8 @@ class Reconciler:
         require_paper(self.executor.adapter, self.executor.mode)
         try:
             synced, found = await self._pass()
+        except PassLockLostError:
+            raise  # nothing was found wrong with the account; the next pass reconciles it
         except Exception as exc:
             failed = Finding(
                 "reconciliation_failed",

@@ -528,3 +528,21 @@ def test_a_pass_running_for_one_account_does_not_hold_up_the_other(approved: REn
     assert report.overlapped == [LEGACY]
     assert book(approved, LEGACY) == []
     assert book(approved, SECOND) == [("decision", "open")]
+
+
+def test_a_pass_held_up_on_one_account_leaves_the_other_to_the_next(
+    approved: REnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    match = PaperVenue.match
+    reports: list[CycleReport] = []
+
+    async def slow(venue: PaperVenue) -> int:
+        monkeypatch.setattr(PaperVenue, "match", match)
+        reports.append(await asyncio.to_thread(cycle, approved))
+        return await match(venue)
+
+    monkeypatch.setattr(PaperVenue, "match", slow)
+    first = cycle(approved)
+    assert [r.overlapped for r in reports] == [[LEGACY]]
+    assert first.overlapped == []
+    assert book(approved, LEGACY) == book(approved, SECOND) == [("decision", "open")]
