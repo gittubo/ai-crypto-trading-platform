@@ -19,7 +19,9 @@ recorded before a pause and never sent is withdrawn; one sent, that the venue co
 never received, ends as ``rejected / not_placed``. A buy the venue accepted is left alone.
 
 ``sync(client_order_id)`` reconciles one order: it looks the order up by its client order
-id before sending anything again, adopts what the venue says, and records new fills once.
+id before sending anything again, adopts what the venue says, and records new fills once. A
+decision's order recorded but never sent is sent only while its approval is valid and, for a
+buy, its strategy version is not held; otherwise it is withdrawn (ADR 0010 §7).
 
 Every change to an order is a conditional update on the state it was read in, so two
 workers can never both move the same order, and each change appends an ``order_events``
@@ -78,6 +80,8 @@ from app.risk.kill_switch import Action, TradingHaltedError, ensure_trading_allo
 ACTOR: Final = "execution"
 MAX_REASON: Final = 200
 ENTRIES_PAUSED: Final = "entries_paused"
+APPROVAL_EXPIRED: Final = "approval_expired"
+STRATEGY_HELD: Final = "strategy_held"
 PRE_PAUSE: Final = "pre-pause commitment"  # the venue took the buy before the pause (D-A5)
 Now = Callable[[], datetime]
 log = get_logger(__name__)
@@ -978,7 +982,7 @@ class Executor:
         self._require_own(order.account_id)
         local = order.local
         if local.state is OrderState.PENDING_SUBMIT and local.submit_attempts == 0:
-            return await self._send(order)  # recorded, never sent
+            return await self._send_recorded(order)
 
         # Fills first, then the order: the snapshot is then at least as new as the fills.
         reported = await self.adapter.fills(client_order_id)
@@ -999,6 +1003,35 @@ class Executor:
                 return await self._send(order)
             return order
         return await self._adopt(order, venue, reported)
+
+    async def _send_recorded(self, order: StoredOrder) -> StoredOrder:
+        """Send an order an earlier call recorded and never sent. Time has passed since its
+        approval, so a decision's order is checked again; what may not go out is withdrawn,
+        which frees what it reserved and lets a position it was to sell be protected."""
+        if order.purpose != "decision":
+            return await self._send(order)
+        buy = order.request.side == "buy"
+        if buy and await self._entries_paused(order):
+            return await self._close_paused(order)
+        reason = None
+        if order.request.expires_at is not None and self.now() >= order.request.expires_at:
+            reason = APPROVAL_EXPIRED
+        elif buy:
+            try:
+                if await held_for_entry(self.engine, order.version_id) is not None:
+                    reason = STRATEGY_HELD
+            except HoldStateUnknownError as exc:
+                raise NotExecutableError(str(exc)) from exc
+        if reason is None:
+            return await self._send(order)
+        async with self.engine.begin() as conn:
+            return await _save(
+                conn,
+                order,
+                cancel_unsent(order.local, reason),
+                event="withdrawn",
+                at=self.now(),
+            )
 
     async def _adopt(
         self, order: StoredOrder, venue: VenueOrder, reported: list[VenueFill]

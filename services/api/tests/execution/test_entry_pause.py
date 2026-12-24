@@ -482,9 +482,7 @@ def test_a_buy_never_sent_is_withdrawn(ready: REnv) -> None:
 
 def test_the_regular_pass_withdraws_a_buy_never_sent(ready: REnv) -> None:
     """Found by the drain property test: without this the drain never ended."""
-    unsent(ready)
-    cycle(ready)
-    assert ready.sql("SELECT state FROM orders").scalar() == "pending_submit"  # as before a pause
+    unsent(ready)  # without a pause the next pass would send it (test_send_gaps.py)
     engage(ready)
     cycle(ready)
     row = ready.sql("SELECT state, reason FROM orders").one()

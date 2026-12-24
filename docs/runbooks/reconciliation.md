@@ -122,6 +122,33 @@ available price, below its stop price. The loss is larger than the approved risk
 2. Nothing to repair: the platform does not re-enter or compensate. Consider whether the
    instrument's gap risk belongs in the strategy's review.
 
+## Passes that overlap
+
+A warning in the worker's log, not an alert: `account_pass_overlapped` means another pass
+already held the account's lock, so this one skipped the account (ADR 0010 §13). `once`
+prints the same as `overlapped`. Now and then, for example when you run `once` beside the
+worker, it is harmless.
+
+If it repeats every minute, a pass is hanging or its process is cut off, and **nothing runs
+for that account, stops included**:
+
+1. Look for a second execution process and stop it.
+2. Restart the execution worker. Its connection closes and the database frees the lock.
+3. If the warning still repeats, find the session that has the lock and end it. It should be
+   one that belongs to no running process:
+
+   ```sql
+   SELECT a.pid, a.client_addr, a.backend_start, a.state
+   FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+   WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
+     AND l.objid = CAST(CAST(hashtext('execution_cycle:legacy') AS bigint) & 4294967295 AS oid);
+   -- then, with the pid found:
+   SELECT pg_terminate_backend(<pid>);
+   ```
+
+`PassLockLostError` in a failed job means the pass lost the connection that held its lock and
+placed nothing more. The next pass carries on.
+
 ## Acknowledging
 
 `POST /risk/alerts/{id}/acknowledge` with a `note`, `password` and a fresh `totp_code`,

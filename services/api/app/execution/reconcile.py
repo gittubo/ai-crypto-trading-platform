@@ -45,11 +45,13 @@ log = get_logger(__name__)
 _WORKING: Final = (
     "SELECT client_order_id FROM orders WHERE venue = :venue AND account_id = :account "
     "AND state NOT IN ('filled', 'cancelled', 'rejected', 'expired') "
-    # One never sent is the executor's to send, unless it is a buy of a paused account: no
-    # pass sends it any more, so syncing it withdraws it, and the drain can end (plan M3).
-    "AND NOT (state = 'pending_submit' AND submit_attempts = 0 AND NOT (side = 'buy' "
-    "AND (SELECT a.entries_state FROM paper_accounts a WHERE a.account_id = orders.account_id) "
-    "IN ('engaged', 'draining', 'in_force'))) "
+    # Of those never sent, protection is ``protect``'s to send, and a buy still approved goes
+    # out only after the monitor (cycle step 6). The rest are synced here: an exit is sent, or
+    # withdrawn once its approval has expired, before the pass protects what is held; a buy
+    # whose approval has expired, or whose account is paused, is withdrawn (plan M3, 1.46).
+    "AND NOT (state = 'pending_submit' AND submit_attempts = 0 AND NOT (purpose = 'decision' "
+    "AND (side = 'sell' OR expires_at <= :now OR (SELECT a.entries_state FROM paper_accounts a "
+    "WHERE a.account_id = orders.account_id) IN ('engaged', 'draining', 'in_force')))) "
     "AND (CAST(:instrument AS text) IS NULL OR instrument = :instrument) ORDER BY id"
 )
 _HELD: Final = (
@@ -143,7 +145,12 @@ class Reconciler:
                 r.client_order_id
                 for r in await conn.execute(
                     text(_WORKING),
-                    {"venue": self._venue, "account": self._account, "instrument": instrument},
+                    {
+                        "venue": self._venue,
+                        "account": self._account,
+                        "instrument": instrument,
+                        "now": self.executor.now(),
+                    },
                 )
             ]
         for cid in cids:

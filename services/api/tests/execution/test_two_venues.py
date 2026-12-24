@@ -28,6 +28,7 @@ from app.execution.executor import (
 from app.execution.orders import Purpose, client_order_id
 from app.execution.paper import PaperRefusal, PaperVenue
 from app.execution.paper_reads import PaperReads
+from app.execution.pass_lock import pass_locks
 from app.execution.reconcile import Reconciler
 from app.execution.venue_reads import VenueAccount
 from app.execution.worker import cycle_for
@@ -513,3 +514,17 @@ def test_the_book_refuses_an_id_another_account_used(two: REnv) -> None:
     on_engine(two, go)
     with pytest.raises(DBAPIError, match="uq_paper_venue_orders_client"):
         copy_row(two, "paper_venue_orders", SECOND, venue_order_id="x")
+
+
+def test_a_pass_running_for_one_account_does_not_hold_up_the_other(approved: REnv) -> None:
+    """The lock on passes is the account's own (D-A8, plan revision 1.46)."""
+
+    async def go(engine: AsyncEngine) -> CycleReport:
+        async with pass_locks(engine) as locks:
+            assert await locks.take(LEGACY)
+            return await asyncio.to_thread(cycle, approved)
+
+    report: CycleReport = on_engine(approved, go)
+    assert report.overlapped == [LEGACY]
+    assert book(approved, LEGACY) == []
+    assert book(approved, SECOND) == [("decision", "open")]

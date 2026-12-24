@@ -138,6 +138,13 @@ PH-2 is not authorised.
 - **`atomic_oco` results carry a note** in every verdict and report: they are not evidence about the venue live trading will use. The note does not change a criterion: policy v3 is as it was.
 - **Holds still use all of a version's fills.** Refusing to measure there would leave a losing version without its hold.
 
+**Revision 1.46 (2026-12-24).** You decided the two send problems recorded in revision 1.44 as "Older than PH-2A", and authorised building them, for **both** accounts: option **1A** (send late or withdraw) and option **2A** (one pass at a time per account). This changes the legacy account's behaviour, as an exception to principle 11 and beside A18, which stays as it is for N4 and N6. As built:
+- **An order recorded and never sent** is sent by a later pass while its approval is valid, and otherwise withdrawn. A buy goes only after a completed monitor pass and only if its version is not held, which is checked again; an exit goes, or is withdrawn, during reconciliation, so a position whose exit is withdrawn gets its stop back in the same pass. A held version's buy is withdrawn, not kept for later.
+- **The per-account cycle lock (L0) is brought forward from PH-7**, as designed: a session lock, `pg_try_advisory_lock` on `execution_cycle:{account}`, held for a whole pass; a second pass skips the account and logs it. PH-7 still adds what builds on it: pass identity, pass freshness (A3-PF) and lock-order enforcement (A4). Its T31, T109 (cycle part) and T125 are still to be run there.
+- **This also settles** the sell on its last send attempt noted in revision 1.45: no other pass can be placing it.
+- **What remains.** If the lock's connection is lost while a request is on its way, another pass can overlap until the first one's next check. A real venue may also receive a dead process's request late. Neither is covered before PH-10. A pass that hangs keeps its lock, so no other pass places stops for that account; the reconciliation runbook says how to end it.
+- **Not authorised by this:** PH-3, PH-7 or any other milestone, and enabling the new account.
+
 In preparing this plan, before PH-0 was authorised (2026-12-21):
 - no application code, migration, test, ADR, `CLAUDE.md` or design document was changed;
 - no test or project check was run;

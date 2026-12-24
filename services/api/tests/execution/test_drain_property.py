@@ -107,6 +107,17 @@ class OneTransaction:
 
     connect = begin
 
+    def execution_options(self, **_: Any) -> OneTransaction:
+        return Autocommit(self.conn)
+
+
+class Autocommit(OneTransaction):
+    """A connection of its own in autocommit: ending it undoes nothing done elsewhere."""
+
+    @asynccontextmanager
+    async def connect(self) -> AsyncIterator[AsyncConnection]:
+        yield self.conn
+
 
 @dataclass
 class Link(Flaky):
@@ -232,7 +243,7 @@ class Sequence:
                 steps.pop()  # still approved, and tried only once the pause is in force
             steps.append(self.pause)
         else:
-            # Sent at once: without a pause no pass picks up a buy that never was.
+            # Sent at once: one never sent would go out in a later pass and add its own fill.
             steps = [partial(self.execute, self.desk.entries[0], "sent")]
         for step in steps:
             await step()

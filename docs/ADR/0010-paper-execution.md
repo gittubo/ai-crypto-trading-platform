@@ -189,6 +189,19 @@ while attempts remain. One the venue had accepted and no longer has is a mismatc
 fills are recorded once. Every local change is a conditional update on the state it was
 read in, so a second writer fails (`ConcurrentOrderUpdateError`) instead of overwriting.
 
+**An order recorded but never sent** (plan revision 1.46). A process can end between
+recording an approval's order and sending it. A later pass then sends it, or withdraws it
+(`cancelled`):
+- while its approval is valid it is sent. A buy goes only after a completed monitor pass,
+  and only if its strategy version is not held; an exit goes during reconciliation;
+- once the approval has expired it is withdrawn (`approval_expired`), and so is a buy whose
+  version is held (`strategy_held`) or whose account is paused (`entries_paused`), or one the
+  trading gate stops (`kill_switch`);
+- if the hold state cannot be read, a buy waits for the next pass.
+
+Withdrawing a buy frees its reservation. Withdrawing an exit, whose recording had already
+cancelled the position's stop, lets the same pass place a new stop, if stops are allowed.
+
 **Refinements to §5 made in this slice.**
 - The venue matches on M5 bars (`MATCH_INTERVAL`).
 - An order cannot fill on a bar that opened before it reached the venue: the venue moves
@@ -513,8 +526,9 @@ The adapter protocol gains two reads, which the paper venue implements from its 
 A pass runs these steps:
 
 1. **Sync every working order** by its client order id through `Executor.sync`, which looks
-   the order up before sending anything again. Orders recorded but never sent are left to
-   the executor. A report that does not add up (`ReconciliationMismatchError`) is adopted
+   the order up before sending anything again. Of the orders recorded but never sent, exits
+   and buys that may no longer go out are settled here (§7); protection and buys still
+   approved are left to later steps of the cycle (§13). A report that does not add up (`ReconciliationMismatchError`) is adopted
    nowhere and becomes an `order_mismatch`. A concurrent update is skipped until the next
    pass. A re-send that the trading gate stops waits for trading to resume.
 2. **Unknown venue orders.** An order the venue works that we never recorded is an
@@ -578,7 +592,8 @@ keys, and any future exchange keys go here, never to the API or the general work
 3. recorded fills are applied to the account, in batches until none are left;
 4. protection (§9) for the newest filled entry in each instrument, while it has none or has
    some still unsent. Only the newest, since an older entry's position closed before it;
-5. every approved, unexpired risk check that has no order is executed (§7);
+5. buys recorded by an earlier pass and never sent are sent or withdrawn (§7), then every
+   approved, unexpired risk check that has no order is executed (§7);
 6. the account is marked (§8);
 7. open alerts are delivered (§12), when Telegram is configured.
 
@@ -602,8 +617,21 @@ net. The report is headed "Basis: simulated (paper). Not live results." An open 
 a mark shows `n/a`, not a guessed figure. `--json` gives one object per row, each with its
 `basis`. The web views are §14.
 
-**Limits.** One execution worker is expected. A second one is safe, since every order write
-is conditional (§7), but it does the same work twice.
+**One pass at a time per account** (plan revision 1.46, `app/execution/pass_lock.py`). A pass
+holds a PostgreSQL session lock per account, `execution_cycle:{account}`, from its first step
+to its last. A pass that finds the lock taken skips that account, logs
+`account_pass_overlapped` and is not an error. Without it, a second process could close an
+order as `not_placed` while the first was placing it: the venue then worked an order our
+records said was over. The database frees the lock when the process dies. The pass checks
+that it still has the lock before it reconciles and before it places orders, and stops with
+`PassLockLostError` if not.
+
+**Limits.**
+- One execution worker is expected. A second one is safe, and adds nothing.
+- Losing the lock's connection is noticed at the next check, not during a request already on
+  its way. In that window another pass could still overlap.
+- A pass that hangs keeps its lock, so no other pass runs for that account
+  ([runbook](../runbooks/reconciliation.md#passes-that-overlap)).
 
 ## 14. Paper reports and the web views (slice F)
 
