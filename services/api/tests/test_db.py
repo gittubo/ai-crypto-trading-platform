@@ -68,16 +68,28 @@ def test_audit_events_accept_inserts(migrated_engine: Engine) -> None:
     [
         "UPDATE audit_events SET actor = 'tampered'",
         "DELETE FROM audit_events",
-        "TRUNCATE audit_events",
+        # Without CASCADE, PostgreSQL refuses first: the asset ledger refers to these rows.
+        "TRUNCATE audit_events CASCADE",
     ],
 )
 def test_audit_events_are_append_only(migrated_engine: Engine, statement: str) -> None:
     _insert_event(migrated_engine)
-    with pytest.raises(DBAPIError, match="append-only"), migrated_engine.begin() as conn:
+    with (
+        pytest.raises(DBAPIError, match="audit_events is append-only"),
+        migrated_engine.begin() as conn,
+    ):
         conn.execute(text(statement))
     with migrated_engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM audit_events")).scalar_one() == 1
         assert conn.execute(text("SELECT actor FROM audit_events")).scalar_one() == "test"
+
+
+def test_audit_events_cannot_be_truncated_alone(migrated_engine: Engine) -> None:
+    _insert_event(migrated_engine)
+    with pytest.raises(DBAPIError, match="cannot truncate"), migrated_engine.begin() as conn:
+        conn.execute(text("TRUNCATE audit_events"))
+    with migrated_engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM audit_events")).scalar_one() == 1
 
 
 def test_readiness_ok_with_reachable_database(
