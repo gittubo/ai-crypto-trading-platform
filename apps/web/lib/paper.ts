@@ -82,6 +82,8 @@ export const ALERT_KIND_LABELS: Record<AlertKind, string> = {
   stale_valuation: "Open positions have had no current price for too long",
   protection_failed: "A protective stop could not be placed or confirmed active",
   stop_gapped: "A stop filled below its stop price",
+  ledger_freeze: "A balance is not explained by the asset ledger",
+  snapshot_inconclusive: "The venue could not be read consistently ten times in a row",
 };
 
 /** One line per alert: severity, subject, and how often it has been seen. */

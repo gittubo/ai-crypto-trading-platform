@@ -25,7 +25,13 @@ from app.execution.stops import protective_stop, raise_to_minimum, raw_stop
 from app.risk import alerts, kill_switch
 from app.risk.account import Position
 from tests.auth.test_auth_api import _run
-from tests.conftest import TEST_DATABASE_URL, alembic_config, migrate_to_empty, requires_db
+from tests.conftest import (
+    TEST_DATABASE_URL,
+    alembic_config,
+    forget_ledger,
+    migrate_to_empty,
+    requires_db,
+)
 from tests.execution.test_accounting import lf, state
 from tests.execution.test_capabilities import schema
 from tests.execution.test_executor import FIRST_BAR, Clock, bars, m5
@@ -612,5 +618,12 @@ def test_the_migration_restores_the_schema_it_found() -> None:
 def test_the_downgrade_refuses_to_lose_an_exact_stop(holding: REnv, kept: str) -> None:
     if kept == "paper_account_snapshots":
         unguarded(holding, "orders", "UPDATE orders SET stop_price_raw = NULL, stop_tick = NULL")
+    engine = create_engine(holding.url)
+    try:
+        with engine.begin() as conn:
+            forget_ledger(conn)  # 0045 refuses first, for its own rows
+    finally:
+        engine.dispose()
+    command.downgrade(alembic_config(holding.url), "0044")
     with pytest.raises(RuntimeError, match=f"{kept} holds . row"):
         command.downgrade(alembic_config(holding.url), "0043")

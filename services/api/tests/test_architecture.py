@@ -209,7 +209,8 @@ APP = Path(__file__).resolve().parents[1] / "app"
 MIGRATIONS = APP.parent / "migrations" / "versions"
 ACCOUNT_TABLES = (
     "strategy_versions|risk_policies|paper_account_snapshots|strategy_allocations|risk_checks|"
-    "orders|order_events|fills|paper_venue_orders|paper_venue_fills"
+    "orders|order_events|fills|paper_venue_orders|paper_venue_fills|paper_venue_cash|"
+    "asset_ledger_actions|asset_ledger_entries|asset_ledger_freezes|asset_ledger_checks"
 )
 INSERTS = re.compile(rf"INSERT\s+INTO\s+({ACCOUNT_TABLES})\s*\(([^)]*)\)\s*(\w+)", re.I)
 MOVES = re.compile(r"\bSET\b[^;]*\b(account_id|venue_profile|derived_from_version_id)\s*=", re.I)
@@ -252,3 +253,40 @@ def test_application_code_never_switches_a_guard_off() -> None:
     assert not [(name, s) for name, s in _strings(APP) if BYPASS.search(s)]
     off = re.compile(r"DISABLE\s+(TRIGGER|RULE)|session_replication_role", re.I)
     assert not [(name, s) for name, s in _strings(MIGRATIONS) if off.search(s)]
+
+
+# -- the asset ledger is exact (design §3.2; PH-4) ---------------------------------------------
+
+LEDGER = ("asset_ledger.py", "ledger_identity.py", "reconcile.py", "paper_book.py")
+INEXACT = re.compile(
+    r"tolerance|epsilon|isclose|approx|\bdust\b|\bnegligible|quantize|\bround\b|\bfloat\b|"
+    r"\babs\b|max_difference|min_difference",
+    re.I,
+)
+
+
+def test_the_ledger_has_no_tolerance() -> None:
+    """Any difference freezes, however small: no name or call that would let one through."""
+    assert INEXACT.search("abs(difference) <= tolerance")  # not vacuous
+    found = []
+    for name in LEDGER:
+        for node in ast.walk(ast.parse((APP / "execution" / name).read_text())):
+            for word in (getattr(node, f, None) for f in ("id", "attr", "arg", "name")):
+                if isinstance(word, str) and INEXACT.search(word):
+                    found.append(f"{name}: {word}")
+    (migration,) = MIGRATIONS.glob("*_0045_*.py")
+    found += [m[0] for m in INEXACT.finditer(migration.read_text())]
+    assert found == []
+
+
+def test_no_code_supplies_an_opening_balance() -> None:
+    """T133: the amount is the owner's, entered at enrolment. No setting, default or migration
+    has one, and one function writes it."""
+    writers = [name for name, s in _strings(APP) if "opening_balance" in s]
+    assert writers == ["asset_ledger.py"]
+    tree = ast.parse((APP / "execution" / "asset_ledger.py").read_text())
+    enrol = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "enrol")
+    assert [d for d in enrol.args.kw_defaults if d is not None] == [] == enrol.args.defaults
+    api = ast.parse((APP / "api" / "asset_ledger.py").read_text())
+    body = next(n for n in api.body if isinstance(n, ast.ClassDef) and n.name == "EnrolIn")
+    assert all(n.value is None for n in body.body if isinstance(n, ast.AnnAssign))

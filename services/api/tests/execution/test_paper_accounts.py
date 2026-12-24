@@ -132,6 +132,8 @@ def test_every_table_with_an_account_is_covered_here(renv: REnv) -> None:
     # 0040's own tables are written for one account at a time and tested in test_entry_pause.
     own = {"paper_accounts", "paper_account_events", "paper_account_enablements"}
     own.add("paper_venue_cash")  # 0042: refuses the legacy account; tested in test_profiles
+    # 0045: refuse the legacy account; tested in test_asset_ledger
+    own |= {f"asset_ledger_{t}" for t in ("actions", "entries", "freezes", "checks")}
     assert set(named) == {*ACCOUNT_TABLES, *own}
 
 

@@ -57,6 +57,22 @@ HAS_EXACT_STOPS = (
 )
 
 
+LEDGER_TABLES = (
+    "asset_ledger_checks",
+    "asset_ledger_freezes",
+    "asset_ledger_entries",
+    "asset_ledger_actions",
+)
+
+
+def forget_ledger(conn: Connection) -> None:
+    """Test shortcut around the guards: no asset ledger, nor the venue cash it accounts for."""
+    for table in ("paper_venue_cash", *LEDGER_TABLES):
+        conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER USER"))
+        conn.execute(text(f"DELETE FROM {table}"))  # noqa: S608
+        conn.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER USER"))
+
+
 def forget_profiles(conn: Connection) -> None:
     """Test shortcut around the guards: no fixture cash, and only ``legacy_paper`` records."""
     for table, statement in (
@@ -121,9 +137,9 @@ def freeze_for_rollback(conn: Connection) -> None:
 def migrate_to_empty(url: str) -> None:
     """Migrate a disposable database back to nothing. Migration 0038 refuses to drop its
     rows, 0039 to drop the account of a row outside ``legacy``, 0040 to drop the entry pause
-    of a version that may trade, 0042 to drop a profile or venue cash, and 0044 to drop an
-    exact stop price. Whatever a test (or a killed run) left there is cleared, relabelled or
-    made safe first, as the owner."""
+    of a version that may trade, 0042 to drop a profile or venue cash, 0044 to drop an
+    exact stop price, and 0045 to drop an asset ledger. Whatever a test (or a killed
+    run) left there is cleared, relabelled or made safe first, as the owner."""
     engine = create_engine(url)
     try:
         with engine.begin() as conn:
@@ -131,6 +147,8 @@ def migrate_to_empty(url: str) -> None:
                 conn.execute(text("ALTER TABLE venue_capabilities DISABLE TRIGGER USER"))
                 conn.execute(text("DELETE FROM venue_capabilities"))
                 conn.execute(text("ALTER TABLE venue_capabilities ENABLE TRIGGER USER"))
+            if conn.scalar(text("SELECT to_regclass('public.asset_ledger_entries')")) is not None:
+                forget_ledger(conn)
             if conn.scalar(text("SELECT to_regclass('public.paper_accounts')")) is not None:
                 for table in ACCOUNT_TABLES:
                     relabel_as_legacy(conn, table)

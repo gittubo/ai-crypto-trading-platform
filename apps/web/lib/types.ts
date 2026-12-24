@@ -591,7 +591,9 @@ export type AlertKind =
   | "monitoring_unconfigured"
   | "stale_valuation"
   | "protection_failed"
-  | "stop_gapped";
+  | "stop_gapped"
+  | "ledger_freeze"
+  | "snapshot_inconclusive";
 
 export type Alert = {
   id: number;

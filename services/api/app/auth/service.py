@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -328,6 +329,21 @@ async def authenticate_owner(
         payload={"principal_id": row.id, **client},
     )
     return int(row.id)
+
+
+async def reauthentication_event(conn: AsyncConnection, principal_id: int) -> uuid.UUID:
+    """The audit event of the re-authentication that succeeded in this transaction."""
+    found: uuid.UUID = (
+        await conn.execute(
+            text(
+                "SELECT id FROM audit_events WHERE action = 'auth.reauth_succeeded' "
+                "AND payload ->> 'principal_id' = CAST(:p AS text) "
+                "AND xmin = CAST(pg_current_xact_id() AS xid)"
+            ),
+            {"p": str(principal_id)},
+        )
+    ).scalar_one()
+    return found
 
 
 def _verify(password_hash: str, password: str) -> bool:

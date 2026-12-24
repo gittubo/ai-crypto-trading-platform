@@ -37,6 +37,8 @@ Kind = Literal[
     "stale_valuation",
     "protection_failed",
     "stop_gapped",
+    "ledger_freeze",
+    "snapshot_inconclusive",
 ]
 Severity = Literal["critical", "warning"]
 
@@ -47,7 +49,7 @@ class KindSpec:
     halts: bool
 
 
-# Mirrors ck_alerts_kind in migrations 0026, 0030, 0036 and 0037.
+# Mirrors ck_alerts_kind in migrations 0026, 0030, 0036, 0037 and 0045.
 KINDS: Final[dict[str, KindSpec]] = {
     "order_mismatch": KindSpec("critical", True),
     "unknown_venue_order": KindSpec("critical", True),
@@ -66,6 +68,12 @@ KINDS: Final[dict[str, KindSpec]] = {
     "protection_failed": KindSpec("critical", True),
     # A stop filled below its stop price: the market gapped through it (ADR 0010 §10a).
     "stop_gapped": KindSpec("warning", False),
+    # A balance of a ``protective_halt`` account is not explained (plan PH-4). It never halts
+    # through an alert, because a halting alert stops every account: the freeze itself, with
+    # its own scope, is in ``asset_ledger_freezes``.
+    "ledger_freeze": KindSpec("critical", False),
+    # Its venue could not be read consistently for ten checks in a row (A15).
+    "snapshot_inconclusive": KindSpec("warning", False),
 }
 MAX_SUBJECT: Final = 200
 MAX_DETAIL: Final = 2000

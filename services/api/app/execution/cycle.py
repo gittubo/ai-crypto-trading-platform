@@ -8,7 +8,8 @@ pass only. The kill switch and a halting alert stop both, whichever account rais
 In order:
 
 1. the paper venue matches open orders against closed bars;
-2. reconciliation syncs working orders and raises alerts for anything that disagrees;
+2. reconciliation syncs working orders and raises alerts for anything that disagrees, and
+   checks an asset ledger, where the account has one, against every balance at the venue;
 3. recorded fills are applied to the paper account;
 4. what is held and not offered by a working sell gets a stop (the first one with its take
    profit), and protection still unsent is sent; during a stale-price halt stops still go
@@ -46,6 +47,7 @@ from app.execution.executor import ConcurrentOrderUpdateError, Executor, NotExec
 from app.execution.notify import Notifier, deliver_pending
 from app.execution.paper import PaperVenue
 from app.execution.reconcile import Reconciler
+from app.execution.venue_reads import VenueReads
 from app.monitoring.monitor import run_monitor
 from app.risk.kill_switch import TradingHaltedError
 
@@ -96,11 +98,13 @@ class CycleReport:
 
 @dataclass
 class Desk:
-    """One account's executor and the venue it trades on. ``stopped`` is set for the rest of
-    a pass once a step failed, ``halted`` once a halt stopped one."""
+    """One account's executor and the venue it trades on. ``reads`` is what its asset ledger is
+    checked against; without it, an account that has one fails its pass. ``stopped`` is set
+    for the rest of a pass once a step failed, ``halted`` once a halt stopped one."""
 
     executor: Executor
     venue: PaperVenue
+    reads: VenueReads | None = None
     stopped: bool = False
     halted: bool = False
 
@@ -173,7 +177,7 @@ class ExecutionCycle:
     async def _settle(self, desk: Desk, report: CycleReport) -> None:
         """Steps 1 to 4: what the venue did, booked, and what is held, protected."""
         report.matched += await desk.venue.match()
-        reconciled = await Reconciler(desk.executor).run()
+        reconciled = await Reconciler(desk.executor, desk.reads).run()
         report.synced += reconciled.synced
         report.findings += len(reconciled.findings)
         report.applied += await self._apply(desk)

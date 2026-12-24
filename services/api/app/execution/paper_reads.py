@@ -20,13 +20,14 @@ from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core import accounts
 from app.execution.capabilities import LEGACY_PROFILE, paper_capabilities
+from app.execution.ledger_identity import EXACT
 from app.execution.paper import Now, _utcnow
 from app.execution.paper_book import INDEPENDENT, ORDERS
 from app.execution.venue_faults import AnswerPoint, VenueFaults
@@ -45,6 +46,9 @@ from app.execution.venue_reads import (
     VenueCondition,
 )
 from app.market_data.types import ensure_utc
+
+# The paper venue runs on the platform's own clock, so this is the only value it accepts.
+PAPER_SKEW: Final = timedelta(0)
 
 _BALANCES = f"""
     SELECT o.instrument,
@@ -133,7 +137,8 @@ def _reported(rows: Iterable[Any]) -> Balances:
             )
     return Balances(
         by_asset={
-            r.asset: AssetBalance(r.asset, free=r.total - r.locked, locked=r.locked) for r in rows
+            r.asset: AssetBalance(r.asset, free=EXACT.subtract(r.total, r.locked), locked=r.locked)
+            for r in rows
         },
         unreported=frozenset(),
         complete=True,

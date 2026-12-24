@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
 import pytest
 from alembic import command
@@ -21,6 +22,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from app.core import accounts
+from app.execution import asset_ledger
 from app.execution.accounting import apply_fills, mark, pnl_by_version
 from app.monitoring.service import version_health
 from app.risk import account, allocations, checks, kill_switch
@@ -31,6 +33,7 @@ from tests.auth.test_auth_api import _run
 from tests.conftest import (
     TEST_DATABASE_URL,
     alembic_config,
+    forget_ledger,
     forget_profiles,
     migrate_to_empty,
     requires_db,
@@ -114,7 +117,7 @@ def fund_for(
     env: REnv, account_id: str, amount: str, currency: str = "USD", at: datetime = T0
 ) -> None:
     _run(
-        lambda c: account.deposit(
+        lambda c: (account.deposit if account_id == LEGACY else account.add_cash)(
             c,
             owner_of(env),
             account_id=account_id,
@@ -125,6 +128,43 @@ def fund_for(
         ),
         env.url,
     )
+
+
+def proof_for(env: REnv, age: timedelta = timedelta(0), principal_id: int | None = None) -> UUID:
+    """The audit event of a re-authentication by the owner."""
+    owner = owner_of(env)
+    found: UUID = env.sql(
+        "INSERT INTO audit_events (id, actor, action, occurred_at, payload) VALUES "
+        "(gen_random_uuid(), :n, 'auth.reauth_succeeded', clock_timestamp() - CAST(:age AS "
+        "interval), jsonb_build_object('principal_id', CAST(:p AS bigint))) RETURNING id",
+        n=owner.name,
+        age=age,
+        p=principal_id or owner.id,
+    ).scalar_one()
+    return found
+
+
+def enrol_for(env: REnv, account_id: str, amount: str, currency: str = "USD") -> int:
+    """The account's opening balance, in its ledger, at the venue and for the risk checks:
+    test money."""
+
+    async def go() -> int:
+        engine = create_async_engine(env.url)
+        try:
+            return await asset_ledger.enrol(
+                engine,
+                owner_of(env),
+                account_id,
+                amount=Decimal(amount),
+                quote_currency=currency,
+                reason="test money",
+                reauth_id=proof_for(env),
+                now=T0,
+            )
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(go())
 
 
 def allocate_to(env: REnv, version_id: int, amount: str) -> None:
@@ -148,8 +188,7 @@ def two(ready: REnv) -> REnv:
     open_second(ready)
     ids = [bind(ready, 2), bind(ready, 3)]
     publish_for(ready, SECOND)
-    fund_for(ready, SECOND, "4000")
-    venue_cash(ready, SECOND, "4000")
+    enrol_for(ready, SECOND, "4000")
     for vid in ids:
         allocate_to(ready, vid, "2000")
     return ready
@@ -478,7 +517,7 @@ def steps(env: REnv, strategy_id: int, account_id: str) -> dict[str, Job]:
         "allocate": lambda c: allocations.set_allocation(
             c, owner, vid, amount=Decimal(1), note="t", now=T0
         ),
-        "deposit": lambda c: account.deposit(
+        "deposit": lambda c: account.add_cash(
             c,
             owner,
             account_id=account_id,
@@ -512,7 +551,9 @@ def test_the_downgrade_refuses_while_a_second_account_has_records(two: REnv) -> 
     engine = create_engine(two.url)
     try:
         with engine.begin() as conn:
-            forget_profiles(conn)  # 0042 refuses first; tested in test_profiles
+            # 0045 and 0042 refuse first; tested in test_asset_ledger and test_profiles
+            forget_ledger(conn)
+            forget_profiles(conn)
         command.downgrade(alembic_config(two.url), "0041")
         with pytest.raises(RuntimeError, match=r"risk_policies holds 1 row\(s\) of another"):
             command.downgrade(alembic_config(two.url), "0040")

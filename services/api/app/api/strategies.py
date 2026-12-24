@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.api.risk import Keys, _reauthenticate
+from app.api.risk import Keys, reauthenticate
 from app.auth.deps import OwnerPrincipal, get_engine, require_scope, utcnow
 from app.auth.service import Principal, PrincipalKind, Scope
 from app.core.accounts import NewProfile
@@ -268,7 +268,7 @@ async def transition(
         and body.password is not None
         and body.totp_code is not None
     ):
-        await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+        await reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
         granted.add(Requirement.OWNER_REAUTHENTICATION)
     paper: evidence.PaperVerdict | None = None
     try:
@@ -447,7 +447,7 @@ async def set_allocation(
 ) -> AllocationView:
     """Set the version's paper capital allocation. The amount is capital the owner
     chooses, so the owner re-authenticates first. No agent can reach this."""
-    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    await reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     try:
         async with engine.begin() as conn:
             version = await registry.get_version(conn, strategy_id, number)

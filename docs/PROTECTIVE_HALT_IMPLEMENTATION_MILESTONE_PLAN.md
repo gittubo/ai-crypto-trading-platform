@@ -149,6 +149,20 @@ PH-2 is not authorised.
 - **Positions booked before migration 0044** in an account other than the legacy one have no exact price and would not be protected. None exists: the only such account is inert.
 - **Rolling back migration 0044** is refused once an order or a balance of a `protective_halt` account holds an exact stop price. A revert of the code brings back rounding down, which is less protective.
 
+**Revision 1.47 (2026-12-24).** You approved **PH-3** on 2026-12-24, as built at `dfa323d`, with its one known limit (a risk figure that can be too low after a later tick change) left for PH-8, and authorised **PH-4 only**: the asset ledger of `protective_halt` accounts. PH-5, a pull request, enabling the new account, engaging the pause and accepting ADR 0012 are not authorised. As built, where the text above left it open:
+- **A freeze is recorded, and nothing acts on it yet.** The boundaries of PH-4 exclude the entry gate and stop placement, so a freeze is an input: PH-7 makes it refuse buys, and PH-9 applies matrix rows 11 to 14 to sells and stops. Until then the only thing that keeps the new account from trading is that it is inert (D-A13).
+- **A freeze is announced by a `ledger_freeze` alert that is critical and not halting.** A halting alert stops every account until PH-9 gives alerts a scope, so a halting one would let the new account's ledger stop the legacy account.
+- **The ledger may be a moment behind the venue.** A fill of our own order that is still working counts as if it were booked, from the venue's report of it. A fill the venue reports for an order we have closed, or never made, is not explained and freezes the account.
+- **Each fill is booked in the ledger by the database**, in the transaction that records the fill. No other entry can name a fill.
+- **A typed entry can only explain a difference that is there**, in whole or in part, and never one that an unknown fill or a listed transfer accounts for: those are booked from the venue's own report. An owner's action therefore cannot create a difference. The cause "external trade" of design §3.7 is recorded only this way.
+- **Explaining a difference does not end its freeze.** The owner releases it as a separate action, refused while anything in its scope is unexplained or unmanaged (K11).
+- **What the owner explains does not change the balance the risk limits read.** The risk snapshot of the account gets the opening balance and its own trades only. After an explained deposit or withdrawal it is out of step with the ledger. PH-5 should settle which one the limits read.
+- **A venue correction to one of our own fills** is recorded as an adjustment of the balance. Its effect on instrument attribution (design §3.7) comes with PH-5.
+- **A third-asset fee is debited exactly.** The freeze it must also cause (R16) comes with PH-5.
+- **Enrolment is refused while the account is inert.** The enabling step after PH-13 has to publish the policy, enable the account and enrol it as one transaction, or in that order.
+- **The paper venue's clock is the platform's**, so the clock skew its adapter declares is zero, the only value it accepts. No owner decision was needed for it.
+- **Rolling back migration 0045** is refused once an account has a ledger entry, an action or a freeze. Reverting the code alone leaves the tables, and fills are still booked in them.
+
 In preparing this plan, before PH-0 was authorised (2026-12-21):
 - no application code, migration, test, ADR, `CLAUDE.md` or design document was changed;
 - no test or project check was run;

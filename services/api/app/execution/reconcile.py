@@ -14,15 +14,25 @@ One pass:
    the venue may have filled something between the two reads;
 4. a position held longer than the grace period with no working stop is an
    ``unprotected_position``, a warning;
-5. a pass that cannot finish is a ``reconciliation_failed``, and the error still propagates.
+5. the asset ledger of a ``protective_halt`` account is compared with every balance the
+   venue reports (``app.execution.asset_ledger``). What it finds becomes a freeze of the
+   asset or of the account, not a finding here: a halting alert would stop every account;
+6. a pass that cannot finish is a ``reconciliation_failed``, and the error still propagates.
 
 Each finding is raised as an alert (``app.risk.alerts``). The halting kinds stop every new
-order until the owner acknowledges them. Nothing here cancels, sells or changes a
+order until the owner acknowledges them.
+
+A venue holds assets, not instruments, so on a ``protective_halt`` account step 3 is judged
+per asset: a venue that assigns one asset's balance to another of its instruments than our
+fills do holds the same (T3a). The legacy account keeps the comparison it always had.
+
+Nothing here cancels, sells or changes a
 position: reconciliation reports, the owner decides.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
@@ -34,8 +44,10 @@ from app.core import accounts
 from app.core.logging import get_logger
 from app.execution.accounting import system_principal
 from app.execution.adapter import require_paper
+from app.execution.asset_ledger import Checked, check
 from app.execution.executor import ConcurrentOrderUpdateError, Executor
 from app.execution.orders import ReconciliationMismatchError
+from app.execution.venue_reads import VenueReads
 from app.risk import alerts
 from app.risk.kill_switch import TradingHaltedError
 
@@ -68,6 +80,17 @@ _UNPROTECTED: Final = (
 )
 
 
+def _base(instrument: str) -> str:
+    return instrument.split("-")[0]
+
+
+def _per_asset(held: Mapping[str, Decimal]) -> dict[str, Decimal]:
+    totals: dict[str, Decimal] = {}
+    for instrument, quantity in held.items():
+        totals[_base(instrument)] = totals.get(_base(instrument), Decimal(0)) + quantity
+    return totals
+
+
 @dataclass(frozen=True)
 class Finding:
     kind: alerts.Kind
@@ -81,12 +104,23 @@ class Report:
     synced: int
     findings: tuple[Finding, ...]
     alert_ids: tuple[int, ...]
+    ledger: Checked | None = None  # None: the account has no asset ledger
 
 
 class Reconciler:
-    def __init__(self, executor: Executor, *, grace: timedelta = UNPROTECTED_GRACE) -> None:
+    def __init__(
+        self,
+        executor: Executor,
+        reads: VenueReads | None = None,
+        *,
+        grace: timedelta = UNPROTECTED_GRACE,
+    ) -> None:
+        """``reads`` is what the asset ledger is checked against. An account that has a ledger
+        cannot be reconciled without it."""
         self.executor = executor
+        self.reads = reads
         self.grace = grace
+        self._by_asset = False
 
     @property
     def _venue(self) -> str:
@@ -100,7 +134,11 @@ class Reconciler:
         """One reconciliation pass. Raises what stopped it, after recording an alert."""
         require_paper(self.executor.adapter, self.executor.mode)
         try:
+            async with self.executor.engine.connect() as conn:
+                model = await accounts.accounting_model(conn, self._account)
+            self._by_asset = model != accounts.LEGACY_MODEL
             synced, found = await self._pass()
+            ledger = await self._check_ledger() if self._by_asset else None
         except Exception as exc:
             failed = Finding(
                 "reconciliation_failed",
@@ -114,7 +152,12 @@ class Reconciler:
         findings = list({f.dedupe_key: f for f in found}.values())
         ids = await self._raise(findings)
         log.info("reconciled", synced=synced, findings=len(findings))
-        return Report(synced, tuple(findings), ids)
+        return Report(synced, tuple(findings), ids, ledger)
+
+    async def _check_ledger(self) -> Checked:
+        if self.reads is None:
+            raise RuntimeError(f"account {self._account} cannot be checked without venue reads")
+        return await check(self.executor.engine, self.reads, self._account, now=self.executor.now())
 
     async def _pass(self) -> tuple[int, list[Finding]]:
         findings: list[Finding] = []
@@ -201,11 +244,19 @@ class Reconciler:
             local = {r.instrument: Decimal(r.held) for r in rows}
         venue = await self.executor.adapter.holdings()
         zero = Decimal(0)
-        return {
+        differing = {
             i: (local.get(i, zero), venue.get(i, zero))
             for i in sorted(set(local) | set(venue))
             if local.get(i, zero) != venue.get(i, zero)
         }
+        if self._by_asset:
+            ours, theirs = _per_asset(local), _per_asset(venue)
+            differing = {
+                i: held
+                for i, held in differing.items()
+                if ours.get(_base(i), zero) != theirs.get(_base(i), zero)
+            }
+        return differing
 
     async def _unprotected(self) -> list[Finding]:
         async with self.executor.engine.connect() as conn:

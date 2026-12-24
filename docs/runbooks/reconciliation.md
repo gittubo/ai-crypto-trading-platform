@@ -29,6 +29,8 @@ new one.
 | `unprotected_position` | no (warning) | A position held past a 10-minute grace has no working stop |
 | `protection_failed` | yes, except protective actions | A protective stop could not be placed or confirmed active |
 | `stop_gapped` | no (warning) | A stop filled below its stop price |
+| `ledger_freeze` | **no**, although critical | A balance of a `protective_halt` account is not explained by its asset ledger |
+| `snapshot_inconclusive` | no (warning) | Ten balance checks in a row found the venue moving while it was read |
 
 A halting alert stops every new order through the same gate as the kill switch until the
 owner acknowledges it. Positions and working orders are left as they are. While the only
@@ -121,6 +123,41 @@ available price, below its stop price. The loss is larger than the approved risk
 1. Read the fill in `GET /execution/fills`. Realised PnL already shows the loss.
 2. Nothing to repair: the platform does not re-enter or compensate. Consider whether the
    instrument's gap risk belongs in the strategy's review.
+
+### `ledger_freeze`
+
+Only for an account with an asset ledger (`protective_halt`). The ledger and the venue must
+hold exactly the same of every asset: there is no tolerance. The freeze covers one asset, or
+the whole account if the asset is a quote currency or the cause is an unknown fill, order or
+transfer. **Until PH-7 and PH-9 a freeze is only recorded: it stops no order.** The account
+is inert, so there is none to stop. If it ever were not, engage the kill switch.
+
+Acknowledging the alert does not end the freeze. `GET /risk/asset-ledger/{account}` (owner)
+shows, for each asset, what the ledger expects, what the venue holds, the difference, the part
+nothing identifies yet, and what is unmanaged. Every action below is owner only, needs a
+`reason`, `password` and a fresh `totp_code`, and is written for good: a mistake is corrected
+by another entry, never removed.
+
+1. An unknown fill (listed in `unknown_fills`): find out who traded. If it was not you, treat
+   it as a leaked key ([incident response](incident-response.md)). Then
+   `POST …/external-fills` with its `ref` books it from the venue's report, as unmanaged.
+2. An unknown order: cancel it at the venue.
+3. A deposit, withdrawal, fee or correction: `POST …/movements` with the signed `amount`, the
+   `cause`, the `evidence` (the venue's reference) and the `standing`: `platform` if the money
+   is trading capital, `unmanaged` if it is not. Only what is still unidentified can be explained.
+   If you cannot find the cause, do not guess: leave the freeze.
+4. An unmanaged balance keeps its freeze. Transfer it out and record the withdrawal as
+   `unmanaged`, or make it trading capital with `POST …/reclassifications`.
+5. `POST …/freezes/{id}/release`. It is refused while the freeze's asset, or for an account
+   freeze anything in the account, is still unexplained or unmanaged.
+
+The balance that the risk limits read does not follow steps 3 and 4 yet (PH-5).
+
+### `snapshot_inconclusive`
+
+Not possible at the paper venue, which is read as of one moment. At a venue without that, a
+check that saw it move says nothing, and is tried again in the next pass. Ten in a row mean
+that the balances have not been checked for ten passes: look for the activity that never stops.
 
 ## Acknowledging
 

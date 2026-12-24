@@ -16,7 +16,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from app.api.risk import Engine, EnvironmentQ, Keys, _reauthenticate
+from app.api.risk import Engine, EnvironmentQ, Keys, reauthenticate
 from app.auth.deps import OwnerPrincipal, utcnow
 from app.monitoring.health import (
     BASIS,
@@ -239,7 +239,7 @@ async def publish(
     engine: Engine,
     keys: Keys,
 ) -> Any:
-    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    await reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     try:
         async with engine.begin() as conn:
             stored = await publish_policy(

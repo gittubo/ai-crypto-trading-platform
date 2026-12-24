@@ -13,6 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.asset_ledger import router as asset_ledger_router
 from app.api.auth import router as auth_router
 from app.api.comparison import router as comparison_router
 from app.api.decisions import router as decisions_router
@@ -135,6 +136,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(task_drafts_router)
     app.include_router(decisions_router)
     app.include_router(risk_router)
+    app.include_router(asset_ledger_router)
     app.include_router(execution_router)
     app.include_router(monitoring_router)
     return app

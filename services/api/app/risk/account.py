@@ -213,9 +213,34 @@ async def deposit(
     note: str,
     now: datetime,
 ) -> AccountState:
-    """Add paper cash to the account. The amount raises cash, equity and the high-water mark
-    alike. Owner only; the API re-authenticates first, and the trigger checks the owner and
-    the sums."""
+    """Add paper cash to the legacy account. An account with an asset ledger is funded by its
+    enrolment instead, which records the money there too (plan PH-4)."""
+    if await accounts.accounting_model(conn, account_id) != accounts.LEGACY_MODEL:
+        raise AccountConflictError(f"account {account_id} is funded by its enrolment")
+    return await add_cash(
+        conn,
+        principal,
+        account_id=account_id,
+        amount=amount,
+        quote_currency=quote_currency,
+        note=note,
+        now=now,
+    )
+
+
+async def add_cash(
+    conn: AsyncConnection,
+    principal: Principal,
+    *,
+    account_id: str,
+    amount: Decimal,
+    quote_currency: str,
+    note: str,
+    now: datetime,
+) -> AccountState:
+    """The balance after ``amount`` more cash, for ``deposit`` and the ledger's enrolment. The
+    amount raises cash, equity and the high-water mark alike. Owner only; the API
+    re-authenticates first, and the trigger checks the owner and the sums."""
     if not principal.is_owner:
         raise PermissionError("only the owner may fund the paper account")
     note = note.strip()

@@ -98,7 +98,7 @@ def only(labels: Iterable[Label]) -> Label | None:
 
 
 # The locks each account holds on its own, in the order they are taken (D-A8).
-Lock = Literal["risk_checks", "orders_sell", "paper_account", "paper_venue"]
+Lock = Literal["asset_ledger", "risk_checks", "orders_sell", "paper_account", "paper_venue"]
 
 
 async def lock(conn: AsyncConnection, name: Lock, account_id: str) -> None:

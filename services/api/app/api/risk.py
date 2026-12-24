@@ -12,6 +12,7 @@ never echoes input (``app.main``); ``authenticate_owner`` does the checking.
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
@@ -23,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from app.api.auth import _client
 from app.auth import service as auth_service
 from app.auth.deps import OwnerPrincipal, get_auth_keys, get_engine, utcnow
-from app.auth.service import AuthError, AuthKeys, Principal
+from app.auth.service import AuthKeys, Principal
 from app.core import accounts
 from app.core.logging import get_logger
 from app.monitoring.health import unmeasured
@@ -123,17 +124,19 @@ async def history(_: OwnerPrincipal, engine: Engine, environment: EnvironmentQ =
 Keys = Annotated[AuthKeys, Depends(get_auth_keys)]
 
 
-async def _reauthenticate(
+async def reauthenticate(
     principal: Principal,
     password: str,
     totp_code: str,
     request: Request,
     engine: AsyncEngine,
     keys: AuthKeys,
-) -> None:
-    """Check the owner's password and a fresh TOTP code, or answer 403. It runs in its own
+) -> uuid.UUID:
+    """Check the owner's password and a fresh TOTP code, or answer 403. Returns the id of the
+    audit event, for a record that must name its re-authentication. It runs in its own
     transaction, so failure counters and audit rows are kept even when the change is
     refused."""
+    proof: uuid.UUID | None = None
     async with engine.begin() as conn:
         outcome = await auth_service.authenticate_owner(
             conn,
@@ -145,9 +148,12 @@ async def _reauthenticate(
             client=_client(request),
             event="reauth",
         )
-    if isinstance(outcome, AuthError) or outcome != principal.id:
+        if outcome == principal.id:
+            proof = await auth_service.reauthentication_event(conn, principal.id)
+    if proof is None:
         log.warning("risk.reauth_failed")
         raise HTTPException(status.HTTP_403_FORBIDDEN, "re-authentication failed")
+    return proof
 
 
 @router.post("/policies", response_model=PolicyOut, status_code=status.HTTP_201_CREATED)
@@ -158,7 +164,7 @@ async def publish(
     engine: Engine,
     keys: Keys,
 ) -> Any:
-    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    await reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     try:
         async with engine.begin() as conn:
             stored = await publish_policy(
@@ -248,7 +254,7 @@ async def kill_switch_release(
     keys: Keys,
 ) -> Any:
     """Allow new orders again. Owner only, re-authenticated."""
-    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    await reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     try:
         async with engine.begin() as conn:
             await kill_switch.release(conn, principal, reason=body.reason)
@@ -348,7 +354,7 @@ async def release_hold(
             f"valued on {stale.valuation} prices (as of {stale.valued_at}): release it "
             "once its positions have current prices",
         )
-    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    await reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     try:
         async with engine.begin() as conn:
             await holds.release(conn, principal, body.version_id, reason=body.reason)
@@ -415,7 +421,7 @@ async def entry_pause_engage(
     """Refuse every new legacy buy from now on, and hold every legacy version that trades.
     There is no way back until the transfer milestone (M2). Stops, exits and take-profits go
     on; a buy the venue already took is left to finish. Engaging twice changes nothing."""
-    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    await reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     async with engine.begin() as conn:
         _, changed = await entry_pause.engage(conn, principal, reason=body.reason)
         return await _entry_pause_out(conn, changed)
@@ -435,7 +441,7 @@ async def entry_pause_declare(
             f"the pause is {found.entries_state}; {found.buys_working} buy(s) open or of unknown "
             f"outcome, {found.fills_unbooked} fill(s) not booked",
         )
-    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    await reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     try:
         async with engine.begin() as conn:
             await entry_pause.declare_in_force(conn, principal, reason=body.reason)
@@ -508,7 +514,7 @@ async def acknowledge_alert(
 ) -> Any:
     """The owner has looked. A halting alert stops trading until this; if the problem is
     still there, the next reconciliation raises it again. Owner only, re-authenticated."""
-    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    await reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     try:
         async with engine.begin() as conn:
             alert = await alerts.acknowledge(
@@ -575,7 +581,7 @@ async def account_deposit(
 ) -> Any:
     """Add paper cash. The amount is capital the owner chooses (blueprint §15.6), so the
     owner re-authenticates first."""
-    await _reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
+    await reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     try:
         async with engine.begin() as conn:
             state = await account.deposit(

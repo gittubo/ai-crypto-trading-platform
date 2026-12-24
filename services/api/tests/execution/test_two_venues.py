@@ -74,7 +74,12 @@ def desk(engine: AsyncEngine, name: str, at: Any, liar: Lying | None = None) -> 
     venue = PaperVenue(engine, name, now=clock)
     if liar is not None:
         liar.inner = venue
-    return Desk(Executor(engine, liar or venue, mode=TradingMode.PAPER, now=clock), venue)
+    reads = PaperReads(engine, clock_skew_max=timedelta(0), now=clock)
+    return Desk(Executor(engine, liar or venue, mode=TradingMode.PAPER, now=clock), venue, reads)
+
+
+def reconciler(d: Desk) -> Reconciler:
+    return Reconciler(d.executor, d.reads)
 
 
 def cycle(env: REnv, at: Any = CHECK_AT, **liars: Lying) -> CycleReport:
@@ -190,8 +195,8 @@ def test_a_disagreement_belongs_to_one_account(holding: REnv, wrong: str, right:
 
     async def go(engine: AsyncEngine) -> tuple[int, int]:
         liar = Lying(None, extra_held={"BTC-USD": Decimal(1)})  # type: ignore[arg-type]
-        bad = await Reconciler(desk(engine, wrong, LATER, liar).executor).run()
-        good = await Reconciler(desk(engine, right, LATER).executor).run()
+        bad = await reconciler(desk(engine, wrong, LATER, liar)).run()
+        good = await reconciler(desk(engine, right, LATER)).run()
         return len(bad.findings), len(good.findings)
 
     assert on_engine(holding, go) == (1, 0)
@@ -274,7 +279,7 @@ def test_a_missing_stop_is_reported_for_its_own_account(holding: REnv, name: str
         await PaperVenue(engine, name, now=Clock(FILLED_AT)).cancel(stop)
         found: dict[str, set[str]] = {}
         for n in BOTH:
-            report = await Reconciler(desk(engine, n, LATER).executor).run()
+            report = await reconciler(desk(engine, n, LATER)).run()
             found[n] = {f.kind for f in report.findings}
         return found
 
@@ -309,7 +314,7 @@ def test_an_order_unknown_to_us_is_found_on_its_own_account(two: REnv) -> None:
         await venue.place(request(client_order_id=other(1), **BUY))
         found = []
         for name in BOTH:
-            report = await Reconciler(desk(engine, name, CHECK_AT).executor).run()
+            report = await reconciler(desk(engine, name, CHECK_AT)).run()
             found.append(len(report.findings))
         return found
 
@@ -322,7 +327,7 @@ def test_another_accounts_order_is_unknown_to_this_one(holding: REnv) -> None:
     liar = lying(extra_open=[replace(stranger(1), client_order_id=theirs)])
 
     async def go(engine: AsyncEngine) -> Any:
-        return await Reconciler(desk(engine, SECOND, LATER, liar).executor).run()
+        return await reconciler(desk(engine, SECOND, LATER, liar)).run()
 
     kinds = {f.kind: f.subject for f in on_engine(holding, go).findings}
     assert theirs in kinds["unknown_venue_order"]
@@ -361,7 +366,7 @@ def test_an_executor_refuses_another_accounts_approval(approved: REnv) -> None:
 def test_a_doubt_about_one_account_says_nothing_about_the_other(holding: REnv) -> None:
     async def go(engine: AsyncEngine) -> None:
         liar = Lying(None, extra_held={"BTC-USD": Decimal(1)})  # type: ignore[arg-type]
-        await Reconciler(desk(engine, LEGACY, LATER, liar).executor).run()
+        await reconciler(desk(engine, LEGACY, LATER, liar)).run()
 
     on_engine(holding, go)
     report = {p.account_id: p for p in _run(lambda c: protection_report(c, "paper"), holding.url)}

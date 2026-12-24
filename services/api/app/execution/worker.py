@@ -36,6 +36,7 @@ from app.execution.cycle import KIND, CycleReport, Desk, ExecutionCycle, minute_
 from app.execution.executor import Executor
 from app.execution.notify import Notifier, notifier_from
 from app.execution.paper import PaperVenue
+from app.execution.paper_reads import PAPER_SKEW, PaperReads
 from app.jobs import queue
 from app.jobs.worker import Handler, Worker
 
@@ -75,7 +76,9 @@ async def cycle_for(engine: AsyncEngine, notifier: Notifier | None) -> Execution
     desks = []
     for account in registered:
         venue = PaperVenue(engine, account.account_id)
-        desks.append(Desk(Executor(engine, venue, mode=TradingMode.PAPER), venue))
+        profile = accounts.default_profile(account.accounting_model)
+        reads = PaperReads(engine, clock_skew_max=PAPER_SKEW, profile=profile)
+        desks.append(Desk(Executor(engine, venue, mode=TradingMode.PAPER), venue, reads))
     return ExecutionCycle(desks, notifier=notifier)
 
 
