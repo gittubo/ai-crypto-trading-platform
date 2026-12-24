@@ -129,6 +129,9 @@ def test_the_arithmetic_is_exact_however_long_the_figures_are() -> None:
     raw = raw_stop(entry, distance)
     assert raw == D("1.000000000000000000000000000000000001")
     assert protective_stop(entry, raw, D("1e-13")).price == D("1.0000000000001")
+    # More ticks than Python's usual 28 digits can count.
+    many = protective_stop(D("2e20"), D("12345678901234567890.0000000000005"), D("1e-12"))
+    assert many.price == D("12345678901234567890.000000000001")
 
 
 @pytest.mark.parametrize("bad", [("0", "5"), ("-1", "5"), ("100", "0"), ("100", "100")])
@@ -417,7 +420,7 @@ OTHERS = "only a stop outside the legacy account"
     ("over", "message"),
     [
         ({"stop_price": D("90.00")}, "ck_orders_stop_rounding"),  # below the exact price
-        ({"stop_price": D("99.005")}, "ck_orders_stop_rounding"),  # between two ticks
+        ({"stop_price": D("99.145")}, "ck_orders_stop_rounding"),  # above it, between two ticks
         ({"stop_price_raw": None}, BOTH_NEEDED),
         ({"stop_tick": None}, BOTH_NEEDED),
         ({"stop_price_raw": None, "stop_tick": None}, BOTH_NEEDED),
