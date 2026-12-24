@@ -20,8 +20,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
-from decimal import Decimal, InvalidOperation
+import unicodedata
+from collections.abc import Iterable, Mapping, Sequence, Set
+from decimal import Decimal, DecimalException
+from itertools import pairwise
 from typing import Any, Final
 
 from pydantic import BaseModel, Field
@@ -52,7 +54,8 @@ MAX_CITES: Final = 5
 MAX_CAVEAT: Final = 300
 MAX_CAVEATS: Final = 5
 MAX_REPORTED_ERRORS: Final = 20
-# Small counts ("two conditions", "1R") need no source; every other number does.
+# Small counts ("two conditions", "1R") need no source, unless they state a rate
+# ("7%", "nine in ten"); every other number does.
 FREE_NUMBERS: Final = frozenset(Decimal(n) for n in range(11))
 ACTIVE: Final = ("queued", "running")
 LIVE: Final = ("queued", "running", "succeeded")
@@ -211,11 +214,80 @@ IDENTITY_FIELDS: Final = frozenset(
 )
 
 _VALUE = re.compile(r"-?(\d+(?:\.\d+)?)")
+# Numbers are read with their scale ("5k", "2 million") and in words ("fifty-five"), as the
+# value they state. "M" is a million, but "m" is minutes: "5m" is a timeframe.
+_UNITS: Final = {
+    word: value
+    for value, word in enumerate(
+        [
+            "zero",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
+            "eighteen",
+            "nineteen",
+        ]
+    )
+}
+_TENS: Final = {
+    word: 10 * value
+    for value, word in enumerate(
+        ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"], start=2
+    )
+}
+_SCALES: Final = {
+    "hundred": 10**2,
+    "thousand": 10**3,
+    "k": 10**3,
+    "million": 10**6,
+    "mln": 10**6,
+    "mn": 10**6,
+    "m": 10**6,
+    "billion": 10**9,
+    "bn": 10**9,
+    "b": 10**9,
+    "trillion": 10**12,
+    "tn": 10**12,
+}
+_BIG = "thousand|million|billion|trillion"
+_SCALE = rf"(?P<scale>(?:[\s-]?(?:(?i:hundred|{_BIG}|k|mln|mn|bn|tn)|[MB])(?!\w))+)"
+_UNIT_WORD = "|".join(_UNITS)
+_SMALL = rf"(?:(?:{'|'.join(_TENS)})(?:[\s-](?:{_UNIT_WORD})\b)?|(?:{_UNIT_WORD}))\b"
+_GROUP = rf"(?:(?:{_SMALL}[\s-])?hundred\b(?:\s(?:and\s)?{_SMALL})?|{_SMALL})"
+_WORDS = (
+    rf"(?P<words>(?i:\b(?:(?:{_GROUP}[\s-])?(?:{_BIG})\b"
+    rf"(?:\s(?:and\s)?{_GROUP}(?:[\s-](?:{_BIG})\b)?)*|{_GROUP})))"
+)
+# Digits with their thousands apart by a space, an apostrophe or an underscore.
+_SPLIT = r"\d{1,3}(?:[ \u00a0\u2009\u202f'\u2019_]\d{3})++(?!\d)"
 # Every digit of an explanation is read, also after a letter or a bare decimal point.
-_STATED = re.compile(r"(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?")
+_STATED = re.compile(
+    rf"(?P<digits>(?:(?:{_SPLIT}|\d+(?:,\d{{3}})*)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)"
+    rf"{_SCALE}?|{_WORDS}"
+)
 # In stored prose a number may carry a unit ("15m", "2R") but not more digits after it: a
 # hash or build id quoted in a text is not a number. Possessive, so no part of one matches.
-_IN_TEXT = re.compile(r"(?<![\w.])(\d++(?:,\d{3})*+(?:\.\d++)?+|\.\d++)[^\W\d_]*+(?!\w)")
+_IN_TEXT = re.compile(
+    rf"(?<![\w.])(?P<digits>(?:{_SPLIT}|\d++(?:,\d{{3}})*+)(?:\.\d++)?+|\.\d++)"
+    rf"(?:{_SCALE}|[^\W\d_]*+(?!\w))|{_WORDS}"
+)
+# Rates ("7%", "nine in ten", "7/8"): their numbers need a source however small they are.
+_PERCENT = re.compile(r"[\s-]?(?:%|(?:percent(?:age)?|per\s?cent|pct|pp)\b)", re.IGNORECASE)
+_RATIO = re.compile(r"\s?[/\u2044]\s?|[\s-](?:out[\s-]of|in|(?:in|of)\severy)[\s-]", re.IGNORECASE)
 # A date, a time of day, or both. The zone is captured so that one we cannot compare with
 # the data's UTC times is refused instead of ignored.
 _TIME = r"\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?"
@@ -231,13 +303,52 @@ _UTC: Final = frozenset({"", "Z", "UTC", "+00:00", "+0000"})
 Moment = tuple[str | None, str | None]  # date and time of day, each as far as it was stated
 
 
-def _number(token: str) -> Decimal | None:
-    """The exact value of a matched token, never rounded (to 0, say); None, which is never
-    known, if its exponent is out of range."""
+def _number(match: re.Match[str]) -> Decimal | None:
+    """The value a number states; None, which is never known, if it is out of range."""
+    if words := match["words"]:
+        total = group = 0
+        for word in re.split(r"[\s-]+", words.lower()):
+            if word == "hundred":
+                group = (group or 1) * 100
+            elif word in _SCALES:
+                total += (group or 1) * _SCALES[word]
+                group = 0
+            elif word != "and":
+                group += _UNITS[word] if word in _UNITS else _TENS[word]
+        return Decimal(total + group)
+    scale = 1
+    for word in re.findall(r"[a-z]+", (match["scale"] or "").lower()):
+        scale *= _SCALES[word]
     try:
-        return Decimal(token.replace(",", ""))
-    except InvalidOperation:
+        value = Decimal(re.sub(r"[^\d.eE+-]", "", match["digits"]))
+        # Unscaled values are not computed with: rounding could turn a tiny one into 0.
+        return value if scale == 1 else value * scale
+    except DecimalException:
         return None
+
+
+def _plain(value: str) -> str:
+    """The text with compatibility characters spelled plainly: superscript and full-width
+    digits, a vulgar fraction as 7/8, and one kind of space."""
+    return "".join(
+        f" {plain}" if "\u2044" in plain else plain
+        for plain in (unicodedata.normalize("NFKC", c) for c in value)
+    )
+
+
+def _unfounded(prose: str, known: Set[Decimal]) -> list[str]:
+    """The numbers a text states that need a source and have none."""
+    found = list(_STATED.finditer(prose))
+    rates = {i for i, m in enumerate(found) if _PERCENT.match(prose, m.end())}
+    for i, (one, other) in enumerate(pairwise(found)):
+        if _RATIO.fullmatch(prose, one.end(), other.start()):
+            rates |= {i, i + 1}
+    unfounded = []
+    for i, match in enumerate(found):
+        value = _number(match)
+        if value not in known and (i in rates or value not in FREE_NUMBERS):
+            unfounded.append(match[0])
+    return unfounded
 
 
 def _moment(match: re.Match[str]) -> Moment | None:
@@ -297,7 +408,7 @@ def _known(
             prose = _without_symbols(value, symbols)
             moments |= {m for m in map(_moment, _MOMENT.finditer(prose)) if m is not None}
             if name in TEXT_FIELDS:
-                tokens = _IN_TEXT.findall(_MOMENT.sub(" ", prose))
+                tokens = _IN_TEXT.finditer(_MOMENT.sub(" ", prose))
                 numbers |= {n for n in map(_number, tokens) if n is not None}
     return numbers, moments
 
@@ -345,12 +456,11 @@ def verify(answer: Explanation, documents: Mapping[str, Any]) -> list[str]:
     fields = list(_fields(documents))
     symbols = {str(v) for name, v in fields if name in ("instrument", "instruments")}
     numbers, moments = _known(fields, symbols)
-    numbers |= FREE_NUMBERS
     for where, value in texts:
-        prose = _without_symbols(value, symbols)
+        prose = _without_symbols(_plain(value), symbols)
         times = [m[0] for m in _MOMENT.finditer(prose) if not _is_known_time(_moment(m), moments)]
         # A time is judged above as a whole; its parts are not numbers of their own.
-        stated = [t for t in _STATED.findall(_MOMENT.sub(" ", prose)) if _number(t) not in numbers]
+        stated = _unfounded(_MOMENT.sub(" ", prose), numbers)
         if stated or times:
             hint = "; write times in UTC, as YYYY-MM-DD and HH:MM" if times else ""
             errors.append(f"{where}: {stated + times} do not appear in the decision or spec{hint}")

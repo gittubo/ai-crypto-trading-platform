@@ -296,6 +296,76 @@ def test_identifiers_parts_of_times_and_wrong_times_are_refused(text: str, refus
     assert error.startswith(f"summary: ['{refused}'] do not appear in the decision or spec")
 
 
+WORDED: dict[str, Any] = {
+    "decision": {
+        "reason": "no_signal",
+        "expected_costs": {"round_trip_bps": "5000"},
+        "detail": "9 out of 10 bars; volume under 5k and 2.5 million; hold fifty bars",
+        "thesis": "Wait for one hundred and twenty bars. Risk 2%, never 40 000.",
+    },
+    "spec": {"exit": {"stop_loss": {"percent": "3"}}},
+}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # The same value in another spelling.
+        "The cost is 5k, 5 thousand, five thousand, 5 000, 5,000 or 5'000.",
+        "Volume is under 2.5 million, that is 2,500,000 or 2.5M.",
+        "Hold 50 or Fifty bars, and wait 120 or a hundred and twenty.",
+        "At 9 out of 10 bars, or nine in ten; never 40,000.",
+        "Risk 2% or two percent, stop 3 percent.",
+        # Small counts that are not rates need no source.
+        "Two conditions, three bars, 1R, one of four rules, ten checks.",
+        "Seven 5m bars.",
+        # Vague wording states no number.
+        "Half the bars and hundreds of trades; someone often listened.",
+    ],
+)
+def test_scaled_and_worded_numbers_the_data_states_may_be_quoted(text: str) -> None:
+    assert verify(explanation(text), WORDED) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        ("Target 7k.", ["7k"]),
+        ("Target 7 K.", ["7 K"]),
+        ("Target 7M.", ["7M"]),
+        ("Target 7bn.", ["7bn"]),
+        ("It returns 7 million.", ["7 million"]),
+        ("It returns 7 hundred thousand.", ["7 hundred thousand"]),
+        ("It returns 7 000.", ["7 000"]),
+        ("It returns 7\u202f000 000.", ["7 000 000"]),
+        ("It returns 7'000.", ["7'000"]),
+        ("It wins fifty-five percent.", ["fifty-five"]),
+        ("It wins SIXTY percent.", ["SIXTY"]),
+        ("Between twenty and thirty trades.", ["twenty", "thirty"]),
+        ("It returns a thousand dollars.", ["thousand"]),
+        ("It returns two hundred and five.", ["two hundred and five"]),
+        ("It returns seven million two hundred.", ["seven million two hundred"]),
+        ("It wins 8 out of 11.", ["8", "11"]),
+        ("It wins 7 out of 8.", ["7", "8"]),
+        ("It wins seven in eight times.", ["seven", "eight"]),
+        ("It wins 7 of every 8.", ["7", "8"]),
+        ("It wins 7/8 of the time.", ["7", "8"]),
+        ("It wins 7% of the time.", ["7"]),
+        ("It wins 7 per cent.", ["7"]),
+        ("It gains seven percentage points.", ["seven"]),
+        ("It wins \u2075\u2075%.", ["55"]),
+        ("It wins \u215e of the time.", ["7", "8"]),
+        ("It wins 7\uff05.", ["7"]),
+        # "5k" in the data states 5000, not 5.
+        ("It wins 5% of the time.", ["5"]),
+    ],
+)
+def test_scaled_worded_and_rate_numbers_need_a_source(text: str, refused: list[str]) -> None:
+    assert verify(explanation(text), WORDED) == [
+        f"summary: {refused} do not appear in the decision or spec"
+    ]
+
+
 def test_every_contract_field_is_classified_for_the_number_check() -> None:
     """An unlisted field counts as stating nothing, so this is safe without the test; it
     makes whoever adds a field decide whether an explanation may quote it."""
