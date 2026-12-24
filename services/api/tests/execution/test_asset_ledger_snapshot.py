@@ -215,6 +215,23 @@ def test_an_order_the_venue_does_not_list_yet_is_inconclusive(falling: REnv) -> 
     assert run(falling, 1, go) == ["inconclusive", "exact"]
 
 
+@pytest.mark.parametrize("consistent", [True, False])
+def test_the_ledger_itself_is_read_as_of_one_moment(
+    falling: REnv, monkeypatch: pytest.MonkeyPatch, consistent: bool
+) -> None:
+    """Its orders, fills and entries take several statements, between which a fill may commit."""
+    seen: list[str] = []
+    booked = asset_ledger._booked
+
+    async def noted(conn: Any, account_id: str) -> Any:
+        seen.append(await conn.scalar(text("SHOW transaction_isolation")))
+        return await booked(conn, account_id)
+
+    monkeypatch.setattr(asset_ledger, "_booked", noted)
+    run(falling, 1, lambda market: market.check(idle, consistent=consistent))
+    assert seen == ["repeatable read"]
+
+
 def test_a_difference_is_found_through_bracketed_reads_too(falling: REnv) -> None:
     async def go(market: Market) -> asset_ledger.Checked:
         async with market.engine.begin() as conn:
