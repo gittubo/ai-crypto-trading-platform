@@ -34,7 +34,7 @@ from app.core import accounts
 from app.core.logging import get_logger
 from app.execution.accounting import system_principal
 from app.execution.adapter import require_paper
-from app.execution.executor import ConcurrentOrderUpdateError, Executor
+from app.execution.executor import ConcurrentOrderUpdateError, Executor, NotExecutableError
 from app.execution.orders import ReconciliationMismatchError
 from app.execution.pass_lock import PassLockLostError
 from app.risk import alerts
@@ -170,6 +170,8 @@ class Reconciler:
                 )
             except ConcurrentOrderUpdateError:
                 pass  # another worker moved it; the next pass sees where it went
+            except NotExecutableError as exc:  # whether it may go out again cannot be told
+                log.warning("order_waits", client_order_id=cid, reason=str(exc))
             except TradingHaltedError:
                 pass  # a re-send after a confirmed lookup waits for trading to resume
         return len(cids)

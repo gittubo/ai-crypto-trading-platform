@@ -357,6 +357,72 @@ def test_an_exit_placed_while_another_pass_gives_it_up_is_adopted(
     assert decision(ready, "sell").state == "filled"
 
 
+# -- 3. sent, and not at the venue --------------------------------------------------------------
+
+
+@pytest.fixture
+def lost_buy(ready: REnv) -> REnv:
+    """A buy whose send was counted and never reached the venue, with attempts left."""
+    approved(ready)
+    cycle(ready, liar=lying(lost=1))
+    left = decision(ready, "buy")
+    assert (left.submit_attempts, left.at_venue) == (1, None)
+    return ready
+
+
+def last_event(env: REnv) -> str:
+    return str(env.sql("SELECT event FROM order_events ORDER BY id DESC LIMIT 1").scalar())
+
+
+def test_a_lost_buy_still_approved_is_sent_again(lost_buy: REnv) -> None:
+    cycle(lost_buy, CHECK_AT + MINUTE)
+    sent = decision(lost_buy, "buy")
+    assert (sent.state, sent.submit_attempts, sent.at_venue) == ("open", 2, "open")
+
+
+def test_a_lost_buy_of_a_version_held_since_is_closed(lost_buy: REnv) -> None:
+    vid = lost_buy.sql("SELECT version_id FROM orders").scalar()
+    _run(lambda c: holds.hold(c, owner_of(lost_buy), vid, reason="looks wrong"), lost_buy.url)
+    cycle(lost_buy, CHECK_AT + MINUTE)
+    left = decision(lost_buy, "buy")
+    assert (left.state, left.reason, left.at_venue) == ("rejected", "not_placed", None)
+    assert left.submit_attempts == 1 and last_event(lost_buy) == "strategy_held"
+    assert reserved_cash(lost_buy, CHECK_AT + MINUTE) == 0
+
+
+def test_a_lost_buy_whose_approval_expired_is_closed(lost_buy: REnv) -> None:
+    cycle(lost_buy, EXPIRES)
+    left = decision(lost_buy, "buy")
+    assert (left.state, left.reason, left.at_venue) == ("rejected", "not_placed", None)
+    assert left.submit_attempts == 1 and last_event(lost_buy) == "approval_expired"
+
+
+def test_a_buy_the_venue_has_is_adopted_although_its_version_is_held(ready: REnv) -> None:
+    """Only its answer was lost. The hold stops a send, not what the venue already took."""
+    approved(ready)
+    cycle(ready, liar=lying(late=1))
+    assert decision(ready, "buy").at_venue == "open"
+    vid = ready.sql("SELECT version_id FROM orders").scalar()
+    _run(lambda c: holds.hold(c, owner_of(ready), vid, reason="looks wrong"), ready.url)
+    cycle(ready, CHECK_AT + MINUTE)
+    assert decision(ready, "buy").state == "open"
+
+
+def test_a_lost_buy_waits_while_the_hold_state_cannot_be_read(
+    lost_buy: REnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = tuple(decision(lost_buy, "buy"))
+
+    async def unknown(*_: Any) -> None:
+        raise HoldStateUnknownError("hold state unknown")
+
+    with monkeypatch.context() as m:
+        m.setattr("app.execution.executor.held_for_entry", unknown)
+        cycle(lost_buy, CHECK_AT + MINUTE)  # and the rest of the pass goes on
+    assert tuple(decision(lost_buy, "buy")) == before
+    assert [a.kind for a in open_alerts(lost_buy) if a.halts] == []
+
+
 # -- the lock that keeps passes apart ----------------------------------------------------------
 
 

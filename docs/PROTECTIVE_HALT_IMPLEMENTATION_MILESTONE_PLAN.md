@@ -144,7 +144,7 @@ PH-2 is not authorised.
 - **This also settles** the sell on its last send attempt noted in revision 1.45: no other pass can be placing it.
 - **What remains.** If the lock's connection is lost while a request is on its way, another pass can overlap until the first one's next check. A real venue may also receive a dead process's request late. Neither is covered before PH-10. A pass that hangs keeps its lock, so no other pass places stops for that account; the reconciliation runbook says how to end it. No alert reports it.
 - **Review.** One fresh review of `ec6608e` found two medium problems, both fixed: a late exit was sent before the pass had compared holdings with the venue, and a pass held up on one account kept the lock of the other. It also led to the lock being checked before every send, and to keepalives on the lock's connection. The fixes have tests but no further review.
-- **For your decision (older):** a buy whose send had started and that the venue never received is sent again during reconciliation, before the monitor and without another look at strategy holds, so it can go out after you held its version.
+- **Re-check before a re-send (decided 2026-12-24, both accounts).** A buy whose send had started and that the venue never received used to be sent again without another look at strategy holds. You decided that its hold and its approval's expiry are checked first; if either fails it is closed as `not_placed`. It still happens during reconciliation, so a hold the monitor places in that same pass comes too late for it.
 - **Not authorised by this:** PH-3, PH-7 or any other milestone, and enabling the new account.
 
 In preparing this plan, before PH-0 was authorised (2026-12-21):

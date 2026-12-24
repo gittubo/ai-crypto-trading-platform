@@ -201,8 +201,11 @@ recording an approval's order and sending it. A later pass then sends it, or wit
   trading gate stops (`kill_switch`);
 - if the hold state cannot be read, a buy waits for the next pass. It also waits, with its
   reservation, while a halt already stopped the pass before its turn came;
-- this covers orders never sent. A buy whose send had started and that the venue does not
-  have is sent again as before, without another look at holds.
+- a buy whose send had started and that the venue's lookup does not find is checked for the
+  same two things before it is sent again. If its approval has expired or its version is
+  held, it is closed as `rejected`, `not_placed`, with the cause as the event. If the hold
+  state cannot be read, it waits. This happens during reconciliation, before the monitor
+  pass, so a hold the monitor places in that same pass comes too late for it.
 
 Withdrawing a buy frees its reservation. Withdrawing an exit, whose recording had already
 cancelled the position's stop, lets the same pass place a new stop, if stops are allowed.

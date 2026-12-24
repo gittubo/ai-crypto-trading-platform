@@ -21,7 +21,9 @@ never received, ends as ``rejected / not_placed``. A buy the venue accepted is l
 ``sync(client_order_id)`` reconciles one order: it looks the order up by its client order
 id before sending anything again, adopts what the venue says, and records new fills once. A
 decision's order recorded but never sent is sent only while its approval is valid and, for a
-buy, its strategy version is not held; otherwise it is withdrawn (ADR 0010 §7).
+buy, its strategy version is not held; otherwise it is withdrawn. A buy that was sent and
+that the venue does not have is sent again on the same terms, or closed as ``not_placed``
+(ADR 0010 §7).
 
 Every change to an order is a conditional update on the state it was read in, so two
 workers can never both move the same order, and each change appends an ``order_events``
@@ -1004,9 +1006,17 @@ class Executor:
                 and (placed := await self._placed_since(order)) is not None
             ):
                 return placed
+            event = "not_at_venue"
+            if (
+                not retry.state.terminal
+                and order.request.side == "buy"
+                and not await self._entries_paused(order)  # which has an ending of its own
+                and (refusal := await self._refusal(order)) is not None
+            ):
+                retry, event = never_placed(retry), refusal
             await self._guarded()  # or another pass may have placed it since the lookup
             async with self.engine.begin() as conn:
-                order = await _save(conn, order, retry, event="not_at_venue", at=self.now())
+                order = await _save(conn, order, retry, event=event, at=self.now())
             if retry.state is OrderState.PENDING_SUBMIT:
                 return await self._send(order)
             return order
@@ -1022,15 +1032,7 @@ class Executor:
         buy = order.request.side == "buy"
         if buy and await self._entries_paused(order):
             return await self._close_paused(order)
-        reason = None
-        if order.request.expires_at is not None and self.now() >= order.request.expires_at:
-            reason = APPROVAL_EXPIRED
-        elif buy:
-            try:
-                if await held_for_entry(self.engine, order.version_id) is not None:
-                    reason = STRATEGY_HELD
-            except HoldStateUnknownError as exc:
-                raise NotExecutableError(str(exc)) from exc
+        reason = await self._refusal(order)
         if reason is None:
             if not buy:
                 instrument = order.request.instrument
@@ -1046,6 +1048,19 @@ class Executor:
                 event="withdrawn",
                 at=self.now(),
             )
+
+    async def _refusal(self, order: StoredOrder) -> str | None:
+        """Why a decision's order may not go out now, some time after its approval, or None.
+        Raises if it cannot be told: the order then waits."""
+        if order.request.expires_at is not None and self.now() >= order.request.expires_at:
+            return APPROVAL_EXPIRED
+        if order.request.side == "buy":
+            try:
+                if await held_for_entry(self.engine, order.version_id) is not None:
+                    return STRATEGY_HELD
+            except HoldStateUnknownError as exc:
+                raise NotExecutableError(str(exc)) from exc
+        return None
 
     async def _adopt(
         self, order: StoredOrder, venue: VenueOrder, reported: list[VenueFill]
