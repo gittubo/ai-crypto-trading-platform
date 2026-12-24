@@ -11,6 +11,7 @@ import random
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -186,6 +187,32 @@ def test_ten_inconclusive_checks_in_a_row_tell_the_owner(falling: REnv) -> None:
 
     run(falling, 1, go)
     assert falling.sql("SELECT count(*) FROM asset_ledger_freezes").scalar_one() == 0
+
+
+def test_an_order_the_venue_does_not_list_yet_is_inconclusive(falling: REnv) -> None:
+    """It filled and left the open orders; the history lags. Its fill is not a difference."""
+
+    class Lagging(Interleaved):
+        def __getattr__(self, name: str) -> Any:
+            read = super().__getattr__(name)
+            if name not in ("open_orders", "order_history"):
+                return read
+
+            async def without_the_stop(account: VenueAccount, *args: Any) -> Any:
+                found = await read(account, *args)
+                kept = [o for o in found.value if getattr(o, "order", o).order_type != "stop"]
+                return replace(found, value=tuple(kept))
+
+            return without_the_stop
+
+    async def go(market: Market) -> list[str]:
+        await market.match(SECOND)
+        inner = PaperReads(market.engine, clock_skew_max=PAPER_SKEW, now=market.clock)
+        lagging: Any = Lagging(inner, idle, consistent=False)
+        late = await asset_ledger.check(market.engine, lagging, SECOND, now=market.clock())
+        return [late.result, (await market.check(idle, consistent=False)).result]
+
+    assert run(falling, 1, go) == ["inconclusive", "exact"]
 
 
 def test_a_difference_is_found_through_bracketed_reads_too(falling: REnv) -> None:

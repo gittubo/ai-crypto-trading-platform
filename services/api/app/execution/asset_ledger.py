@@ -133,7 +133,8 @@ async def _venue_account(conn: AsyncConnection, account_id: str) -> VenueAccount
 
 
 async def _history(reads: VenueReads, account: VenueAccount) -> tuple[Any, ...]:
-    """Everything that moved a balance, and every order still being worked."""
+    """The orders still being worked, everything that moved a balance, and the client order ids
+    of the closed orders."""
     working = (await reads.open_orders(account)).value
     closed = (await reads.order_history(account, BEGINNING)).value
     fills = [f for c in closed for f in c.fills]
@@ -145,7 +146,8 @@ async def _history(reads: VenueReads, account: VenueAccount) -> tuple[Any, ...]:
         if reads.capabilities.transfers_readable
         else ()
     )
-    return working, tuple(fills), tuple(transfers)
+    ids = frozenset(c.order.client_order_id for c in closed)
+    return working, tuple(fills), tuple(transfers), ids
 
 
 async def _observed(reads: VenueReads, account: VenueAccount) -> dict[str, Decimal]:
@@ -169,13 +171,18 @@ async def _booked(conn: AsyncConnection, account_id: str) -> dict[str, Any]:
             params,
         )
     ).all()
-    orders = await conn.execute(
+    found = await conn.execute(
         text(
-            "SELECT client_order_id, state IN ('filled', 'cancelled', 'rejected', 'expired') "
-            "AS closed FROM orders WHERE account_id = :a"
+            # Closed, with every fill it was closed with booked. Until then a fill of it that
+            # we lack is on its way: a sync can learn of the close before the last fill.
+            "SELECT o.client_order_id, o.state = 'pending_submit' AS unsent, "
+            "o.state IN ('filled', 'cancelled', 'rejected', 'expired') AND o.filled_quantity <= "
+            "(SELECT coalesce(sum(f.quantity), 0) FROM fills f WHERE f.order_id = o.id) "
+            "AS closed FROM orders o WHERE o.account_id = :a"
         ),
         params,
     )
+    orders = found.all()
     fills = await conn.execute(
         text(
             "SELECT o.client_order_id, f.venue_fill_id FROM fills f "
@@ -205,6 +212,7 @@ async def _booked(conn: AsyncConnection, account_id: str) -> dict[str, Any]:
         "booked": frozenset((r.client_order_id, r.venue_fill_id) for r in fills),
         "classified": frozenset(r.venue_ref for r in refs),
         "cash": frozenset(r.asset for r in cash),
+        "at_venue": {r.client_order_id for r in orders if not r.closed and not r.unsent},
     }
 
 
@@ -217,7 +225,7 @@ async def _one_state(engine: AsyncEngine, reads: VenueReads, account_id: str) ->
             raise TypeError("these reads declare a consistent snapshot and offer none")
         async with reads.snapshot() as (bound, conn):
             observed = await _observed(bound, account)
-            working, fills, transfers = await _history(bound, account)
+            working, fills, transfers, _ = await _history(bound, account)
             booked = await _booked(conn, account_id)
     else:
         # Nothing moved a balance if the history before and after says the same (A15).
@@ -228,9 +236,13 @@ async def _one_state(engine: AsyncEngine, reads: VenueReads, account_id: str) ->
                 isolation_level="REPEATABLE READ", postgresql_readonly=True
             )
             booked = await _booked(conn, account_id)
-        working, fills, transfers = await _history(reads, account)
-        if before != (working, fills, transfers):
+        after = working, fills, transfers, closed = await _history(reads, account)
+        if before != after:
             raise InconclusiveError("the venue moved while it was being read")
+        # A venue may list an order a little after it closed. Until then its fills are missing.
+        if booked["at_venue"] - closed - {o.client_order_id for o in working}:
+            raise InconclusiveError("the venue does not show an order it is working yet")
+    del booked["at_venue"]
     return Evidence(
         observed=observed, working=working, venue_fills=fills, transfers=transfers, **booked
     )
@@ -273,7 +285,7 @@ async def _freeze(
             text(
                 "INSERT INTO asset_ledger_freezes (account_id, scope, reason, asset, key, detail) "
                 "VALUES (:a, :s, :r, :asset, :k, :d) "
-                "ON CONFLICT (account_id, reason, key) WHERE released_at IS NULL DO NOTHING "
+                "ON CONFLICT (account_id, reason, key, scope) WHERE released_at IS NULL DO NOTHING "
                 "RETURNING id"
             ),
             {
@@ -387,6 +399,8 @@ async def _write(
     **payload: Any,
 ) -> tuple[int, list[int]]:
     """Record the action with its entries. Returns its id and theirs."""
+    if entries and await accounts.entries_state(conn, account_id) == accounts.INERT:
+        raise LedgerConflictError(f"account {account_id} takes no balance until it is enabled")
     reason, evidence = reason.strip(), evidence.strip()
     if not 1 <= len(reason) <= MAX_REASON:
         raise ValueError(f"a reason of 1 to {MAX_REASON} characters is required")
@@ -573,6 +587,10 @@ async def record_movement(
             listed = seen.unmatched.get(venue_transfer)
             if listed is None or not moves or (listed.asset, listed.amount) != (asset, amount):
                 raise LedgerConflictError("the venue lists no such transfer to explain")
+        elif asset in seen.unbooked_assets:
+            # Booked from the venue's report first: until then what is left to explain is not
+            # what the ledger differs by.
+            raise LedgerConflictError(f"an unknown fill or transfer moved {asset}: book it first")
         elif not _part_of(amount, seen.line(asset).unidentified):
             raise LedgerConflictError(
                 f"{amount:f} {asset} is not part of the difference to explain, which is "
@@ -683,7 +701,8 @@ async def release(
         if found is None:
             raise LedgerConflictError(f"account {account_id} has no open freeze {freeze_id}")
         seen = await _now(conn, engine, reads, account_id, now)
-        left = [f for f in seen.findings if found.scope == "account" or f.asset == found.asset]
+        whole = found.scope == "account" or found.asset in seen.unbooked_assets
+        left = [f for f in seen.findings if whole or f.asset == found.asset]
         if left:
             raise LedgerConflictError(
                 "still unresolved: " + "; ".join(f"{f.reason}: {f.detail}" for f in left)

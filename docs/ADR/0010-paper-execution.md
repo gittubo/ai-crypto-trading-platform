@@ -496,8 +496,8 @@ working stops covering all of it (`GET /execution/protection`):
 - The paper venue matches stops against closed bars. With a stalled feed nothing fills,
   stops included. On a live venue a stop would trigger on the exchange's own prices, which
   is the point of placing it.
-- Migration 0045 adds `ledger_freeze` (critical) and `snapshot_inconclusive` (warning). Neither
-  halts: they concern one `protective_halt` account, and a halting alert stops every account.
+- Migration 0045 adds `ledger_freeze` and `ledger_unchecked` (critical) and
+  `snapshot_inconclusive` (warning). None halts: they concern one `protective_halt` account, and a halting alert stops every account.
 - Migration 0037 adds `protection_failed` (critical, halting) and `stop_gapped` (warning),
   and replaces 0025's unique key on (`parent_order_id`, `purpose`) with one take profit per
   entry, so replacement stops can be recorded. What bounds stops is unchanged: 0025's sell

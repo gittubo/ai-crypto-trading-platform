@@ -30,6 +30,7 @@ new one.
 | `protection_failed` | yes, except protective actions | A protective stop could not be placed or confirmed active |
 | `stop_gapped` | no (warning) | A stop filled below its stop price |
 | `ledger_freeze` | **no**, although critical | A balance of a `protective_halt` account is not explained by its asset ledger |
+| `ledger_unchecked` | **no**, although critical | The asset ledger could not be compared with the venue at all; only the exception type is recorded |
 | `snapshot_inconclusive` | no (warning) | Ten balance checks in a row found the venue moving while it was read |
 
 A halting alert stops every new order through the same gate as the kill switch until the
@@ -145,13 +146,22 @@ by another entry, never removed.
 3. A deposit, withdrawal, fee or correction: `POST …/movements` with the signed `amount`, the
    `cause`, the `evidence` (the venue's reference) and the `standing`: `platform` if the money
    is trading capital, `unmanaged` if it is not. Only what is still unidentified can be explained.
-   If you cannot find the cause, do not guess: leave the freeze.
+   If you cannot find the cause, do not guess: leave the freeze. Send amounts as strings: a
+   JSON number would be rounded, and is refused. While an unknown fill or a listed transfer
+   moved the same asset, that has to be booked first (step 1, or `venue_transfer`).
 4. An unmanaged balance keeps its freeze. Transfer it out and record the withdrawal as
    `unmanaged`, or make it trading capital with `POST …/reclassifications`.
 5. `POST …/freezes/{id}/release`. It is refused while the freeze's asset, or for an account
    freeze anything in the account, is still unexplained or unmanaged.
 
 The balance that the risk limits read does not follow steps 3 and 4 yet (PH-5).
+
+### `ledger_unchecked`
+
+The venue's balances were missing, incomplete or contradictory, or the database failed. The
+account opens nothing new in such a pass, though its stops are still placed. Nothing is known
+to be wrong with the money. Check the venue's status, then `GET /risk/asset-ledger/{account}`:
+`conclusive` is false while it lasts, and freezes already open still show.
 
 ### `snapshot_inconclusive`
 

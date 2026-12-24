@@ -182,6 +182,8 @@ class ExecutionCycle:
         report.findings += len(reconciled.findings)
         report.applied += await self._apply(desk)
         await self._placing(desk, report, self._protect)
+        if reconciled.unchecked is not None:  # what is held is protected; nothing new opens
+            raise reconciled.unchecked
 
     async def _trade(self, desk: Desk, report: CycleReport) -> None:
         """Steps 6 and 7: new orders, only after a completed monitor pass, and the mark."""

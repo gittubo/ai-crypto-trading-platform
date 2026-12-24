@@ -83,6 +83,7 @@ export const ALERT_KIND_LABELS: Record<AlertKind, string> = {
   protection_failed: "A protective stop could not be placed or confirmed active",
   stop_gapped: "A stop filled below its stop price",
   ledger_freeze: "A balance is not explained by the asset ledger",
+  ledger_unchecked: "The asset ledger could not be checked against the venue",
   snapshot_inconclusive: "The venue could not be read consistently ten times in a row",
 };
 

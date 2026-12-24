@@ -74,7 +74,7 @@ class Evidence:
     expected: Mapping[str, Decimal]  # the ledger's sums
     unmanaged: Mapping[str, Decimal]  # the part of them that is not the platform's
     cash: frozenset[str]  # quote currencies, and what holds platform cash
-    orders: Mapping[str, bool]  # our orders by client order id; true once closed
+    orders: Mapping[str, bool]  # ours, by client order id; true once closed and all booked
     booked: frozenset[tuple[str, str]]  # (client order id, venue fill id)
     classified: frozenset[str]  # venue refs the owner has already explained
     venue_fills: tuple[FillReport, ...]
@@ -112,6 +112,13 @@ class Assessment:
     unknown_fills: Mapping[str, FillReport] = field(default_factory=dict)  # by ref
     unmatched: Mapping[str, Transfer] = field(default_factory=dict)  # by ref
 
+    @property
+    def unbooked_assets(self) -> frozenset[str]:
+        """What an unknown fill or an unmatched transfer moved, even if it no longer shows."""
+        return frozenset(leg.asset for f in self.unknown_fills.values() for leg in legs(f)) | {
+            t.asset for t in self.unmatched.values()
+        }
+
     def line(self, asset: str) -> AssetLine:
         for line in self.lines:
             if line.asset == asset:
@@ -132,7 +139,7 @@ def assess(seen: Evidence) -> Assessment:
         cid = fill.client_order_id
         if cid is not None and (cid, fill.venue_fill_id) in seen.booked:
             continue
-        if cid is not None and seen.orders.get(cid) is False:  # ours, and still working
+        if cid is not None and seen.orders.get(cid) is False:  # ours, and not settled
             for leg in legs(fill):
                 move(expected, leg.asset, leg.amount)
         elif fill_ref(fill) not in seen.classified:

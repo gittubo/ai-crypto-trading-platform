@@ -3,6 +3,7 @@ T133). The account is the test-only second one (M8), its money labelled as test 
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -30,24 +31,32 @@ from app.execution.venue_reads import (
     BalanceNotReportedError,
     Balances,
     FillReport,
+    InconsistentVenueError,
     Reading,
     Transfer,
 )
 from app.execution.worker import cycle_for
-from app.risk import kill_switch
+from app.risk import account, alerts, kill_switch
 from app.risk.kill_switch import trading_gate
 from tests.auth.test_auth_api import PASSWORD, _run
-from tests.conftest import alembic_config, forget_ledger, requires_db
+from tests.conftest import (
+    TEST_DATABASE_URL,
+    alembic_config,
+    forget_ledger,
+    migrate_to_empty,
+    requires_db,
+)
 from tests.execution.faults import Faults
 from tests.execution.test_capabilities import schema
 from tests.execution.test_executor import FIRST_BAR, Clock, bars, m5
 from tests.execution.test_paper_accounts import other
 from tests.execution.test_paper_venue import request
-from tests.execution.test_reconcile import FILLED_AT, LATER, lying, open_alerts
+from tests.execution.test_reconcile import FILLED_AT, LATER, Lying, lying, open_alerts
 from tests.execution.test_two_venues import (
     BUY,
     approved,
     book,
+    cids,
     cycle,
     desk,
     holding,
@@ -248,15 +257,96 @@ def test_an_incomplete_report_is_a_failure_and_not_a_zero(two: REnv) -> None:
     assert frozen(two) == set()
 
 
-def test_a_ledger_that_cannot_be_checked_fails_the_pass(two: REnv) -> None:
-    async def go(engine: AsyncEngine) -> None:
-        d = desk(engine, SECOND, LATER)
-        d.reads = None
-        await reconciler(d).run()
+def unread() -> Faults:
+    return Faults(answer={"balances": lambda b: replace(b, complete=False)})
 
-    with pytest.raises(RuntimeError, match="cannot be checked without venue reads"):
-        on_engine(two, go)
-    assert [a.kind for a in open_alerts(two)] == ["reconciliation_failed"]
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_a_ledger_that_cannot_be_checked_has_its_own_alert(two: REnv, missing: bool) -> None:
+    async def go(engine: AsyncEngine) -> Exception | None:
+        d = desk(engine, SECOND, LATER)
+        d.reads = None if missing else reads(engine, unread())
+        return (await reconciler(d).run()).unchecked
+
+    assert isinstance(on_engine(two, go), RuntimeError if missing else BalanceNotReportedError)
+    assert [(a.kind, a.halts) for a in open_alerts(two)] == [("ledger_unchecked", False)]
+
+
+def test_an_unchecked_ledger_stops_new_orders_in_its_own_account_only(approved: REnv) -> None:
+    """What is held there still gets its stop; the legacy account trades on."""
+
+    def broken_cycle(at: Any) -> None:
+        async def go(engine: AsyncEngine) -> None:
+            desks = [desk(engine, n, at) for n in (LEGACY, SECOND)]
+            desks[1].reads = reads(engine, unread())
+            await ExecutionCycle(desks).run()
+
+        with pytest.raises(BalanceNotReportedError):
+            on_engine(approved, go)
+
+    broken_cycle(CHECK_AT)
+    assert [p for p, _ in book(approved, LEGACY)] == ["decision"]
+    assert book(approved, SECOND) == []
+    assert on_engine(approved, trading_gate).halt is None
+    cycle(approved)
+    assert [p for p, _ in book(approved, SECOND)] == ["decision"]
+    bars(approved, m5(FIRST_BAR))
+    broken_cycle(FILLED_AT)
+    for account_id in (LEGACY, SECOND):
+        assert [p for p, _ in book(approved, account_id)] == ["decision", "stop"]
+
+
+class Racing(Lying):
+    """A venue that fills the order between the two reads of a sync."""
+
+    async def fills(self, client_order_id: str) -> Any:
+        found = await self.inner.fills(client_order_id)
+        await self.inner.match()
+        return found
+
+
+def test_our_own_last_fill_arriving_during_a_sync_is_no_difference(approved: REnv) -> None:
+    """The order closes here before its last fill is booked. The next pass books it."""
+    cycle(approved)
+    bars(approved, m5(FIRST_BAR))
+    (cid,) = cids(approved, "orders", SECOND)
+
+    async def race(engine: AsyncEngine) -> None:
+        d = desk(engine, SECOND, FILLED_AT, Racing(None))  # type: ignore[arg-type]
+        await d.executor.sync(cid)
+
+    on_engine(approved, race)
+    assert book(approved, SECOND) == [("decision", "filled")]
+    count = "SELECT count(*) FROM fills WHERE account_id = :a"
+    assert approved.sql(count, a=SECOND).scalar_one() == 0
+    assert checked(approved).result == "exact"
+
+    async def again(engine: AsyncEngine) -> Any:
+        return await reconciler(desk(engine, SECOND, FILLED_AT)).run()
+
+    assert on_engine(approved, again).findings == ()
+    assert approved.sql(count, a=SECOND).scalar_one() == 1
+    assert checked(approved).result == "exact"
+    assert len(ledger(approved, "id")) == 4
+
+
+def test_a_freeze_widens_when_its_asset_becomes_cash(two: REnv) -> None:
+    checked(two, off_by(BTC="1"))
+    two.sql(
+        "INSERT INTO market_instruments SELECT (jsonb_populate_record(m, jsonb_build_object("
+        "'id', 999, 'provider_symbol', 'ETH-BTC'))).* FROM market_instruments m "
+        "WHERE provider_symbol = 'ETH-USD'"
+    )
+    assert len(checked(two, off_by(BTC="1")).opened) == 1
+    assert {(s, a) for _, s, a in frozen(two)} == {("asset", "BTC"), ("account", "BTC")}
+
+
+def test_an_asset_with_an_odd_name_is_frozen_and_can_be_explained(two: REnv) -> None:
+    name = "1000000MOG.locked"
+    checked(two, off_by(**{name: "1", "BTC": "1", "X": "1"}))
+    assert {a for _, _, a in frozen(two)} == {name, "BTC", "X"}
+    for asset in (name, "X"):
+        moves(two, asset, "1", "other", off_by(**{name: "1", "X": "1"}))
 
 
 def test_the_worker_checks_the_real_new_account(two: REnv) -> None:
@@ -272,6 +362,37 @@ def test_the_worker_checks_the_real_new_account(two: REnv) -> None:
     rows = two.sql("SELECT account_id, result FROM asset_ledger_checks ORDER BY account_id").all()
     assert rows == [(NEW, "exact"), (SECOND, "exact")]
     assert two.sql("SELECT count(*) FROM asset_ledger_entries WHERE account_id = :a", a=NEW)
+
+
+@pytest.mark.parametrize("who", ["check", "owner"])
+def test_a_check_and_the_owners_actions_wait_for_each_other(two: REnv, who: str) -> None:
+    """Or an action could fall between what a check reads and what it writes."""
+    proof = proof_for(two)
+
+    async def go(engine: AsyncEngine) -> bool:
+        async def work() -> None:
+            if who == "check":
+                await asset_ledger.check(engine, reads(engine), SECOND, now=LATER)
+            else:
+                with pytest.raises(LedgerConflictError):
+                    await asset_ledger.reclassify(
+                        engine,
+                        owner_of(two),
+                        SECOND,
+                        asset="USD",
+                        amount=Decimal(1),
+                        reason="r",
+                        reauth_id=proof,
+                    )
+
+        async with engine.begin() as conn:
+            await accounts.lock(conn, "asset_ledger", SECOND)
+            task = asyncio.create_task(work())
+            done, _ = await asyncio.wait({task}, timeout=1)
+        await task
+        return not done
+
+    assert on_engine(two, go) is True
 
 
 # -- T3a, T3b ---------------------------------------------------------------------------------
@@ -326,7 +447,7 @@ def test_a_console_trade_freezes_until_it_is_the_platforms(two: REnv) -> None:
     held = balance(two, SECOND)
 
     # The owner may not type what the venue can tell: all of the difference is that fill's.
-    with pytest.raises(LedgerConflictError, match="not part of the difference"):
+    with pytest.raises(LedgerConflictError, match="book it first"):
         moves(two, "BTC", "1", "other", Faults())
     owner_does(two, "classify_fill", ref=ref)
     with pytest.raises(LedgerConflictError, match="no unknown fill"):
@@ -358,6 +479,25 @@ def test_a_console_trade_freezes_until_it_is_the_platforms(two: REnv) -> None:
     assert frozen(two) == set() and checked(two).result == "exact"
     # It became no strategy's position, no order of ours, and no change of the risk balance.
     assert book(two, SECOND) == [] and balance(two, SECOND) == held
+
+
+def test_a_trade_and_a_withdrawal_that_cancel_out_are_both_found(two: REnv) -> None:
+    """Somebody buys BTC at the venue and moves it out: the BTC balance looks right."""
+    ref = console_buy(two)
+    checked(two)
+    bought = two.sql("SELECT quantity FROM paper_venue_fills").scalar_one()
+    gone = off_by(BTC=f"-{bought}")
+    (btc,) = [
+        f for f in _run(lambda c: asset_ledger.open_freezes(c, SECOND), two.url) if f.asset == "BTC"
+    ]
+    assert all(f.asset != "BTC" for f in checked(two, gone).findings)
+    with pytest.raises(LedgerConflictError, match=r"still unresolved: .*unknown_fill"):
+        owner_does(two, "release", gone, freeze_id=btc.id)
+    with pytest.raises(LedgerConflictError, match="book it first"):
+        moves(two, "BTC", f"-{bought}", "withdrawal", gone)
+    owner_does(two, "classify_fill", gone, ref=ref)
+    moves(two, "BTC", f"-{bought}", "withdrawal", gone, standing="unmanaged")
+    owner_does(two, "release", gone, freeze_id=btc.id)
 
 
 def test_what_is_transferred_out_is_a_classified_withdrawal(two: REnv) -> None:
@@ -582,6 +722,48 @@ def test_a_freeze_only_ends_by_the_owners_release(two: REnv) -> None:
         two.sql("UPDATE asset_ledger_freezes SET released_at = now()")
 
 
+def raw_action(env: REnv, account_id: str, kind: str, *then: str) -> None:
+    """An action of the owner and what is written with it, straight into the database."""
+    proof, owner = proof_for(env), owner_of(env).id
+    engine = create_engine(env.url)
+    try:
+        with engine.begin() as conn:
+            action = conn.scalar(
+                text(
+                    "INSERT INTO asset_ledger_actions (account_id, kind, reason, evidence, "
+                    "principal_id, reauth_id) VALUES (:a, :k, 'r', 'e', :p, :r) RETURNING id"
+                ),
+                {"a": account_id, "k": kind, "p": owner, "r": proof},
+            )
+            for statement in then:
+                conn.execute(text(statement), {"action": action})
+    finally:
+        engine.dispose()
+
+
+def test_one_release_ends_one_freeze(two: REnv) -> None:
+    checked(two, off_by(BTC="1", ETH="1"))
+    end = "UPDATE asset_ledger_freezes SET release_action_id = :action, released_at = now()"
+    with pytest.raises(DBAPIError, match="uq_asset_ledger_freezes_release_action"):
+        raw_action(two, SECOND, "release", end)
+    assert len(frozen(two)) == 2
+    raw_action(two, SECOND, "release", end + " WHERE asset = 'BTC'")
+    assert len(frozen(two)) == 1
+
+
+def test_an_inert_account_takes_no_balance_under_any_name(two: REnv) -> None:
+    faults = off_by(USD="5")
+    with pytest.raises(LedgerConflictError, match="until it is enabled"):
+        moves(two, "USD", "5", "deposit", faults, account=NEW)
+    entry = (
+        "INSERT INTO asset_ledger_entries (account_id, asset, amount, source, cause, standing, "
+        "action_id) VALUES ('protective_halt', 'USD', 5, 'transfer', 'deposit', 'platform', "
+        ":action)"
+    )
+    with pytest.raises(DBAPIError, match="takes no balance until it is enabled"):
+        raw_action(two, NEW, "movement", entry)
+
+
 def insert_entry(env: REnv, **over: Any) -> None:
     values: dict[str, Any] = {
         "account_id": SECOND,
@@ -622,7 +804,7 @@ def test_no_movement_is_recorded_without_its_source(holding: REnv) -> None:
     [
         ("movement", [{"amount": Decimal("NaN")}], "ck_asset_ledger_entries_amount"),
         ("movement", [{"amount": Decimal(0)}], "ck_asset_ledger_entries_amount"),
-        ("movement", [{"asset": "us"}], "ck_asset_ledger_entries_asset"),
+        ("movement", [{"asset": "u s"}], "ck_asset_ledger_entries_asset"),
         ("movement", [{"cause": "trade"}], "ck_asset_ledger_entries_cause"),
         ("movement", [{"standing": "whose"}], "ck_asset_ledger_entries_standing"),
         (
@@ -639,6 +821,20 @@ def test_no_movement_is_recorded_without_its_source(holding: REnv) -> None:
         ("movement", [{"cause": "reclassified"}], "needs the owner's own reclassification"),
         ("external_fill", [{"cause": "external_trade"}], "another trader did is unmanaged"),
         ("reclassification", [{"cause": "reclassified"}], "may not change a balance"),
+        (
+            "reclassification",
+            [
+                {"cause": "reclassified", "amount": Decimal(-1)},
+                {"cause": "reclassified", "standing": "unmanaged"},
+            ],
+            "only what is unmanaged can be reclassified",
+        ),
+        ("movement", [{}, {"asset": "BTC"}], "uq_asset_ledger_entries_movement"),
+        (
+            "external_fill",
+            [{"cause": "external_fee", "standing": "unmanaged", "venue_ref": " "}],
+            "another trader did is unmanaged",
+        ),
     ],
 )
 def test_the_database_refuses_an_entry_that_is_not_what_it_says(
@@ -747,6 +943,26 @@ def test_an_account_has_no_balance_before_the_owner_enrols_it(ready: REnv) -> No
     assert done["reauth_id"] == str(proof) and done["entries"][0]["amount"] == "1234.5"
     with pytest.raises(LedgerConflictError, match="has its opening balance"):
         enrol_for(ready, SECOND, "1")
+
+
+def test_an_account_with_a_ledger_is_funded_by_its_enrolment_alone(two: REnv) -> None:
+    """A deposit would move the risk balance and not the ledger."""
+    before = balance(two, SECOND)
+
+    async def deposit(conn: Any) -> None:
+        await account.deposit(
+            conn,
+            owner_of(two),
+            account_id=SECOND,
+            amount=Decimal(1),
+            quote_currency="USD",
+            note="test",
+            now=LATER,
+        )
+
+    with pytest.raises(account.AccountConflictError, match="is funded by its enrolment"):
+        _run(deposit, two.url)
+    assert balance(two, SECOND) == before
 
 
 def test_enrolment_is_refused_where_it_does_not_belong(ready: REnv) -> None:
@@ -873,6 +1089,10 @@ def test_every_action_needs_the_owner_and_a_fresh_proof(
     assert post(two, route, **body).status_code == 403
     assert two.get(PATH).status_code == 403
     assert two.audit_actions()[-2:] == ["ledger.refused"] * 2
+    refused = two.sql(
+        "SELECT DISTINCT payload ->> 'account_id' FROM audit_events WHERE action = 'ledger.refused'"
+    )
+    assert refused.scalars().all() == [SECOND]
     two.headers = {}
     assert post(two, route, **body).status_code == 401
     assert two.sql("SELECT count(*) FROM asset_ledger_actions").scalar_one() == actions
@@ -884,7 +1104,9 @@ def test_the_owner_enrols_and_reads_the_account_over_the_api(ready: REnv) -> Non
     ready.as_owner()
     done = post(ready, "/enrolment", amount="500", quote_currency="USD")
     assert done.status_code == 201, done.text
+    assert post(ready, "/enrolment", amount=500.12345678, quote_currency="USD").status_code == 422
     assert post(ready, "/enrolment", amount="500", quote_currency="USD").status_code == 409
+    assert ready.audit_actions().count("ledger.conflict") == 1
     assert ready.audit_actions().count("ledger.enrolment") == 1
     checked(ready)
     body = ready.get(PATH).json()
@@ -924,6 +1146,8 @@ def test_the_owner_resolves_a_console_trade_over_the_api(two: REnv) -> None:
         {"evidence": " "},
         {"reason": ""},
         {"x": 1},
+        {"amount": 0.1},
+        {"amount": True},
     ],
 )
 def test_a_malformed_movement_is_refused_without_echoing_credentials(
@@ -933,6 +1157,23 @@ def test_a_malformed_movement_is_refused_without_echoing_credentials(
     secret = "hunter2-do-not-echo"
     response = post(two, "/movements", **(ROUTES[1][1] | over), password=secret)
     assert response.status_code == 422 and secret not in response.text
+
+
+@pytest.mark.parametrize("error", [InconsistentVenueError("x"), OSError("10.0.0.1")])
+def test_a_venue_that_does_not_answer_hides_no_freeze(
+    two: REnv, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    checked(two, off_by(BTC="1"))
+
+    async def fail(*_: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(PaperReads, "balances", fail)
+    two.as_owner()
+    body = two.get(PATH).json()
+    assert (body["conclusive"], body["lines"], len(body["freezes"])) == (False, [], 1)
+    answer = post(two, "/movements", **ROUTES[1][1])
+    assert answer.status_code == 503 and str(error) not in answer.text
 
 
 # -- T98 -------------------------------------------------------------------------------------------
@@ -960,6 +1201,48 @@ def test_the_migration_is_reversible_and_refuses_to_lose_a_ledger(two: REnv) -> 
         command.upgrade(cfg, "0045")
         assert schema(engine) == before
         venue_cash(two, SECOND, "1")
+    finally:
+        engine.dispose()
+
+
+def test_the_downgrade_restores_what_0044_had() -> None:
+    assert TEST_DATABASE_URL is not None
+    db_url = TEST_DATABASE_URL
+    cfg, engine = alembic_config(db_url), create_engine(db_url)
+    try:
+        migrate_to_empty(db_url)
+        command.upgrade(cfg, "0044")
+        before = schema(engine)
+        command.upgrade(cfg, "0045")
+        assert schema(engine) != before
+        command.downgrade(cfg, "0044")
+        assert schema(engine) == before
+    finally:
+        engine.dispose()
+        migrate_to_empty(db_url)
+
+
+def test_the_downgrade_leaves_no_alert_that_cannot_be_closed(two: REnv) -> None:
+    async def go(engine: AsyncEngine) -> None:
+        d = desk(engine, SECOND, LATER)
+        d.reads = None
+        await reconciler(d).run()
+
+    on_engine(two, go)
+    cfg, engine = alembic_config(two.url), create_engine(two.url)
+    try:
+        with engine.begin() as conn:
+            forget_ledger(conn, alerts=False)
+        with pytest.raises(RuntimeError, match=r"alerts holds 1 open one\(s\)"):
+            command.downgrade(cfg, "0044")
+        alert = two.sql("SELECT id FROM alerts").scalar_one()
+        _run(
+            lambda c: alerts.acknowledge(c, owner_of(two), alert, note="seen", now=LATER),
+            two.url,
+        )
+        command.downgrade(cfg, "0044")
+        command.upgrade(cfg, "0045")
+        assert two.sql("SELECT kind FROM alerts").scalars().all() == ["ledger_unchecked"]
     finally:
         engine.dispose()
 

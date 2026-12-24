@@ -5,7 +5,9 @@
   recorded, and no entry that names a fill may say anything else. Every other entry belongs
   to an owner's action.
 * ``asset_ledger_actions``: what the owner did, and why. Each names one successful
-  re-authentication of that owner, at most five minutes old and never used before (T99).
+  re-authentication of that owner, at most five minutes old and used by no other action of
+  the ledger (T99). That it was given for this action is the service's rule: this guard stops
+  mistakes, not a process that can write audit events of its own.
   Entries and releases must be written in the action's own transaction, so nothing can be
   added to it afterwards.
 * ``asset_ledger_freezes``: an asset, or the account, whose balance is not explained (design
@@ -15,9 +17,11 @@
 
 The model is part of a foreign key in each table, so no row can belong to a ``legacy``
 account. ``paper_venue_cash`` takes a second source, ``enrolment``: the money of an opening
-balance the ledger records. An ``inert`` account still takes neither.
+balance the ledger records. An ``inert`` account still takes neither, nor any entry of the
+owner's.
 
-The downgrade refuses while there is an entry, an action or a freeze.
+The downgrade refuses while there is an entry, an action or a freeze, or an open alert of a
+new kind. The older constraint on alert kinds comes back unvalidated if closed ones are kept.
 
 Revision ID: 0045
 Revises: 0044
@@ -54,6 +58,7 @@ ALERTS_0037: Final = (
 )
 ALERTS: Final = (
     ALERTS_0037 + ", ('ledger_freeze', 'critical', false), "
+    "('ledger_unchecked', 'critical', false), "
     "('snapshot_inconclusive', 'warning', false)"
 )
 
@@ -161,16 +166,17 @@ BEGIN
         RAISE EXCEPTION '{ENTRIES}: the entry needs the owner''s own % action, made with it',
             wanted USING ERRCODE = 'insufficient_privilege';
     END IF;
-    IF wanted = 'external_fill' AND (NEW.standing <> 'unmanaged' OR NEW.venue_ref IS NULL) THEN
+    IF wanted = 'external_fill' AND (NEW.standing <> 'unmanaged'
+            OR coalesce(btrim(NEW.venue_ref), '') = '') THEN
         RAISE EXCEPTION '{ENTRIES}: what another trader did is unmanaged'
             USING ERRCODE = 'check_violation';
     END IF;
+    SELECT * INTO owner FROM paper_accounts WHERE account_id = NEW.account_id;
+    IF owner.entries_state = 'inert' THEN
+        RAISE EXCEPTION '{ENTRIES}: account % takes no balance until it is enabled',
+            NEW.account_id USING ERRCODE = 'insufficient_privilege';
+    END IF;
     IF NEW.source = 'enrolment' THEN
-        SELECT * INTO owner FROM paper_accounts WHERE account_id = NEW.account_id;
-        IF owner.entries_state = 'inert' THEN
-            RAISE EXCEPTION '{ENTRIES}: account % takes no balance until it is enabled',
-                NEW.account_id USING ERRCODE = 'insufficient_privilege';
-        END IF;
         IF NEW.asset IS DISTINCT FROM owner.quote_currency OR NEW.asset IS DISTINCT FROM (
             SELECT p.body ->> 'quote_currency' FROM risk_policies p
             WHERE p.account_id = NEW.account_id AND p.environment = 'paper'
@@ -186,14 +192,26 @@ END;
 $$;
 """  # noqa: S608 - fixed text, no input
 
-# Reclassifying says whose a balance is. It never changes how much there is.
+# Reclassifying says whose a balance is: what is unmanaged, or part of it, becomes the
+# platform's. It never changes how much there is.
 RECLASSIFIED: Final = f"""
 CREATE FUNCTION asset_ledger_reclassified() RETURNS trigger
 LANGUAGE plpgsql AS $$
+DECLARE
+    moved numeric;
+    rest numeric;
 BEGIN
     IF EXISTS (SELECT 1 FROM {ENTRIES} WHERE action_id = NEW.action_id
                GROUP BY asset HAVING sum(amount) <> 0) THEN
         RAISE EXCEPTION '{ENTRIES}: a reclassification may not change a balance'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT coalesce(sum(amount) FILTER (WHERE action_id = NEW.action_id), 0),
+           coalesce(sum(amount), 0) INTO moved, rest
+        FROM {ENTRIES} WHERE account_id = NEW.account_id AND asset = NEW.asset
+        AND standing = 'unmanaged';
+    IF NOT (moved < 0 AND rest >= 0 OR moved > 0 AND rest <= 0) THEN
+        RAISE EXCEPTION '{ENTRIES}: only what is unmanaged can be reclassified'
             USING ERRCODE = 'check_violation';
     END IF;
     RETURN NULL;
@@ -333,7 +351,7 @@ def _create_tables() -> None:
         ENTRIES,
         sa.Column("id", sa.BigInteger(), sa.Identity(), primary_key=True),
         *_account(ENTRIES),
-        sa.Column("asset", sa.String(10), nullable=False),
+        sa.Column("asset", sa.String(64), nullable=False),
         # No scale: a price times a quantity keeps every digit.
         sa.Column("amount", sa.Numeric(), nullable=False),
         sa.Column("source", sa.String(20), nullable=False),
@@ -346,7 +364,8 @@ def _create_tables() -> None:
         sa.CheckConstraint(
             f"amount <> 0 AND amount {FINITE.format('amount')}", name=f"ck_{ENTRIES}_amount"
         ),
-        sa.CheckConstraint("asset ~ '^[A-Z0-9]{2,10}$'", name=f"ck_{ENTRIES}_asset"),
+        # Whatever a venue may call an asset: one that no entry could name would stay frozen.
+        sa.CheckConstraint("asset ~ '^[A-Za-z0-9._-]{1,64}$'", name=f"ck_{ENTRIES}_asset"),
         sa.CheckConstraint(
             "(source, cause) IN (('enrolment', 'opening_balance'), ('fill', 'trade'), "
             "('fee', 'quote_fee'), ('fee', 'base_fee'), ('fee', 'third_asset_fee'), "
@@ -389,13 +408,22 @@ def _create_tables() -> None:
         unique=True,
         postgresql_where=sa.text("venue_ref IS NOT NULL"),
     )
+    op.create_index(  # one movement explains one amount of one asset
+        f"uq_{ENTRIES}_movement",
+        ENTRIES,
+        ["action_id"],
+        unique=True,
+        postgresql_where=sa.text(
+            "cause IN ('deposit', 'withdrawal', 'venue_correction', 'fee_correction', 'other')"
+        ),
+    )
     op.create_table(
         FREEZES,
         sa.Column("id", sa.BigInteger(), sa.Identity(), primary_key=True),
         *_account(FREEZES),
         sa.Column("scope", sa.String(10), nullable=False),
         sa.Column("reason", sa.String(30), nullable=False),
-        sa.Column("asset", sa.String(10), nullable=True),
+        sa.Column("asset", sa.String(64), nullable=True),
         sa.Column("key", sa.String(200), nullable=False),
         sa.Column("detail", sa.Text(), nullable=False),
         _now("opened_at"),
@@ -415,11 +443,13 @@ def _create_tables() -> None:
         sa.CheckConstraint(
             "(release_action_id IS NULL) = (released_at IS NULL)", name=f"ck_{FREEZES}_release"
         ),
+        sa.UniqueConstraint("release_action_id", name=f"uq_{FREEZES}_release_action"),
     )
     op.create_index(
         f"uq_{FREEZES}_open",
         FREEZES,
-        ["account_id", "reason", "key"],
+        # An asset that becomes cash gets an account freeze beside its own.
+        ["account_id", "reason", "key", "scope"],
         unique=True,
         postgresql_where=sa.text("released_at IS NULL"),
     )
@@ -506,14 +536,29 @@ def upgrade() -> None:
 def downgrade() -> None:
     # Locked first, so no row can arrive between the check and the change.
     op.execute(
-        f"LOCK TABLE fills, {CASH}, {ACTIONS}, {ENTRIES}, {FREEZES} IN ACCESS EXCLUSIVE MODE"
+        f"LOCK TABLE alerts, fills, {CASH}, {ACTIONS}, {ENTRIES}, {FREEZES} "
+        "IN ACCESS EXCLUSIVE MODE"
     )
     for table in (ACTIONS, ENTRIES, FREEZES):
         found = op.get_bind().scalar(sa.text(f"SELECT count(*) FROM {table}"))  # noqa: S608
         if found:
             raise RuntimeError(f"{table} holds {found} row(s) that this downgrade would lose")
-    # Alerts of the new kinds stay as records; no new one is accepted.
-    _alert_kinds(ALERTS_0037, validate=False)
+    # Closed alerts of the new kinds stay as records. An open one could not be closed any more:
+    # the older constraint would refuse the change.
+    kinds = "('ledger_freeze', 'ledger_unchecked', 'snapshot_inconclusive')"
+    kept, still_open = (
+        op.get_bind()
+        .execute(
+            sa.text(
+                "SELECT count(*), count(*) FILTER (WHERE acknowledged_at IS NULL) "  # noqa: S608
+                f"FROM alerts WHERE kind IN {kinds}"
+            )
+        )
+        .one()
+    )
+    if still_open:
+        raise RuntimeError(f"alerts holds {still_open} open one(s) to acknowledge first")
+    _alert_kinds(ALERTS_0037, validate=not kept)
     _edit_cash_guard(*reversed(CASH_EDIT))
     op.drop_constraint(f"ck_{CASH}_source", CASH, type_="check")
     op.create_check_constraint(f"ck_{CASH}_source", CASH, "source = 'fixture'")

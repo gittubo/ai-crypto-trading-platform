@@ -38,6 +38,7 @@ Kind = Literal[
     "protection_failed",
     "stop_gapped",
     "ledger_freeze",
+    "ledger_unchecked",
     "snapshot_inconclusive",
 ]
 Severity = Literal["critical", "warning"]
@@ -72,6 +73,9 @@ KINDS: Final[dict[str, KindSpec]] = {
     # through an alert, because a halting alert stops every account: the freeze itself, with
     # its own scope, is in ``asset_ledger_freezes``.
     "ledger_freeze": KindSpec("critical", False),
+    # Its ledger could not be compared with the venue at all. The account opens nothing new in
+    # that pass; it does not halt the others, for the same reason.
+    "ledger_unchecked": KindSpec("critical", False),
     # Its venue could not be read consistently for ten checks in a row (A15).
     "snapshot_inconclusive": KindSpec("warning", False),
 }

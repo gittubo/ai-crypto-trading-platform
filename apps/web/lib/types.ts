@@ -593,6 +593,7 @@ export type AlertKind =
   | "protection_failed"
   | "stop_gapped"
   | "ledger_freeze"
+  | "ledger_unchecked"
   | "snapshot_inconclusive";
 
 export type Alert = {

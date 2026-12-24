@@ -65,8 +65,19 @@ LEDGER_TABLES = (
 )
 
 
-def forget_ledger(conn: Connection) -> None:
-    """Test shortcut around the guards: no asset ledger, nor the venue cash it accounts for."""
+def forget_ledger(conn: Connection, *, alerts: bool = True) -> None:
+    """Test shortcut around the guards: no asset ledger, nor the venue cash it accounts for,
+    nor (``alerts``) an open alert about it."""
+    if alerts:
+        conn.execute(text("ALTER TABLE alerts DISABLE TRIGGER USER"))
+        conn.execute(
+            text(
+                "UPDATE alerts SET acknowledged_at = last_seen_at, acknowledged_by = (SELECT "
+                "min(id) FROM principals), ack_note = 'test' WHERE acknowledged_at IS NULL "
+                "AND (kind LIKE 'ledger_%' OR kind = 'snapshot_inconclusive')"
+            )
+        )
+        conn.execute(text("ALTER TABLE alerts ENABLE TRIGGER USER"))
     for table in ("paper_venue_cash", *LEDGER_TABLES):
         conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER USER"))
         conn.execute(text(f"DELETE FROM {table}"))  # noqa: S608

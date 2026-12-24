@@ -9,14 +9,20 @@ The legacy account has no asset ledger: every route answers 404 for it.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, StringConstraints
-from sqlalchemy.exc import DBAPIError
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    StringConstraints,
+)
+from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.api.risk import Keys, reauthenticate
@@ -27,16 +33,33 @@ from app.core.logging import get_logger
 from app.execution import asset_ledger
 from app.execution.ledger_identity import EXACT
 from app.execution.paper_reads import PAPER_SKEW, PaperReads
-from app.execution.venue_reads import VenueReads
+from app.execution.venue_reads import (
+    BalanceNotReportedError,
+    InconsistentVenueError,
+    VenueReads,
+)
 from app.risk.policy import Currency, Notional
 
 router = APIRouter(prefix="/risk/asset-ledger/{account_id}", tags=["risk"])
 Engine = Annotated[AsyncEngine, Depends(get_engine)]
 log = get_logger(__name__)
+UNREADABLE = (BalanceNotReportedError, InconsistentVenueError, DBAPIError, OSError)
 
-Asset = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]{2,10}$")]
+
+def _exact(value: Any) -> Any:
+    """A JSON number with a fraction has been rounded to a float before it gets here."""
+    if isinstance(value, float | bool):
+        raise ValueError("send the amount as a string, so that every digit arrives")
+    return value
+
+
+Asset = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._-]{1,64}$")]
 # A price times a quantity has up to 24 places, and what is left of one must be enterable.
-Amount = Annotated[Decimal, Field(max_digits=60, decimal_places=40, allow_inf_nan=False)]
+Amount = Annotated[
+    Decimal,
+    BeforeValidator(_exact),
+    Field(max_digits=60, decimal_places=40, allow_inf_nan=False),
+]
 Reason = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=asset_ledger.MAX_REASON),
@@ -56,7 +79,9 @@ class ActionIn(BaseModel):
 
 
 class EnrolIn(ActionIn):
-    amount: Notional  # the owner's figure; there is no default (A17-f)
+    amount: Annotated[
+        Notional, BeforeValidator(_exact)
+    ]  # the owner's figure; there is no default (A17-f)
     quote_currency: Currency
 
 
@@ -129,7 +154,7 @@ class LedgerOut(BaseModel):
     basis: str = "simulated (paper)"
     last_check: str | None  # exact, frozen or inconclusive
     checked_at: datetime | None
-    conclusive: bool  # False: the venue moved while this was being read; there are no lines
+    conclusive: bool  # False: the venue could not be read as of one moment; there are no lines
     lines: list[LineOut]
     findings: list[str]
     unknown_fills: list[str]
@@ -148,6 +173,7 @@ async def _owner(principal: CurrentPrincipal, request: Request, engine: Engine) 
                 action="ledger.refused",
                 payload={
                     "principal_id": principal.id,
+                    "account_id": request.path_params["account_id"][:32],
                     "method": request.method,
                     "route": request.scope["route"].path,
                 },
@@ -172,14 +198,38 @@ async def _reads(engine: Engine, account_id: str) -> VenueReads:
 Reads = Annotated[VenueReads, Depends(_reads)]
 
 
-async def _done(action: Awaitable[int]) -> Done:
+async def _done(
+    engine: AsyncEngine, principal: Principal, account_id: str, request: Request, action: Any
+) -> Done:
+    """The action's result, or why it was refused. A refusal is recorded: the proof given for
+    it is spent."""
+    cause: Exception
     try:
         return Done(action_id=await action)
     except asset_ledger.LedgerConflictError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    except DBAPIError as exc:  # the database's own rules, for example an expired proof
-        log.warning("ledger_action_refused", error=type(exc).__name__)
-        raise HTTPException(status.HTTP_409_CONFLICT, "the ledger refused the action") from exc
+        detail, cause = str(exc), exc
+    except (IntegrityError, ProgrammingError) as exc:  # the database's own rules
+        detail, cause = "the ledger refused the action", exc
+    except UNREADABLE as exc:
+        log.warning("ledger_action_failed", error=type(exc).__name__)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "the venue or the database did not answer; read the ledger before trying again",
+        ) from exc
+    log.warning("ledger_action_refused", error=type(cause).__name__)
+    async with engine.begin() as conn:
+        await audit(
+            conn,
+            actor=principal.name,
+            action="ledger.conflict",
+            payload={
+                "principal_id": principal.id,
+                "account_id": account_id,
+                "route": request.scope["route"].path,
+                "detail": detail[: asset_ledger.MAX_EVIDENCE],
+            },
+        )
+    raise HTTPException(status.HTTP_409_CONFLICT, detail) from cause
 
 
 @router.get("", response_model=LedgerOut)
@@ -187,8 +237,8 @@ async def ledger(_: LedgerOwner, account_id: str, engine: Engine, reads: Reads) 
     """What the ledger and the venue say now, and what is frozen. Changes nothing."""
     try:
         seen = await asset_ledger.look(engine, reads, account_id)
-    except asset_ledger.InconclusiveError:
-        seen = None
+    except (asset_ledger.InconclusiveError, *UNREADABLE):
+        seen = None  # what is frozen shows all the same
     async with engine.connect() as conn:
         last = await asset_ledger.last_check(conn, account_id)
         freezes = await asset_ledger.open_freezes(conn, account_id)
@@ -240,6 +290,10 @@ async def enrol(
     """The account's opening balance: new paper money, once."""
     proof = await reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     return await _done(
+        engine,
+        principal,
+        account_id,
+        request,
         asset_ledger.enrol(
             engine,
             principal,
@@ -249,7 +303,7 @@ async def enrol(
             reason=body.reason,
             reauth_id=proof,
             now=utcnow(),
-        )
+        ),
     )
 
 
@@ -266,6 +320,10 @@ async def movement(
     """Explain all or part of a difference."""
     proof = await reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     return await _done(
+        engine,
+        principal,
+        account_id,
+        request,
         asset_ledger.record_movement(
             engine,
             reads,
@@ -280,7 +338,7 @@ async def movement(
             venue_transfer=body.venue_transfer,
             reauth_id=proof,
             now=utcnow(),
-        )
+        ),
     )
 
 
@@ -297,6 +355,10 @@ async def external_fill(
     """Book a trade the platform did not make, as the venue reports it."""
     proof = await reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     return await _done(
+        engine,
+        principal,
+        account_id,
+        request,
         asset_ledger.classify_fill(
             engine,
             reads,
@@ -306,7 +368,7 @@ async def external_fill(
             reason=body.reason,
             reauth_id=proof,
             now=utcnow(),
-        )
+        ),
     )
 
 
@@ -323,6 +385,10 @@ async def reclassification(
     """Make what is unmanaged platform capital."""
     proof = await reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     return await _done(
+        engine,
+        principal,
+        account_id,
+        request,
         asset_ledger.reclassify(
             engine,
             principal,
@@ -331,7 +397,7 @@ async def reclassification(
             amount=body.amount,
             reason=body.reason,
             reauth_id=proof,
-        )
+        ),
     )
 
 
@@ -349,6 +415,10 @@ async def release(
     """End a freeze whose cause is gone."""
     proof = await reauthenticate(principal, body.password, body.totp_code, request, engine, keys)
     return await _done(
+        engine,
+        principal,
+        account_id,
+        request,
         asset_ledger.release(
             engine,
             reads,
@@ -358,5 +428,5 @@ async def release(
             reason=body.reason,
             reauth_id=proof,
             now=utcnow(),
-        )
+        ),
     )

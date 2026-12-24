@@ -184,6 +184,13 @@ def test_an_order_and_a_transfer_nobody_knows_freeze_the_account() -> None:
     assert result.line("BTC").unidentified == 0
 
 
+def test_what_an_unbooked_movement_touched_is_known_though_it_no_longer_shows() -> None:
+    f = fill(client_order_id="stranger", fee_asset="BNB")
+    sent = Transfer(venue_transfer_id="t1", asset="SOL", amount=D(-1), at=AT)
+    result = assess(seen(venue_fills=(f,), transfers=(sent,)))
+    assert result.unbooked_assets == {"ETH", "USDT", "BNB", "SOL"}
+
+
 def test_a_third_asset_fee_is_debited_from_that_asset() -> None:
     fee = [leg for leg in legs(fill(fee_asset="BNB")) if leg.source == "fee"]
     assert [(leg.cause, leg.asset, leg.amount) for leg in fee] == [

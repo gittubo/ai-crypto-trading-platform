@@ -56,7 +56,11 @@ log = get_logger(__name__)
 
 _WORKING: Final = (
     "SELECT client_order_id FROM orders WHERE venue = :venue AND account_id = :account "
-    "AND state NOT IN ('filled', 'cancelled', 'rejected', 'expired') "
+    "AND (state NOT IN ('filled', 'cancelled', 'rejected', 'expired') "
+    # Closed while its last fills were not reported yet. The legacy account keeps the pass it
+    # always had.
+    "OR (CAST(:unsettled AS boolean) AND filled_quantity > (SELECT coalesce(sum(f.quantity), 0) "
+    "FROM fills f WHERE f.order_id = orders.id))) "
     # One never sent is the executor's to send, unless it is a buy of a paused account: no
     # pass sends it any more, so syncing it withdraws it, and the drain can end (plan M3).
     "AND NOT (state = 'pending_submit' AND submit_attempts = 0 AND NOT (side = 'buy' "
@@ -104,7 +108,8 @@ class Report:
     synced: int
     findings: tuple[Finding, ...]
     alert_ids: tuple[int, ...]
-    ledger: Checked | None = None  # None: the account has no asset ledger
+    ledger: Checked | None = None  # None: the account has no asset ledger, or it failed
+    unchecked: Exception | None = None  # why the ledger could not be checked
 
 
 class Reconciler:
@@ -131,14 +136,15 @@ class Reconciler:
         return self.executor.adapter.account_id
 
     async def run(self) -> Report:
-        """One reconciliation pass. Raises what stopped it, after recording an alert."""
+        """One reconciliation pass. Raises what stopped it, after recording an alert. A ledger
+        that could not be checked is reported in ``unchecked`` instead: the pass itself is good,
+        so stops may still be placed, and the caller opens nothing new in the account."""
         require_paper(self.executor.adapter, self.executor.mode)
         try:
             async with self.executor.engine.connect() as conn:
                 model = await accounts.accounting_model(conn, self._account)
             self._by_asset = model != accounts.LEGACY_MODEL
             synced, found = await self._pass()
-            ledger = await self._check_ledger() if self._by_asset else None
         except Exception as exc:
             failed = Finding(
                 "reconciliation_failed",
@@ -151,13 +157,27 @@ class Reconciler:
             raise
         findings = list({f.dedupe_key: f for f in found}.values())
         ids = await self._raise(findings)
+        ledger, unchecked = await self._check_ledger() if self._by_asset else (None, None)
         log.info("reconciled", synced=synced, findings=len(findings))
-        return Report(synced, tuple(findings), ids, ledger)
+        return Report(synced, tuple(findings), ids, ledger, unchecked)
 
-    async def _check_ledger(self) -> Checked:
-        if self.reads is None:
-            raise RuntimeError(f"account {self._account} cannot be checked without venue reads")
-        return await check(self.executor.engine, self.reads, self._account, now=self.executor.now())
+    async def _check_ledger(self) -> tuple[Checked | None, Exception | None]:
+        """A failure has an alert of its own, which does not halt: a halting one would stop the
+        legacy account, which has no ledger."""
+        try:
+            if self.reads is None:
+                raise RuntimeError(f"account {self._account} cannot be checked without reads")
+            now = self.executor.now()
+            return await check(self.executor.engine, self.reads, self._account, now=now), None
+        except Exception as exc:
+            failed = Finding(
+                "ledger_unchecked",
+                "the asset ledger could not be checked",
+                f"the check stopped with {type(exc).__name__}",
+                "ledger:unchecked",
+            )
+            await self._raise([failed])
+            return None, exc
 
     async def _pass(self) -> tuple[int, list[Finding]]:
         findings: list[Finding] = []
@@ -186,7 +206,12 @@ class Reconciler:
                 r.client_order_id
                 for r in await conn.execute(
                     text(_WORKING),
-                    {"venue": self._venue, "account": self._account, "instrument": instrument},
+                    {
+                        "venue": self._venue,
+                        "account": self._account,
+                        "instrument": instrument,
+                        "unsettled": self._by_asset,
+                    },
                 )
             ]
         for cid in cids:
