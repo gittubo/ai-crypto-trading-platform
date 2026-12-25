@@ -4,7 +4,9 @@ answers. No market data is ingested, so the decision explained is a stored no-tr
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -13,9 +15,15 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.auth.service import Scope
+from app.contracts import intents
+from app.contracts.intents import NoTrade, decision_key
 from app.explanations.service import (
+    IDENTITY_FIELDS,
     LABEL,
+    NUMBER_FIELDS,
     SYSTEM_PROMPT,
+    TEXT_FIELDS,
+    TIME_FIELDS,
     DecisionExplainer,
     Explanation,
     Point,
@@ -23,8 +31,11 @@ from app.explanations.service import (
 )
 from app.jobs.worker import Worker
 from app.knowledge.llm import LLMPermanentError, LLMResult
+from app.strategies import spec as strategy_spec
+from app.strategies.spec import StrategySpec
 from tests.conftest import requires_db
 from tests.research.conftest import REnv
+from tests.strategies.test_spec import example
 
 Answer = Explanation | Exception | None
 
@@ -133,6 +144,246 @@ def test_an_explanation_citing_real_fields_and_numbers_passes() -> None:
 def test_verify_refuses_unfounded_explanations(bad: Explanation, expected: str) -> None:
     errors = verify(bad, DOCS)
     assert any(expected in e for e in errors), errors
+
+
+def stored_no_trade(bar: datetime, decided_at: datetime) -> dict[str, Any]:
+    """The documents of a no-trade as the worker reads them, for a bar and clock chosen here."""
+    spec = StrategySpec.model_validate(example())
+    decision = NoTrade.model_validate(
+        {
+            "contract_version": "1",
+            "mode": "research",
+            "decision_key": decision_key(
+                strategy_id=1,
+                version_number=1,
+                instrument="BTC-USD",
+                timeframe="1h",
+                bar_open_time=bar,
+                mode="research",
+            ),
+            "strategy": {"strategy_id": 1, "version_number": 1, "spec_hash": spec.content_hash()},
+            "instrument": "BTC-USD",
+            "market_type": "spot",
+            "timeframe": "1h",
+            "bar_open_time": bar,
+            "decided_at": decided_at,
+            "kind": "no_trade",
+            "reason": "stale_data",
+            "detail": "no BTC-USD market data is ingested",
+            "data_as_of": None,
+            "market_snapshot": None,
+        }
+    )
+    return {
+        "decision": json.loads(decision.canonical_json()),
+        "spec": json.loads(spec.canonical_json()),
+    }
+
+
+INVENTED = "It wins 55% of the time."
+
+
+def test_digits_inside_a_hash_are_not_known_numbers() -> None:
+    """The decision of 2026-12-23 06:00 UTC, whose key contains 7c055b."""
+    bar = datetime(2026, 12, 23, 6, tzinfo=UTC)
+    docs = stored_no_trade(bar, bar + timedelta(hours=1, minutes=10))
+    assert "7c055b" in docs["decision"]["decision_key"]
+    assert verify(explanation(INVENTED), docs) == [
+        "summary: ['55'] do not appear in the decision or spec"
+    ]
+
+
+def test_an_invented_number_is_refused_whatever_the_hour_and_minute() -> None:
+    """The stored decision of the tests below depends on the clock; the verdict may not."""
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    for hour in range(24 * 31):
+        bar = start + timedelta(hours=hour)
+        decided_at = bar + timedelta(hours=1, minutes=hour % 60, seconds=55, microseconds=55)
+        errors = verify(explanation(INVENTED), stored_no_trade(bar, decided_at))
+        assert errors == ["summary: ['55'] do not appear in the decision or spec"], bar
+
+
+HASH = "9a7d7c055b8f0c3c" * 4
+SOURCES: dict[str, Any] = {
+    "decision": {
+        "decision_key": HASH,
+        "strategy": {"strategy_id": 55, "version_number": 56, "spec_hash": HASH},
+        "market_snapshot": {"snapshot_id": 57, "content_sha256": "58" * 32},
+        "evidence_refs": [{"kind": "backtest_run", "id": 59}],
+        "instrument": "1000SHIB-USD",
+        "timeframe": "15m",
+        "bar_open_time": "2026-12-23T06:45:00Z",
+        "decided_at": "2026-12-23T07:01:55.550000Z",
+        "entry": {"reference_price": "1234.5"},
+        "thesis": "SMA 20/50: held at the close of the 15m bar opening "
+        "2026-12-23T06:45:00+00:00 on 1000SHIB-USD, build 61ab3c, 62.5a7.",
+        "reason": "invalid_data",
+        "detail": "first gap 2026-12-20T03:30:00+00:00 to 2026-12-20T04:15:00+00:00",
+        "unclassified": "63",
+    },
+    "spec": {
+        "summary": "Hold at most 30 bars; wait for .75 ATR; tested since 2021-03-04.",
+        "exit": {"stop_loss": {"percent": "2.25"}},
+        "entry": {"right": {"kind": "const", "value": "-70"}, "left": {"period": 14}},
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Reference 1,234.5, stop 2.25%, level -70, period 14.",
+        "The 15m averages 20 and 50, held at most 30 bars.",
+        "No 1000SHIB-USD trade.",
+        "Bar 2026-12-23T06:45:00Z.",
+        "Bar 2026-12-23T06:45:00+00:00, decided 2026-12-23T07:01:55.55Z.",
+        "Bar 2026-12-23 06:45 UTC.",
+        "Bar of 2026-12-23, at 06:45, decided at 07:01:55.",
+        "Bar at 6:45 on 2026-12-23.",
+        "The gap runs from 2026-12-20 03:30 to 2026-12-20 04:15.",
+        "Tested since 2021-03-04.",
+        "Wait for .75 ATR, that is 0.75.",
+        "SMA20 is above SMA50.",
+        "The reference is 1.2345e3.",
+    ],
+)
+def test_numbers_and_times_the_data_states_may_be_quoted(text: str) -> None:
+    assert verify(explanation(text), SOURCES) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        *((f"It wins {n}% of the time.", str(n)) for n in (55, 56, 57, 58, 59, 61, 62, 63)),
+        ("It wins 62.5% of the time.", "62.5"),
+        # Parts of a time are not numbers of their own ...
+        ("It wins 45% of the time.", "45"),
+        ("It wins 23% of the time.", "23"),
+        ("It returns 2026 dollars.", "2026"),
+        # ... nor is the number inside an instrument's symbol.
+        ("Target 1000.", "1000"),
+        # A time is right as a whole or refused, even if its parts are known numbers.
+        ("Bar at 06:50.", "06:50"),
+        ("Bar at 14:15.", "14:15"),
+        ("Bar 2026-12-24.", "2026-12-24"),
+        ("Bar 2026-12-20 06:45.", "2026-12-20 06:45"),
+        ("Decided 2026-12-23T07:01:56Z.", "2026-12-23T07:01:56Z"),
+        ("Since 2021-03-04 00:00.", "2021-03-04 00:00"),
+        # Only UTC on a 24-hour clock can be compared with the data.
+        ("Bar 2026-12-23T06:45:00+02:00.", "2026-12-23T06:45:00+02:00"),
+        ("Bar at 6:45 pm.", "6:45 pm"),
+        ("Bar at 6:45pm.", "6:45pm"),
+        ("Between 06:45-07:55.", "07:55"),
+        # Every digit is read, however the number is spelled.
+        ("It wins .55 of the time.", ".55"),
+        ("It wins .5 of the time.", ".5"),
+        ("It wins (.55) of the time.", ".55"),
+        ("It wins -.55 of the time.", ".55"),
+        ("It wins x55 of the time.", "55"),
+        ("It wins p_55 of the time.", "55"),
+        ("It wins x.55 of the time.", ".55"),
+        ("It returns USD55.5 a day.", "55.5"),
+        ("It returns 1e5 dollars.", "1e5"),
+        ("It returns 1E+5 dollars.", "1E+5"),
+        ("It returns 1e9999999999999999999 dollars.", "1e9999999999999999999"),
+        ("It returns 1e-9999999 dollars.", "1e-9999999"),  # tiny, but not zero
+        # Without a space, a full stop reads as a decimal point: 0.20, not 20.
+        ("The average is short.20 bars.", ".20"),
+    ],
+)
+def test_identifiers_parts_of_times_and_wrong_times_are_refused(text: str, refused: str) -> None:
+    (error,) = verify(explanation(text), SOURCES)
+    assert error.startswith(f"summary: ['{refused}'] do not appear in the decision or spec")
+
+
+WORDED: dict[str, Any] = {
+    "decision": {
+        "reason": "no_signal",
+        "expected_costs": {"round_trip_bps": "5000"},
+        "detail": "9 out of 10 bars; volume under 5k and 2.5 million; hold fifty bars",
+        "thesis": "Wait for one hundred and twenty bars. Risk 2%, never 40 000.",
+    },
+    "spec": {"exit": {"stop_loss": {"percent": "3"}}},
+}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # The same value in another spelling.
+        "The cost is 5k, 5 thousand, five thousand, 5 000, 5,000 or 5'000.",
+        "Volume is under 2.5 million, that is 2,500,000 or 2.5M.",
+        "Hold 50 or Fifty bars, and wait 120 or a hundred and twenty.",
+        "At 9 out of 10 bars, or nine in ten; never 40,000.",
+        "Risk 2% or two percent, stop 3 percent.",
+        # Small counts that are not rates need no source.
+        "Two conditions, three bars, 1R, one of four rules, ten checks.",
+        "Seven 5m bars.",
+        # Vague wording states no number.
+        "Half the bars and hundreds of trades; someone often listened.",
+    ],
+)
+def test_scaled_and_worded_numbers_the_data_states_may_be_quoted(text: str) -> None:
+    assert verify(explanation(text), WORDED) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        ("Target 7k.", ["7k"]),
+        ("Target 7 K.", ["7 K"]),
+        ("Target 7M.", ["7M"]),
+        ("Target 7bn.", ["7bn"]),
+        ("It returns 7 million.", ["7 million"]),
+        ("It returns 7 hundred thousand.", ["7 hundred thousand"]),
+        ("It returns 7 000.", ["7 000"]),
+        ("It returns 7\u202f000 000.", ["7 000 000"]),
+        ("It returns 7'000.", ["7'000"]),
+        ("It wins fifty-five percent.", ["fifty-five"]),
+        ("It wins SIXTY percent.", ["SIXTY"]),
+        ("Between twenty and thirty trades.", ["twenty", "thirty"]),
+        ("It returns a thousand dollars.", ["thousand"]),
+        ("It returns two hundred and five.", ["two hundred and five"]),
+        ("It returns seven million two hundred.", ["seven million two hundred"]),
+        ("It wins 8 out of 11.", ["8", "11"]),
+        ("It wins 7 out of 8.", ["7", "8"]),
+        ("It wins seven in eight times.", ["seven", "eight"]),
+        ("It wins 7 of every 8.", ["7", "8"]),
+        ("It wins 7/8 of the time.", ["7", "8"]),
+        ("It wins 7% of the time.", ["7"]),
+        ("It wins 7 per cent.", ["7"]),
+        ("It gains seven percentage points.", ["seven"]),
+        ("It wins \u2075\u2075%.", ["55"]),
+        ("It wins \u215e of the time.", ["7", "8"]),
+        ("It wins 7\uff05.", ["7"]),
+        # "5k" in the data states 5000, not 5.
+        ("It wins 5% of the time.", ["5"]),
+    ],
+)
+def test_scaled_worded_and_rate_numbers_need_a_source(text: str, refused: list[str]) -> None:
+    assert verify(explanation(text), WORDED) == [
+        f"summary: {refused} do not appear in the decision or spec"
+    ]
+
+
+def test_every_contract_field_is_classified_for_the_number_check() -> None:
+    """An unlisted field counts as stating nothing, so this is safe without the test; it
+    makes whoever adds a field decide whether an explanation may quote it."""
+    fields: set[str] = set()
+    for published in (intents.json_schema_text(), strategy_spec.json_schema_text()):
+        schema = json.loads(published)
+        for model in (schema, *schema["$defs"].values()):
+            fields |= set(model.get("properties", {}))
+    groups = (NUMBER_FIELDS, TEXT_FIELDS, TIME_FIELDS, IDENTITY_FIELDS)
+    assert sum(map(len, groups)) == len(frozenset().union(*groups))  # no field in two groups
+    # Containers, enumerations and flags: nothing in them is a number.
+    assert fields - frozenset().union(*groups) == {
+        "action", "advisory", "ai_contribution", "basis", "entry", "evidence_refs", "exit",
+        "exit_policy", "exit_rule", "exit_when", "expected_costs", "expected_trades_per_month",
+        "field", "kind", "left", "market", "market_snapshot", "market_type", "mode", "of",
+        "order", "proposed_risk_budget", "reason", "right", "risk_limits", "side", "sizing",
+        "method", "stop_loss", "strategy", "take_profit",
+    }  # fmt: skip
 
 
 # -- through the API and the worker ----------------------------------------------------------

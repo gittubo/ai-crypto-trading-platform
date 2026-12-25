@@ -3,9 +3,10 @@
 A run sends one stored decision and its strategy spec to the configured model as
 untrusted data and asks for a plain-language explanation. The explanation is checked
 here before it is stored: every point must cite paths that exist in the decision or the
-spec, and every number it states must appear in them, so the model can neither invent a
-figure nor point at evidence that is not there. A failing answer gets one repair attempt
-with the errors.
+spec, and every number, date and time it states must appear in a field that states one, so
+the model can neither invent a figure nor point at evidence that is not there. Digits in a
+hash or an identifier are not numbers. A failing answer gets one repair attempt with the
+errors.
 
 An explanation cannot change a decision. Decisions are written first and are immutable,
 the explanation lives in its own table, and its foreign key names the decision's id and
@@ -19,8 +20,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
-from decimal import Decimal, InvalidOperation
+import unicodedata
+from collections.abc import Iterable, Mapping, Sequence, Set
+from decimal import Decimal, DecimalException
+from itertools import pairwise
 from typing import Any, Final
 
 from pydantic import BaseModel, Field
@@ -51,7 +54,8 @@ MAX_CITES: Final = 5
 MAX_CAVEAT: Final = 300
 MAX_CAVEATS: Final = 5
 MAX_REPORTED_ERRORS: Final = 20
-# Small counts ("two conditions", "1R") need no source; every other number does.
+# Small counts ("two conditions", "1R") need no source, unless they state a rate
+# ("7%", "nine in ten"); every other number does.
 FREE_NUMBERS: Final = frozenset(Decimal(n) for n in range(11))
 ACTIVE: Final = ("queued", "running")
 LIVE: Final = ("queued", "running", "succeeded")
@@ -146,36 +150,267 @@ def input_digest(model: str, user: str) -> str:
 
 # -- checks ---------------------------------------------------------------------------------
 
-_STATED = re.compile(r"(?<![\w.])\d+(?:,\d{3})*(?:\.\d+)?")
-_IN_DATA = re.compile(r"\d+(?:\.\d+)?")
+# What each field of a decision (app.contracts.intents) or spec (app.strategies.spec) can
+# state. Only the first three groups are read, so a field nobody listed states nothing: a
+# missing entry can refuse a true explanation but never let an invented number through.
+NUMBER_FIELDS: Final = frozenset(
+    {
+        "bars",
+        "distance_pct",
+        "expected_holding_bars",
+        "fee_bps",
+        "fraction",
+        "half_spread_bps",
+        "indicative_price",
+        "max_drawdown_pct",
+        "max_holding_bars",
+        "max_per_month",
+        "min_per_month",
+        "multiple",
+        "percent",
+        "period",
+        "reference_price",
+        "round_trip_bps",
+        "slippage_bps",
+        "value",
+        "worst_price",
+    }
+)
+# Prose, and the timeframe ("15m"): numbers and times are picked out of the text.
+TEXT_FIELDS: Final = frozenset(
+    {
+        "detail",
+        "invalidation_conditions",
+        "known_failure_modes",
+        "name",
+        "question",
+        "regime_assumptions",
+        "summary",
+        "thesis",
+        "timeframe",
+    }
+)
+TIME_FIELDS: Final = frozenset({"bar_open_time", "data_as_of", "decided_at", "expires_at"})
+# Never read: digits here name something, they do not measure it.
+IDENTITY_FIELDS: Final = frozenset(
+    {
+        "content_sha256",
+        "contract_version",
+        "decision_key",
+        "id",
+        "instrument",
+        "instruments",
+        "model",
+        "open_questions",
+        "path",
+        "prompt_version",
+        "provider",
+        "snapshot_id",
+        "spec_hash",
+        "spec_version",
+        "strategy_id",
+        "version_number",
+    }
+)
+
+_VALUE = re.compile(r"-?(\d+(?:\.\d+)?)")
+# Numbers are read with their scale ("5k", "2 million") and in words ("fifty-five"), as the
+# value they state. "M" is a million, but "m" is minutes: "5m" is a timeframe.
+_UNITS: Final = {
+    word: value
+    for value, word in enumerate(
+        [
+            "zero",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
+            "eighteen",
+            "nineteen",
+        ]
+    )
+}
+_TENS: Final = {
+    word: 10 * value
+    for value, word in enumerate(
+        ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"], start=2
+    )
+}
+_SCALES: Final = {
+    "hundred": 10**2,
+    "thousand": 10**3,
+    "k": 10**3,
+    "million": 10**6,
+    "mln": 10**6,
+    "mn": 10**6,
+    "m": 10**6,
+    "billion": 10**9,
+    "bn": 10**9,
+    "b": 10**9,
+    "trillion": 10**12,
+    "tn": 10**12,
+}
+_BIG = "thousand|million|billion|trillion"
+_SCALE = rf"(?P<scale>(?:[\s-]?(?:(?i:hundred|{_BIG}|k|mln|mn|bn|tn)|[MB])(?!\w))+)"
+_UNIT_WORD = "|".join(_UNITS)
+_SMALL = rf"(?:(?:{'|'.join(_TENS)})(?:[\s-](?:{_UNIT_WORD})\b)?|(?:{_UNIT_WORD}))\b"
+_GROUP = rf"(?:(?:{_SMALL}[\s-])?hundred\b(?:\s(?:and\s)?{_SMALL})?|{_SMALL})"
+_WORDS = (
+    rf"(?P<words>(?i:\b(?:(?:{_GROUP}[\s-])?(?:{_BIG})\b"
+    rf"(?:\s(?:and\s)?{_GROUP}(?:[\s-](?:{_BIG})\b)?)*|{_GROUP})))"
+)
+# Digits with their thousands apart by a space, an apostrophe or an underscore.
+_SPLIT = r"\d{1,3}(?:[ \u00a0\u2009\u202f'\u2019_]\d{3})++(?!\d)"
+# Every digit of an explanation is read, also after a letter or a bare decimal point.
+_STATED = re.compile(
+    rf"(?P<digits>(?:(?:{_SPLIT}|\d+(?:,\d{{3}})*)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)"
+    rf"{_SCALE}?|{_WORDS}"
+)
+# In stored prose a number may carry a unit ("15m", "2R") but not more digits after it: a
+# hash or build id quoted in a text is not a number. Possessive, so no part of one matches.
+_IN_TEXT = re.compile(
+    rf"(?<![\w.])(?P<digits>(?:{_SPLIT}|\d++(?:,\d{{3}})*+)(?:\.\d++)?+|\.\d++)"
+    rf"(?:{_SCALE}|[^\W\d_]*+(?!\w))|{_WORDS}"
+)
+# Rates ("7%", "nine in ten", "7/8"): their numbers need a source however small they are.
+_PERCENT = re.compile(r"[\s-]?(?:%|(?:percent(?:age)?|per\s?cent|pct|pp)\b)", re.IGNORECASE)
+_RATIO = re.compile(r"\s?[/\u2044]\s?|[\s-](?:out[\s-]of|in|(?:in|of)\severy)[\s-]", re.IGNORECASE)
+# A date, a time of day, or both. The zone is captured so that one we cannot compare with
+# the data's UTC times is refused instead of ignored.
+_TIME = r"\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?"
+_ZONE = r"Z|\s?(?:UTC|[ap]\.?m)\b"
+_MOMENT = re.compile(
+    rf"(?<![\w.])(?:(?P<date>\d{{4}}-\d{{2}}-\d{{2}})"
+    rf"(?:[T ](?P<time>{_TIME})(?P<zone>{_ZONE}|[+-]\d{{2}}:?\d{{2}})?)?"
+    rf"|(?P<clock>{_TIME})(?P<clock_zone>{_ZONE})?)(?!\d)",
+    re.IGNORECASE,
+)
+_UTC: Final = frozenset({"", "Z", "UTC", "+00:00", "+0000"})
+
+Moment = tuple[str | None, str | None]  # date and time of day, each as far as it was stated
 
 
-def _number(token: str) -> Decimal | None:
+def _number(match: re.Match[str]) -> Decimal | None:
+    """The value a number states; None, which is never known, if it is out of range."""
+    if words := match["words"]:
+        total = group = 0
+        for word in re.split(r"[\s-]+", words.lower()):
+            if word == "hundred":
+                group = (group or 1) * 100
+            elif word in _SCALES:
+                total += (group or 1) * _SCALES[word]
+                group = 0
+            elif word != "and":
+                group += _UNITS[word] if word in _UNITS else _TENS[word]
+        return Decimal(total + group)
+    scale = 1
+    for word in re.findall(r"[a-z]+", (match["scale"] or "").lower()):
+        scale *= _SCALES[word]
     try:
-        return Decimal(token.replace(",", "")).normalize()
-    except InvalidOperation:  # pragma: no cover - the patterns only match numbers
+        value = Decimal(re.sub(r"[^\d.eE+-]", "", match["digits"]))
+        # Unscaled values are not computed with: rounding could turn a tiny one into 0.
+        return value if scale == 1 else value * scale
+    except DecimalException:
         return None
 
 
-def _scalars(value: Any) -> Iterable[Any]:
+def _plain(value: str) -> str:
+    """The text with compatibility characters spelled plainly: superscript and full-width
+    digits, a vulgar fraction as 7/8, and one kind of space."""
+    return "".join(
+        f" {plain}" if "\u2044" in plain else plain
+        for plain in (unicodedata.normalize("NFKC", c) for c in value)
+    )
+
+
+def _unfounded(prose: str, known: Set[Decimal]) -> list[str]:
+    """The numbers a text states that need a source and have none."""
+    found = list(_STATED.finditer(prose))
+    rates = {i for i, m in enumerate(found) if _PERCENT.match(prose, m.end())}
+    for i, (one, other) in enumerate(pairwise(found)):
+        if _RATIO.fullmatch(prose, one.end(), other.start()):
+            rates |= {i, i + 1}
+    unfounded = []
+    for i, match in enumerate(found):
+        value = _number(match)
+        if value not in known and (i in rates or value not in FREE_NUMBERS):
+            unfounded.append(match[0])
+    return unfounded
+
+
+def _moment(match: re.Match[str]) -> Moment | None:
+    """The UTC date and 24-hour time a match states; None for any other zone or clock."""
+    zone = match["zone"] or match["clock_zone"] or ""
+    if zone.strip().upper() not in _UTC:
+        return None
+    clock = match["time"] or match["clock"]
+    if clock is not None and clock[1] == ":":
+        clock = f"0{clock}"
+    return match["date"], clock
+
+
+def _is_known_time(stated: Moment | None, known: Iterable[Moment]) -> bool:
+    """Whether the data has this moment as a whole. It may be stated less precisely (only
+    the date, only the time, no seconds), never more."""
+    if stated is None:
+        return False
+    date, clock = stated
+    return any(
+        (date is None or date == known_date)
+        and (clock is None or (known_clock is not None and known_clock.startswith(clock)))
+        for known_date, known_clock in known
+    )
+
+
+def _fields(value: Any, name: str = "") -> Iterable[tuple[str, Any]]:
+    """Every scalar with the name of its field; list items carry the list's name."""
     if isinstance(value, Mapping):
-        for v in value.values():
-            yield from _scalars(v)
+        for key, v in value.items():
+            yield from _fields(v, key)
     elif isinstance(value, list):
         for v in value:
-            yield from _scalars(v)
+            yield from _fields(v, name)
     else:
-        yield value
+        yield name, value
 
 
-def _known_numbers(documents: Mapping[str, Any]) -> set[Decimal]:
-    known: set[Decimal] = set()
-    for value in _scalars(documents):
-        if isinstance(value, bool) or value is None:
-            continue
-        tokens = _IN_DATA.findall(value) if isinstance(value, str) else [str(value)]
-        known |= {n for n in map(_number, tokens) if n is not None}
-    return known
+def _without_symbols(value: str, symbols: Iterable[str]) -> str:
+    """The text without whole instrument symbols: "1000SHIB-USD" states no number."""
+    for symbol in symbols:
+        value = re.sub(rf"(?<![\w-]){re.escape(symbol)}(?![\w-])", " ", value)
+    return value
+
+
+def _known(
+    fields: Iterable[tuple[str, Any]], symbols: Iterable[str]
+) -> tuple[set[Decimal], set[Moment]]:
+    """The numbers and the moments the documents state."""
+    numbers: set[Decimal] = set()
+    moments: set[Moment] = set()
+    for name, value in fields:
+        if name in NUMBER_FIELDS:
+            if match := _VALUE.fullmatch(str(value)):
+                numbers.add(Decimal(match[1]))
+        elif isinstance(value, str) and name in TEXT_FIELDS | TIME_FIELDS:
+            prose = _without_symbols(value, symbols)
+            moments |= {m for m in map(_moment, _MOMENT.finditer(prose)) if m is not None}
+            if name in TEXT_FIELDS:
+                tokens = _IN_TEXT.finditer(_MOMENT.sub(" ", prose))
+                numbers |= {n for n in map(_number, tokens) if n is not None}
+    return numbers, moments
 
 
 def _resolves(documents: Mapping[str, Any], path: str) -> bool:
@@ -218,11 +453,17 @@ def verify(answer: Explanation, documents: Mapping[str, Any]) -> list[str]:
         texts.append((f"caveats.{i}", caveat))
         if not 1 <= len(caveat.strip()) <= MAX_CAVEAT:
             errors.append(f"caveats.{i}: must be 1 to {MAX_CAVEAT} characters")
-    known = _known_numbers(documents) | FREE_NUMBERS
+    fields = list(_fields(documents))
+    symbols = {str(v) for name, v in fields if name in ("instrument", "instruments")}
+    numbers, moments = _known(fields, symbols)
     for where, value in texts:
-        stated = [t for t in _STATED.findall(value) if _number(t) not in known]
-        if stated:
-            errors.append(f"{where}: {stated} do not appear in the decision or spec")
+        prose = _without_symbols(_plain(value), symbols)
+        times = [m[0] for m in _MOMENT.finditer(prose) if not _is_known_time(_moment(m), moments)]
+        # A time is judged above as a whole; its parts are not numbers of their own.
+        stated = _unfounded(_MOMENT.sub(" ", prose), numbers)
+        if stated or times:
+            hint = "; write times in UTC, as YYYY-MM-DD and HH:MM" if times else ""
+            errors.append(f"{where}: {stated + times} do not appear in the decision or spec{hint}")
     return errors[:MAX_REPORTED_ERRORS]
 
 

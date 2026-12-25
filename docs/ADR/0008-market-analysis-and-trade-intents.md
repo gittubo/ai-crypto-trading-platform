@@ -182,6 +182,17 @@ packages execution may not reach, and is forbidden to `app.decisions` by contrac
   model can neither invent a figure (a win rate, a forecast) nor cite evidence that is
   not there. A failing answer gets one repair attempt with the errors, then the run is
   `rejected` with them.
+  Numbers count only from fields that state one: numeric fields, and numbers written in
+  prose such as the thesis or the detail. Digits in hashes, ids, versions and instrument
+  symbols do not, and a field the check does not list states nothing (it fails closed).
+  In the explanation every digit is read, however the number is spelled (".55", "x55",
+  "1e5"); a full stop directly before a digit is read as a decimal point.
+  Scaled and written-out numbers ("5k", "2 million", "fifty-five") are read as their
+  value. A count up to ten needs a source when it states a rate ("7%", "nine in ten",
+  "7/8"). Vague wording ("half", "usually") is not checked.
+  Dates and times count as wholes, never as loose digits: an explanation may quote a UTC
+  timestamp of the data, or only its date or its time of day, but minute 55 does not make
+  "55%" known, and a time the data does not contain is refused.
 - **Storage.** `decision_explanations` (migration 0018): provider, requested and served
   model, prompt version (`decision-explain-v1`), effort, input hash, token usage, the
   explanation and its hash. Its foreign key is `(decision_id, decision_sha256)` against
