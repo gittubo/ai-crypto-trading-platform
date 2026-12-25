@@ -57,6 +57,13 @@ async def pass_locks(engine: AsyncEngine) -> AsyncIterator[PassLocks]:
         # A host that vanished is noticed in about a minute and a half, not two hours.
         for name, value in (("idle", 60), ("interval", 10), ("count", 3)):
             await conn.execute(text(f"SET tcp_keepalives_{name} = {value}"))
+        # Since when, for the watchdog to read beside the locks (``watchdog.py``).
+        await conn.execute(
+            text(
+                "SELECT set_config('application_name', 'execution_pass:' || "
+                "CAST(floor(extract(epoch FROM clock_timestamp())) AS bigint), false)"
+            )
+        )
         try:
             yield PassLocks(conn)
         finally:

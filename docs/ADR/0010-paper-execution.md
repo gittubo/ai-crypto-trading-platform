@@ -355,7 +355,8 @@ Alerts are durable records first (A12, D11). Migration 0026 adds an `alerts` tab
   ADR 0011 §5 adds two warnings raised by the strategy monitor, neither halting:
   `strategy_held` and `monitoring_unconfigured`.
   ADR 0011 §5a adds `stale_valuation` (critical, halting). §10a adds `protection_failed`
-  (critical, halting) and `stop_gapped` (warning).
+  (critical, halting) and `stop_gapped` (warning). §13 adds `pass_stuck` (critical, not
+  halting).
 
 - **Halting.** `ensure_trading_allowed`, the gate the executor runs, reads every open
   halting alert beside the kill switch. While one is open, no new exposure is recorded or
@@ -639,9 +640,19 @@ before each placing step, before each send and before it gives an order up, and 
 - One execution worker is expected. A second one is safe, and adds nothing.
 - Losing the lock's connection is noticed at the next check, not during a request already on
   its way. In that window another pass could still overlap.
-- A pass that hangs keeps its lock, so no other pass runs for that account, and no alert
-  says so
-  ([runbook](../runbooks/reconciliation.md#passes-that-overlap)).
+- A pass that hangs keeps its lock, so no other pass runs for that account until someone
+  ends it ([runbook](../runbooks/reconciliation.md#passes-that-overlap)). The watchdog below
+  only reports it.
+
+**The watchdog for a pass that hangs** (plan revision 1.47, `app/execution/watchdog.py`). The
+worker runs one pass at a time, so a pass that hangs can neither report itself nor be found by
+the next one. A task beside the worker's loop therefore checks once a minute. Each pass writes
+its start time, by the database's clock, in the name of the session that holds its locks. A
+pass that has held an account's lock for 5 minutes or more, in any process, raises
+`pass_stuck` (critical, **not** halting; migration 0044), one alert per account held, and the
+watchdog delivers it itself. It places nothing, ends no pass and takes no account's lock.
+It cannot see a worker that has stopped, one whose event loop is blocked, or a pass that hangs
+without holding an account's lock, and it cannot record an alert while the database is away.
 
 ## 14. Paper reports and the web views (slice F)
 

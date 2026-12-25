@@ -37,6 +37,7 @@ Kind = Literal[
     "stale_valuation",
     "protection_failed",
     "stop_gapped",
+    "pass_stuck",
 ]
 Severity = Literal["critical", "warning"]
 
@@ -47,7 +48,7 @@ class KindSpec:
     halts: bool
 
 
-# Mirrors ck_alerts_kind in migrations 0026, 0030, 0036 and 0037.
+# Mirrors ck_alerts_kind in migrations 0026, 0030, 0036, 0037 and 0044.
 KINDS: Final[dict[str, KindSpec]] = {
     "order_mismatch": KindSpec("critical", True),
     "unknown_venue_order": KindSpec("critical", True),
@@ -66,6 +67,9 @@ KINDS: Final[dict[str, KindSpec]] = {
     "protection_failed": KindSpec("critical", True),
     # A stop filled below its stop price: the market gapped through it (ADR 0010 §10a).
     "stop_gapped": KindSpec("warning", False),
+    # An execution pass hangs, so nothing runs for its account (ADR 0010 §13). There is
+    # nothing left to halt, and the account should resume by itself once the pass ends.
+    "pass_stuck": KindSpec("critical", False),
 }
 MAX_SUBJECT: Final = 200
 MAX_DETAIL: Final = 2000

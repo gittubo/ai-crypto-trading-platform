@@ -82,6 +82,7 @@ export const ALERT_KIND_LABELS: Record<AlertKind, string> = {
   stale_valuation: "Open positions have had no current price for too long",
   protection_failed: "A protective stop could not be placed or confirmed active",
   stop_gapped: "A stop filled below its stop price",
+  pass_stuck: "A paper trading pass is stuck, so nothing runs for its account",
 };
 
 /** One line per alert: severity, subject, and how often it has been seen. */

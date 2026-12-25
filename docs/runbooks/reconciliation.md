@@ -124,13 +124,18 @@ available price, below its stop price. The loss is larger than the approved risk
 
 ## Passes that overlap
 
-A warning in the worker's log, not an alert: `account_pass_overlapped` means another pass
+**The `pass_stuck` alert** (critical, does not halt) means one pass has held the account's lock
+for 5 minutes or more. **Nothing runs for that account, stops included**, and other accounts
+may be waiting for it too. Follow the steps below. It is raised again each minute while the
+pass hangs, so acknowledge it once the worker is running normally. No alert comes when the
+worker itself has stopped.
+
+In the worker's log, `account_pass_overlapped` means another pass
 already held the account's lock, so this one skipped the account (ADR 0010 §13). `once`
 prints the same as `overlapped`. Now and then, for example when you run `once` beside the
 worker, it is harmless.
 
-If it repeats every minute, a pass is hanging or its process is cut off, and **nothing runs
-for that account, stops included**:
+If it repeats every minute, or the alert is open, a pass is hanging or its process is cut off:
 
 1. Look for a second execution process and stop it.
 2. Restart the execution worker. Its connection closes and the database frees the lock.

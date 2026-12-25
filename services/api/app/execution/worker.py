@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import signal
 import socket
@@ -36,6 +37,7 @@ from app.execution.cycle import KIND, CycleReport, Desk, ExecutionCycle, minute_
 from app.execution.executor import Executor
 from app.execution.notify import Notifier, notifier_from
 from app.execution.paper import PaperVenue
+from app.execution.watchdog import watch
 from app.jobs import queue
 from app.jobs.worker import Handler, Worker
 
@@ -166,7 +168,14 @@ async def _run(args: argparse.Namespace, settings: Settings) -> int:
         async def tick() -> None:
             await schedule(engine)
 
-        await worker.run_forever(stop, idle_sleep=2.0, tick=tick, tick_every=60.0)
+        # Beside the loop, which a pass that hangs would hold up.
+        watchdog = asyncio.create_task(watch(engine, notifier))
+        try:
+            await worker.run_forever(stop, idle_sleep=2.0, tick=tick, tick_every=60.0)
+        finally:
+            watchdog.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watchdog
         return 0
     finally:
         await engine.dispose()
